@@ -1445,7 +1445,7 @@ class LMC_Stock_Ledger
         }
         if ($n === 0) { return; }
         printf('<div class="notice notice-warning"><p>%s <a href="%s">%s</a></p></div>',
-            esc_html(sprintf('لیبل مد: %d کسر موجودی بیش از یک ساعت حل نشده و موجودی سایت را پایین نگه داشته است.', $n)),
+            esc_html(sprintf('لیبل‌مد · کسر موجودی %d قلم سفارش بیش از یک ساعت در انتظار تطبیق است. این فهرست می‌تواند شامل سفارش‌های فاکتورشده هم باشد.', $n)),
             esc_url(admin_url('admin.php?page=labelmod-connector&lmc_section=holds#lmc-stuck')),
             esc_html__('رسیدگی', 'labelmod-connector'));
     }

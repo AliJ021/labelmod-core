@@ -355,7 +355,7 @@ class LMC_Settings
             . 'فقط وقتی «رها کن» بزنید که در سامانه دیده‌اید این قلم ثبت شده، یا مطمئنید ووکامرس تغییر را اعمال نکرده است. '
             . 'رها کردن با یک خواندن زندهٔ Core همان لحظه اعمال می‌شود؛ اگر Core در دسترس نباشد، کسر می‌ماند.',
             'labelmod-connector') . '</p>';
-        $labels = [0 => 'نیت کسر بی اثبات', 1 => 'بی تأیید Core', 2 => 'نیت ویرایش دستی بی اثبات'];
+        $labels = [0 => 'کسر در سایت نیاز به بررسی دارد', 1 => 'در انتظار تأیید خروج از انبار', 2 => 'تغییر دستی تعداد نیاز به بررسی دارد'];
         echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('سفارش', 'labelmod-connector') . '</th><th>'
             . esc_html__('کالا', 'labelmod-connector') . '</th><th>' . esc_html__('تعداد', 'labelmod-connector') . '</th><th>'
             . esc_html__('وضعیت', 'labelmod-connector') . '</th><th>' . esc_html__('رسیدگی', 'labelmod-connector') . '</th></tr></thead><tbody>';
