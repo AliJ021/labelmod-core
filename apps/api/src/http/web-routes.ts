@@ -255,6 +255,35 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
       stock,
     });
   };
+  // Historical recovery is read-only. A sale number or a current stock level alone
+  // cannot prove that this particular order moved goods out of this warehouse.
+  app.get("/web/order-stock-proof", async (req, reply) => {
+    const s = session(req);
+    const q = reservationScope.pick({branchId:true, warehouseId:true, externalId:true})
+      .extend({invoiceId:uuid}).parse(req.query);
+    await requireForSession(db, s, "sale.create");
+    await assertBranch(db, s.userId, q.branchId);
+    await assertWarehouseInBranch(db, q.warehouseId, q.branchId);
+    reply.header("Cache-Control", "no-store");
+    const result = await sql<{lineNo:number; sku:string; variationId:string; qty:string; stockRev:string}>`
+      SELECT l.line_no AS "lineNo", v.sku, v.id AS "variationId", l.qty::text, b.row_version::text AS "stockRev"
+      FROM platform.inbox_message msg
+      JOIN sales.invoice i ON i.id::text = msg.result_ref
+      JOIN sales.invoice_line l ON l.invoice_id = i.id
+      JOIN catalog.variation v ON v.id = l.variation_id
+      JOIN inventory.stock_balance b ON b.variation_id = v.id AND b.warehouse_id = i.warehouse_id
+      WHERE msg.source = 'api.web.order' AND msg.event_id = ${"woo-order:" + q.externalId}
+        AND msg.payload->>'actorId' = ${s.userId}
+        AND i.id = ${q.invoiceId}::uuid AND i.branch_id = ${q.branchId}::uuid
+        AND i.warehouse_id = ${q.warehouseId}::uuid AND i.channel = 'web'
+        AND i.status IN ('finalized','paid')
+        AND (SELECT -sum(m.qty) FROM inventory.stock_movement m WHERE m.ref_id=i.id
+          AND m.ref_type='invoice' AND m.kind='sale' AND m.variation_id=v.id AND m.warehouse_id=b.warehouse_id)
+          = (SELECT sum(x.qty) FROM sales.invoice_line x WHERE x.invoice_id=i.id AND x.variation_id=v.id)
+      ORDER BY l.line_no`.execute(db);
+    return {...q, lines:result.rows};
+  });
+
   app.post("/web/orders", ingestWebOrder);
   // مسیر مجزا جلوی حذف بی‌صدای فیلد تخفیف روی API قدیمی در استقرار تدریجی را می‌گیرد.
   app.post("/web/discounted-orders", ingestWebOrder);

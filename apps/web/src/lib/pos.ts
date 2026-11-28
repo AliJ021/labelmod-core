@@ -474,6 +474,12 @@ export const pos = {
   setLineQty: (invoiceId: string, lineId: string, qty: string, opts?: RequestOptions) =>
     api.patch<Invoice>(`/invoices/${invoiceId}/lines/${lineId}`, { qty }, opts),
 
+  discountCart: (invoice: Invoice, amount: bigint, reason: string) =>
+    api.patch<Invoice>(`/invoices/${invoice.id}/cart-discount`, {
+      amount: amount.toString(), reason: reason.trim(),
+      expected: invoice.lines.map(l => ({id:l.id, net:l.netAmount, discount:l.discountAmount, qty:l.qty})),
+    }),
+
   /**
    * تخفیف روی سطر موجود — بدون بازقیمت‌گذاری.
    *

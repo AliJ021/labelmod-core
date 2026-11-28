@@ -154,7 +154,7 @@ class WP_Error {
 }
 
 // ثابت‌های مشترک — با پرونده‌های واقعی تطبیق داده می‌شوند (بند ۰).
-class LMC_Order_Sync { const META_INVOICE = '_lmc_invoice_id'; const META_ATTEMPTS = '_lmc_attempts'; const META_ERROR = '_lmc_last_error'; const META_PAYLOAD = '_lmc_order_payload'; }
+class LMC_Order_Sync { const META_INVOICE = '_lmc_invoice_id'; const META_ATTEMPTS = '_lmc_attempts'; const META_ERROR = '_lmc_last_error'; const META_PAYLOAD = '_lmc_order_payload'; const META_LINES = '_lmc_order_line_map'; }
 class LMC_Order_Reservation { const STATE = '_lmc_reservation_state'; const PAYLOAD = '_lmc_reservation_payload'; }
 class LMC_Client { public static function get($path, $q) { $GLOBALS['feed_queries'][] = $q; return $GLOBALS['feed']; } }
 
@@ -1518,5 +1518,34 @@ check('R10. postmeta غیر InnoDB: نشانده نشد', [$r['blocked'] ?? fals
 (new ReflectionProperty(LMC_Stock_Ledger::class, 'transactional'))->setValue(null, null);
 
 @unlink($db_file);
+fresh();
+$GLOBALS['settings']['sync_stock'] = 'yes';
+$GLOBALS['settings']['warehouse_id'] = WH;
+$GLOBALS['settings']['branch_id'] = 'test-branch';
+snap(5, 10);
+$o = woo_order(902, [[901, 1]]);
+$o->meta[LMC_Order_Sync::META_INVOICE] = 'invoice-902';
+$o->meta[LMC_Order_Sync::META_LINES] = [901 => 1];
+$identity = ['externalId' => '902', 'warehouseId' => WH, 'branchId' => 'test-branch'];
+$o->meta[LMC_Order_Sync::META_PAYLOAD] = $identity + ['lines' => [['sku'=>'SKU-42','qty'=>'1']]];
+$line = ['lineNo'=>1,'sku'=>'SKU-42','qty'=>'1.000','variationId'=>VAR_ID,'stockRev'=>'11'];
+update_post_meta(P, LMC_Stock_Sync::META_KEY, VAR_ID);
+foreach (['wrong invoice', 'mismatched variation', 'wrong quantity', 'unavailable'] as $case) {
+    $proof = $identity + ['invoiceId'=>'invoice-902', 'lines'=>[$line]];
+    if ($case === 'wrong invoice') { $proof['invoiceId'] = 'other'; }
+    if ($case === 'mismatched variation') { $proof['lines'][0]['variationId'] = 'other'; }
+    if ($case === 'wrong quantity') { $proof['lines'][0]['qty'] = '2'; }
+    $GLOBALS['feed'] = $case === 'unavailable' ? new WP_Error() : $proof;
+    LMC_Stock_Ledger::reconcile_invoiced_holds();
+    check($case . ' preserves the hold', LMC_Stock_Ledger::pending(P, 11, WH), 1);
+}
+$GLOBALS['feed'] = $identity + ['invoiceId'=>'invoice-902', 'lines'=>[$line]];
+LMC_Stock_Ledger::recover_pending_order(902);
+check('old snapshot still deducts the hold', LMC_Stock_Ledger::pending(P, 10, WH), 1);
+check('snapshot including this sale ignores hold', LMC_Stock_Ledger::pending(P, 11, WH), 0);
+snap(4, 11);
+LMC_Stock_Ledger::recover_pending_order(902);
+check('repeat verification does not add stock', stock(), 4);
+
 if ($failed > 0) { fwrite(STDERR, "✗ $failed ادعا شکست خورد ($checks پاس)\n"); exit(1); }
 echo "✓ همه $checks ادعای دفتر کسر و واترمارک مشترک پاس شدند\n";

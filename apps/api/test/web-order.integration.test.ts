@@ -781,6 +781,15 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     const body = JSON.parse(second.body) as OrderResponse;
     assert.equal(body.replayed, true);
     assert.equal(body.invoiceId, first.invoiceId, "همان فاکتور، نه یکی تازه");
+    const proof = (externalId: string) => app.inject({ method: "GET", url: "/web/order-stock-proof",
+      ...auth(), query: { externalId, branchId: BRANCH, warehouseId: STORE_WH, invoiceId: first.invoiceId } });
+    const verified = await proof(payload.externalId);
+    assert.equal(verified.statusCode, 200, verified.body);
+    assert.equal(verified.json().lines.length, 1);
+    assert.equal(verified.json().lines[0].sku, sku);
+    assert.equal(verified.json().lines[0].lineNo, 1);
+    assert.equal(Number(verified.json().lines[0].qty), 1);
+    assert.deepEqual((await proof("mismatched-order")).json().lines, []);
 
     const n = await sql<{ n: string }>`
       SELECT count(*)::text AS n FROM sales.invoice WHERE id = ${first.invoiceId}::uuid`

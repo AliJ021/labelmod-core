@@ -30,7 +30,7 @@ import { sql } from "kysely";
 import type { Transaction } from "kysely";
 import type { Db } from "../db/client.ts";
 import type { Database } from "../db/types.ts";
-import { parseMoney, serializeMoney } from "../lib/money.ts";
+import { allocate, parseMoney, serializeMoney } from "../lib/money.ts";
 import { canonicalJson, setActor } from "../lib/idempotency.ts";
 
 export class InvoiceError extends Error {
@@ -702,6 +702,47 @@ export class InvoiceService {
         .execute(trx);
     });
     return (await this.byId(input.invoiceId)) as Invoice;
+  }
+
+  async discountCart(input: {
+    invoiceId: string; actorId: string; amount: bigint; reason?: string | undefined;
+    expected: {id:string; net:string; discount:string; qty:string}[];
+  }, authorize: LineMarkdownAuthorizer): Promise<Invoice> {
+    await this.#db.transaction().execute(async trx => {
+      await setActor(trx, input.actorId);
+      await trx.selectFrom("sales.invoice").select("id").where("id","=",input.invoiceId).forUpdate().execute();
+      const inv = await this.requireDraft(input.invoiceId, trx);
+      if (!["pos", "instagram"].includes(inv.channel) || inv.reviewReason) {
+        throw new InvoiceError("cart_discount_unavailable", "تخفیف کل فقط برای سبد باز صندوق قابل ثبت است.");
+      }
+      const payments = await this.draftPayments(inv.id, trx);
+      if (payments.some(p => !["failed","reversed"].includes(p.status))) {
+        throw new InvoiceError("cart_has_payment", "تخفیف کل را پیش از دریافت وجه ثبت کنید.");
+      }
+      const stale = inv.lines.length !== input.expected.length || inv.lines.some((l, i) => {
+        const e = input.expected[i];
+        return !e || l.id !== e.id || l.netAmount.toString() !== e.net ||
+          l.discountAmount.toString() !== e.discount || l.qty !== e.qty;
+      });
+      if (stale) throw new InvoiceError("cart_changed", "سبد تغییر کرده است. مبلغ تازه را بررسی کنید.");
+      if (input.amount <= 0n || input.amount > inv.netAmount) {
+        throw new InvoiceError("bad_cart_discount", "تخفیف باید بین یک ریال و ماندهٔ اقلام باشد.",422);
+      }
+      const shares = allocate(input.amount, inv.lines.map(l => l.netAmount));
+      for (const [i, line] of inv.lines.entries()) {
+        const share = shares[i]!;
+        if (share === 0n) continue;
+        const discountAmount = line.discountAmount + share;
+        await authorize(trx, {variationId:line.variationId, qty:line.qty, unitPrice:line.unitPrice,
+          listPrice:line.listPrice ?? line.unitPrice, discountAmount, occurredAt:inv.occurredAt});
+        await sql`SELECT sales.set_line_discount(${inv.id}::uuid, ${line.id}::uuid,
+          ${serializeMoney(discountAmount)}::numeric, ${input.reason ?? null}::text)`.execute(trx);
+      }
+      await sql`SELECT platform.audit('invoice.cart_discount','invoice',${inv.id}::text,
+        jsonb_build_object('amount',${serializeMoney(input.amount)}::text,'reason',${input.reason ?? null}::text),
+        ${input.actorId}::uuid)`.execute(trx);
+    });
+    return (await this.byId(input.invoiceId))!;
   }
 
   /**

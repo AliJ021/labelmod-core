@@ -580,6 +580,28 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     );
   });
 
+  app.patch("/invoices/:id/cart-discount", async (req) => {
+    const s = session(req);
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const body = z.object({
+      amount: moneyString,
+      reason: z.string().trim().max(200).optional(),
+      expected: z.array(z.object({
+        id: uuid, net: moneyString, discount: moneyString, qty: z.string().min(1).max(32),
+      })).min(1),
+    }).strict().parse(req.body);
+    await assertInvoiceInScope(db, s.userId, id, invoices);
+    await requireSaleFor(s, id);
+    const result = await invoices.discountCart({
+      invoiceId: id, actorId: s.userId, amount: parseMoney(body.amount),
+      reason: body.reason, expected: body.expected,
+    }, (trx, line) => markdownGate(trx, invoices, s, {
+      variationId: line.variationId, qty: line.qty, discount: line.discountAmount,
+      effectivePrice: line.unitPrice, listPrice: line.listPrice,
+    }));
+    return invoiceToJson(result);
+  });
+
   /**
    * تخفیف روی سطری که همین حالا در سبد است.
    *

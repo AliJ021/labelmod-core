@@ -363,7 +363,9 @@ class LMC_Settings
             // نشانی ویرایش از خود سفارش (با HPOS صفحهٔ دیگری است).
             $o = wc_get_order($r['order_id']);
             $order_url = $o && method_exists($o, 'get_edit_order_url') ? $o->get_edit_order_url() : admin_url('post.php?post=' . $r['order_id'] . '&action=edit');
-            echo '<tr><td><a href="' . esc_url($order_url) . '">#' . esc_html((string) $r['order_id']) . '</a></td><td>'
+            $number = $o ? (string) $o->get_meta(LMC_Order_Sync::META_NUMBER) : '';
+            $invoice_label = $number !== '' ? ' · فاکتور ' . $number : ' · بدون شمارهٔ فاکتور';
+            echo '<tr><td><a href="' . esc_url($order_url) . '">#' . esc_html((string) $r['order_id']) . '</a>' . esc_html($invoice_label) . '</td><td>'
                 . esc_html((string) $r['product_id']) . '</td><td>' . esc_html((string) $r['qty']) . '</td><td>'
                 . esc_html($labels[$r['confirmed']] ?? (string) $r['confirmed']) . '</td><td>';
             echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';

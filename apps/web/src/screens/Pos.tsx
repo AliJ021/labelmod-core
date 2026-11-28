@@ -398,6 +398,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const [closing, setClosing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const [draftRefund, setDraftRefund] = useState<{ invoiceId: string; payments: DraftPayment[] } | null>(null);
+  const [cartDiscountFor, setCartDiscountFor] = useState<string | null>(null);
   const [discounting, setDiscounting] = useState<string | null>(null);
   const [pricing, setPricing] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -1745,6 +1746,19 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
               : <StatusBadge state="completed" label="دریافت کامل" /> : null}
           </div>
           <CheckoutSummary totals={draftActive ? totals : null} />
+          {hasCart && invoice && received === 0n && payIdle && (
+            cartDiscountFor === invoice.id ? <DiscountPanel key={invoice.id} cart gross={BigInt(invoice.netAmount)}
+              current={0n} busy={busy} onCancel={() => setCartDiscountFor(null)}
+              onApply={(amount, reason) => void guarded(async () => {
+                try { setInvoice(await pos.discountCart(invoice, amount, reason)); setCartDiscountFor(null); }
+                catch (error) {
+                  if (error instanceof ApiError && error.code === "cart_changed") { setInvoice(await pos.invoice(invoice.id)); setCartDiscountFor(null); }
+                  throw error;
+                }
+              })} /> :
+              <button type="button" className="btn btn--quiet" disabled={busy || BigInt(invoice.netAmount) === 0n}
+                onClick={() => setCartDiscountFor(invoice.id)}>تخفیف کل فاکتور</button>
+          )}
           </div>
           <div className="pay-body">
           {invoice && received > 0n ? <PaymentBreakdown invoiceId={invoice.id} received={received} /> : null}
@@ -2303,12 +2317,14 @@ function PricePanel({
 }
 
 function DiscountPanel({
+  cart = false,
   gross,
   current,
   busy,
   onApply,
   onCancel,
 }: {
+  cart?: boolean;
   gross: bigint;
   current: bigint;
   busy: boolean;
@@ -2328,7 +2344,7 @@ function DiscountPanel({
     <div className="line-panel" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onCancel(); } }}>
     <Solid className="line-discount stack" style={{ gap: "var(--s-2)" }}>
       <label className="auth-field">
-        <span>نوع تخفیف</span><select value={unit} onChange={e => setUnit(e.target.value as typeof unit)}>
+        <span>{cart ? "تخفیف اضافه روی ماندهٔ اقلام" : "نوع تخفیف"}</span><select value={unit} onChange={e => setUnit(e.target.value as typeof unit)}>
           <option value="auto">خودکار · تا ۱۰۰ درصد، بیشتر به تومان</option>
           <option value="percent">درصد</option><option value="amount">مبلغ به تومان</option>
         </select>
@@ -2347,17 +2363,17 @@ function DiscountPanel({
         <span>دلیل — بالای آستانه اجباری است</span>
         <input value={why} onChange={(e) => setWhy(e.target.value)} />
       </label>
-      {amount && rial !== null && !tooBig && <output>تخفیف این قلم · <Money rial={rial} size="sm" /></output>}
+      {amount && rial !== null && !tooBig && <output>{cart ? "تخفیف کل فاکتور" : "تخفیف این قلم"} · <Money rial={rial} size="sm" /></output>}
       {tooBig ? (
         <p className="auth-error" role="alert">
-          <span className="dot dot--crit" aria-hidden="true">●</span> تخفیف از مبلغ خودِ قلم
+          <span className="dot dot--crit" aria-hidden="true">●</span> تخفیف از مبلغ {cart ? "سبد" : "خودِ قلم"}
           بیشتر است.
         </p>
       ) : null}
       <button
         type="button"
         className="btn btn--primary"
-        disabled={busy || rial === null || tooBig}
+        disabled={busy || rial === null || tooBig || (cart && rial === 0n)}
         onClick={() => rial !== null && !tooBig && onApply(rial, why)}
       >
         اعمال تخفیف
