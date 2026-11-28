@@ -145,6 +145,7 @@ class LMC_Settings
         if (LMC_Push_Secret_Settings::allowed()) {
             $sections['live'] = ['update', 'ارسال لحظه‌ای'];
         }
+        $sections['unlinked'] = ['products', 'کالاهای متصل‌نشده'];
         $sections['holds'] = ['backup', 'مغایرت موجودی'];
         $default = $s['base_url'] === '' || $s['api_key'] === '' ? 'store' : 'overview';
         $requested = isset($_GET['lmc_section']) ? sanitize_key(wp_unslash($_GET['lmc_section'])) : $default;
@@ -163,6 +164,9 @@ class LMC_Settings
             echo '<section class="lmc-card">';
             LMC_Push_Secret_Settings::render();
             echo '</section>';
+        } elseif ($section === 'unlinked') {
+            require_once LMC_PATH . 'includes/class-lmc-unlinked-products.php';
+            LMC_Unlinked_Products::render();
         } elseif ($section === 'holds') {
             self::holds_panel();
         } else {
