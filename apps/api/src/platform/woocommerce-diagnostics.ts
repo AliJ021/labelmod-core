@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { request } from "node:https";
 import { isIP } from "node:net";
 import { z } from "zod";
+import { SmsError } from "../worker/sms.ts";
 import { pinnedLookup, resolveSafeTarget, signBody, type PinnedTarget, type HttpRequestFn } from "../worker/web-push.ts";
 
 const uuidOrEmpty = z.union([z.string().uuid(), z.literal("")]);
@@ -105,22 +106,52 @@ const wooFailure = (code: string, message: string): WooFailure => ({ ok: false, 
  * سنجش نشانی، اتصال پین‌شده، HMAC با Nonce تازه، بی دنبال‌کردن تغییر مسیر، و خطای امضا یکسان.
  * پاسخ ۲۰۰ یا ۴۰۴ به فراخوان برمی‌گردد تا معنای ۴۰۴ (مسیر نیست یا موضوع نیست) را خودش تعیین کند.
  */
-export async function signedWooPost(config: { siteUrl: string; secret: string | undefined }, route: string, payload: unknown,
-  deps: WooCallDeps = {}, maxBytes?: number): Promise<WooFailure | { ok: true; status: number; body: unknown }> {
+type ReadRoute = "orders" | "diagnostics";
+type WooResponse = WooFailure | { ok: true; status: number; body: unknown };
+
+// Only this store has explicitly identified both hosts as the same installation.
+function alternateStoreUrl(raw: string): URL | null {
+  const url = URL.parse(raw);
+  if (!url || url.protocol !== "https:" || url.port || url.username || url.password || raw.includes("?") || raw.includes("#")) return null;
+  if (url.hostname === "labelmod.com") url.hostname = "www.labelmod.com";
+  else if (url.hostname === "www.labelmod.com") url.hostname = "labelmod.com";
+  else return null;
+  return url;
+}
+
+export async function signedWooPost(config: { siteUrl: string; secret: string | undefined }, route: ReadRoute, payload: unknown,
+  deps: WooCallDeps = {}, maxBytes?: number): Promise<WooResponse> {
   if (!config.secret) return wooFailure("missing_secret", "در تنظیمات اتصال ووکامرس کلید امضای ارسال لحظه‌ای را بسازید و در افزونه ذخیره کنید.");
+  const body = JSON.stringify(payload);
+  const first = await readWooHost(config.siteUrl, config.secret, route, body, deps, maxBytes);
+  const alternate = shouldTryAlternate(first) ? alternateStoreUrl(config.siteUrl) : null;
+  return alternate ? readWooHost(alternate.href, config.secret, route, body, deps, maxBytes) : first;
+}
+
+function shouldTryAlternate(result: WooResponse): boolean {
+  if (!result.ok) return ["network", "redirect", "remote_unavailable"].includes(result.code);
+  if (result.status === 200) return result.body === null;
+  // A genuine order lookup with no match is conclusive on either host.
+  return result.status === 404 && z.object({ code: z.literal("lmc_order_not_found") }).safeParse(result.body).success === false;
+}
+
+async function readWooHost(siteUrl: string, secret: string, route: ReadRoute, body: string,
+  deps: WooCallDeps, maxBytes?: number): Promise<WooResponse> {
   let target: PinnedTarget;
   try {
     // ابتدا خود نشانی تنظیم‌شده سنجیده می‌شود تا query/fragment/اطلاعات ورود حذف و پنهان نشوند.
-    target = await (deps.resolve ?? resolveSafeTarget)(config.siteUrl);
+    target = await (deps.resolve ?? resolveSafeTarget)(siteUrl);
     target.url.pathname = target.url.pathname.replace(/\/+$/, "") + "/wp-json/lmc/v1/" + route;
-  } catch { return wooFailure("unsafe_target", "نشانی سایت یا DNS معتبر و عمومی نیست؛ HTTPS و دامنهٔ نهایی را در تنظیمات بررسی کنید."); }
-  const body = JSON.stringify(payload);
+  } catch (error) {
+    if (error instanceof SmsError && !error.permanent) return wooFailure("network", "نام سایت به نشانی شبکه تبدیل نشد.");
+    return wooFailure("unsafe_target", "نشانی سایت یا DNS معتبر و عمومی نیست؛ HTTPS و دامنهٔ نهایی را در تنظیمات بررسی کنید.");
+  }
   const timestamp = String(Math.floor(Date.now() / 1000));
   const nonce = randomBytes(16).toString("hex");
   try {
     const headers = {
       "content-type": "application/json", "x-lmc-timestamp": timestamp, "x-lmc-nonce": nonce,
-      "x-lmc-signature": "sha256=" + signBody(config.secret, timestamp, nonce, body),
+      "x-lmc-signature": "sha256=" + signBody(secret, timestamp, nonce, body),
     };
     const response = maxBytes === undefined
       ? await (deps.read ?? readPinnedJson)(target, body, headers)
@@ -129,16 +160,18 @@ export async function signedWooPost(config: { siteUrl: string; secret: string | 
     // ۴۰۰ یعنی افزونه امضا را پذیرفت ولی خودِ درخواست (فیلتر، صفحه، شناسه) را نه؛ «افزونه خاموش است» نیست.
     if (response.status === 400) return wooFailure("bad_query", "افزونه این درخواست را نپذیرفت؛ فیلتر یا صفحه را تغییر دهید، یا نسخهٔ افزونه را بررسی کنید.");
     if ([401, 403].includes(response.status)) return wooFailure("authentication", "امضای اتصال پذیرفته نشد؛ یکسان‌بودن کلید امضا و ساعت دو سرور را بررسی کنید.");
+    if (response.status === 429) return wooFailure("rate_limit", "سایت درخواست‌های زیادی دریافت کرده است؛ کمی بعد دوباره تلاش کنید.");
+    if (response.status > 400 && response.status < 500 && response.status !== 404 && response.status !== 408) return wooFailure("request_rejected", "سایت درخواست خواندن سفارش‌ها را نپذیرفت.");
     if (response.status !== 200 && response.status !== 404) return wooFailure("remote_unavailable", "افزونه پاسخ موفق نداد؛ فعال‌بودن افزونه، کلید امضا و جدول Nonce را بررسی کنید.");
     return { ok: true, status: response.status, body: response.body };
   } catch { return wooFailure("network", "اتصال کامل نشد؛ دسترسی شبکه، گواهی TLS و زمان پاسخ سایت را بررسی کنید."); }
 }
 
-/** هویت سایت پاسخ‌دهنده باید دقیقاً همان نشانی تنظیم‌شده باشد (مبدأ و مسیر نصب). */
+/** هویت همان فروشگاه و همان مسیر نصب؛ دو نام تأییدشدهٔ لیبل‌مد یک فروشگاه‌اند. */
 export function sameWooSite(configured: string, reported: string): boolean {
   const expected = new URL(configured);
   const actual = new URL(reported);
-  return !(actual.username || actual.password || actual.search || actual.hash || actual.origin !== expected.origin
+  return !(actual.username || actual.password || actual.search || actual.hash || (actual.origin !== expected.origin && actual.origin !== alternateStoreUrl(configured)?.origin)
     || actual.pathname.replace(/\/+$/, "") !== expected.pathname.replace(/\/+$/, ""));
 }
 

@@ -277,3 +277,47 @@ test("شکست امضا، تغییر مسیر و نبود کلید همان پی
     .page({ ...site, siteUrl: "http://shop.example.test" }, q());
   assert.equal(unsafe.state === "unavailable" && unsafe.code, "unsafe_target");
 });
+
+test("live store aliases: read once on success, try the other host once on outage, in either direction", async () => {
+  for (const hosts of [["labelmod.com", "www.labelmod.com"], ["www.labelmod.com", "labelmod.com"]]) {
+    for (const outage of [false, true]) {
+      const seen: string[] = [];
+      const nonces = new Set<string>();
+      const orders = makeWooOrdersReader({ resolve, read: async (target, body, headers) => {
+        seen.push(target.url.hostname);
+        assert.equal(target.url.pathname, "/store/wp-json/lmc/v1/orders");
+        assert.deepEqual(JSON.parse(body), { page: 1, perPage: 20 });
+        assert.ok(!nonces.has(headers["x-lmc-nonce"]!));
+        nonces.add(headers["x-lmc-nonce"]!);
+        if (outage && seen.length === 1) throw new Error("connection lost");
+        return { status: 200, body: list({ siteUrl: "https://" + hosts[1] + "/store" }) };
+      } });
+      const result = await orders.page({ ...site, siteUrl: "https://" + hosts[0] + "/store/" }, q());
+      assert.equal(result.state, "ready");
+      assert.deepEqual(seen, outage ? hosts : hosts.slice(0, 1));
+      if (result.state === "ready") assert.deepEqual(result.orders.map(o => o.id), [41]);
+    }
+  }
+});
+
+test("alias keeps installation and scope checks and respects definitive errors", async () => {
+  const shop = { ...site, siteUrl: "https://labelmod.com/store" };
+  for (const [override, code] of [
+    [{ siteUrl: "https://www.labelmod.com/other" }, "site_mismatch"],
+    [{ siteUrl: "https://shop.labelmod.com/store" }, "site_mismatch"],
+    [{ siteUrl: "https://www.labelmod.com:444/store" }, "site_mismatch"],
+    [{ siteUrl: "https://www.labelmod.com/store", warehouseId: site.branchId }, "scope_mismatch"],
+  ] as const) {
+    const r = await makeWooOrdersReader({ resolve, read: async () => ({ status: 200, body: list(override) }) }).page(shop, q());
+    assert.equal(r.state === "unavailable" && r.code, code);
+  }
+  for (const status of [400, 401, 403, 404, 429]) {
+    let calls = 0;
+    const r = await makeWooOrdersReader({ resolve, read: async () => {
+      calls++;
+      return { status, body: { code: "lmc_order_not_found" } };
+    } }).order(shop, 41, 1, 1);
+    assert.equal(r.state, status === 404 ? "not_found" : "unavailable");
+    assert.equal(calls, 1);
+  }
+});
