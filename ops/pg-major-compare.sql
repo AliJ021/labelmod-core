@@ -16,7 +16,9 @@ SELECT format('SELECT %L, last_value, is_called FROM %I.%I', n.nspname || '.' ||
 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE c.relkind='S' AND n.nspname !~ '^pg_' ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"
 \gexec
+\if :accounting
 SELECT 'journal', sum(debit), sum(credit) FROM ledger.journal_line;
 SELECT 'stock', count(*), sum(on_hand) FROM inventory.stock_balance;
 SELECT 'audit', count(*) FROM platform.audit_check;
+\endif
 COMMIT;
