@@ -1632,6 +1632,45 @@ describe("آمادگی API صندوق", { skip }, () => {
     assert.equal(r.statusCode, 401);
   });
 
+  test("تخفیف کل روی مانده، حفظ تخفیف قبلی و تکرار درخواست", async () => {
+    const { s, invoiceId, body } = await newCart("2");
+    const prior = await app.inject({
+      method: "PATCH", url: `/invoices/${invoiceId}/lines/${body.lines[0]!.id}/discount`, ...s,
+      payload: { discountAmount: "1000", discountReason: "تخفیف قلم" },
+    });
+    assert.equal(prior.statusCode, 200, prior.body);
+    const old = prior.json().lines[0];
+    const post = (amount: string) => app.inject({
+      method: "PATCH", url: `/invoices/${invoiceId}/cart-discount`, ...s,
+      payload: { amount, reason: "تخفیف کل", expected: [
+        { id: old.id, net: old.netAmount, discount: old.discountAmount, qty: old.qty },
+      ] },
+    });
+    const denied = await post("1900000");
+    assert.ok([403, 428].includes(denied.statusCode), denied.body);
+    const applied = await post("9000");
+    assert.equal(applied.statusCode, 200, applied.body);
+    assert.equal(applied.json().discountAmount, "10000");
+    assert.equal(applied.json().netAmount, "1990002");
+    const retry = await post("9000");
+    assert.equal(retry.statusCode, 409, retry.body);
+    assert.equal(retry.json().error.code, "cart_changed");
+  });
+
+  test("تخفیف کل با ریال باقیمانده دقیق روی دو قلم تقسیم می‌شود", async () => {
+    const { s, invoiceId } = await newCart("1");
+    const added = await app.inject({ method: "POST", url: `/invoices/${invoiceId}/lines`, ...s,
+      payload: { barcode: BARCODE, qty: "2" } });
+    assert.equal(added.statusCode, 201, added.body);
+    const lines = added.json().lines as { id: string; qty: string; netAmount: string; discountAmount: string }[];
+    assert.equal(lines.length, 2);
+    const result = await app.inject({ method: "PATCH", url: `/invoices/${invoiceId}/cart-discount`, ...s,
+      payload: { amount: "10001", expected: lines.map(l => ({id:l.id, qty:l.qty, net:l.netAmount, discount:l.discountAmount})) } });
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual(result.json().lines.map((l: {discountAmount:string}) => l.discountAmount), ["3334", "6667"]);
+    assert.equal(result.json().discountAmount, "10001");
+  });
+
   // ── تخفیف روی سطر موجود ─────────────────────────────────────────
 
   test("تخفیف روی سطر موجود، Snapshot قیمت را دست نمی‌زند", async () => {

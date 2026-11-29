@@ -84,6 +84,8 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     method?: string;
     refNo?: string;
     variation?: string;
+    extraVariation?: string;
+    previousDay?: boolean;
     shipping?: string;
     second?: {methodCode:string;amount:string;refNo:string};
   }): Promise<{ invoiceId: string; lineId: string }> {
@@ -112,6 +114,12 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     assert.equal(line.statusCode, 201, line.body);
     const lineId = line.json().lines[0].id as string;
 
+    if (opts.extraVariation) {
+      const extra = await app.inject({ method:"POST", url:`/invoices/${invoiceId}/lines`, ...s,
+        payload:{variationId:opts.extraVariation,qty:"1"} });
+      assert.equal(extra.statusCode,201,extra.body);
+    }
+    if (opts.previousDay) await sql`UPDATE sales.invoice SET occurred_at=now()-interval '1 day' WHERE id=${invoiceId}::uuid`.execute(handle.db);
     if (opts.shipping) await sql`UPDATE sales.invoice SET shipping_amount=${opts.shipping}::numeric,
       payable_amount=payable_amount+${opts.shipping}::numeric WHERE id=${invoiceId}::uuid`.execute(handle.db);
     if (opts.paid !== "0") {
@@ -425,6 +433,81 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     return response.body;
   }
 
+  test("one receipt survives two exchanges and a return of the replacement", async () => {
+    const s = await loginAs(supervisor);
+    async function variant(code: string, name: string, price: number) {
+      const product = await sql<{id:string}>`INSERT INTO catalog.product(code,name_internal)
+        VALUES (${code+suffix},${name}) RETURNING id`.execute(handle.db);
+      const v = await sql<{id:string}>`INSERT INTO catalog.variation(product_id,sku,size)
+        VALUES (${product.rows[0]!.id}::uuid,${code+suffix},'XXL') RETURNING id`.execute(handle.db);
+      const id = v.rows[0]!.id;
+      await sql`INSERT INTO catalog.price(variation_id,price_list,amount) VALUES (${id}::uuid,'default',${price})`.execute(handle.db);
+      await sql`SELECT inventory.apply_movement(${id}::uuid,${STORE_WH}::uuid,5,'purchase_receipt','fixture',${id}::uuid,${ids["admin"]}::uuid,10000)`.execute(handle.db);
+      return id;
+    }
+    const shirt = await variant("SH","پیراهن نگه‌داشته",500000);
+    const coat = await variant("CT","جکت آبی جدید",1200000);
+    const coat2 = await variant("C2","جکت سبز جایگزین",1200000);
+    const sale = await soldInvoice({who:supervisor,qty:"1",paid:"1500000",extraVariation:shirt,previousDay:true});
+    const get = async (url:string) => {
+      const res = await app.inject({method:"GET",url,...s});
+      assert.equal(res.statusCode,200,res.body); return res.json();
+    };
+    const number = (await get(`/invoices/${sale.invoiceId}`)).number;
+    const counter = async () => (await sql<{n:string}>`SELECT last_value::text n FROM sales.invoice_number_counter`.execute(handle.db)).rows[0]!.n;
+    const before = await counter();
+    const lookup = async () => {
+      const root = await get(`/invoices/lookup?branchId=${BRANCH}&number=${number}`);
+      assert.equal(root.id,sale.invoiceId);
+      return get(`/invoices/${root.id}/returnable`);
+    };
+    async function exchange(owner:string,lineId:string,next:string,expected:string) {
+      const body = {...exchangeBody(owner,lineId), replacements:[{variationId:next,qty:"1"}]};
+      const quote = await exchangeQuote(body);
+      assert.equal(quote.statusCode,200,quote.body);
+      assert.equal(quote.json().collectAmount,expected);
+      const request = {method:"POST" as const,url:"/exchanges",...s,headers:{...s.headers,"idempotency-key":randomUUID()},
+        payload:{...body,confirmed:true,token:quote.json().token,...(expected!=="0" && {collectMethod:"cash"})}};
+      const sent = await app.inject(request);
+      assert.equal(sent.statusCode,200,sent.body);
+      assert.equal(sent.json().number,number);
+      assert.equal((await app.inject(request)).json().id,sent.json().id);
+      return sent.json().replacementInvoiceId as string;
+    }
+    const first = await exchange(sale.invoiceId,sale.lineId,coat,"200000");
+    const source = (await lookup()).receiptSources.find((r:{id:string})=>r.id===first);
+    assert.ok(source.items.includes("جکت آبی جدید"));
+    const firstLine = (await get(`/invoices/${source.id}/returnable`)).lines[0].invoiceLineId;
+    const last = await exchange(source.id,firstLine,coat2,"0");
+    const overview = await get(`/invoices/${sale.invoiceId}/overview`);
+    assert.deepEqual(overview.invoice.lines.map((l:{variationId:string})=>l.variationId).sort(),[shirt,coat2].sort());
+    assert.equal(overview.invoice.payableAmount,"1700000");
+    assert.equal(overview.remaining,"0");
+    assert.equal(overview.exchangeHistory.length,2);
+    const print = await app.inject({method:"GET",url:`/invoices/${sale.invoiceId}/print`,...s});
+    assert.equal(print.statusCode,200,print.body);
+    assert.match(print.body,/XXL/); assert.match(print.body,/جکت سبز جایگزین/); assert.doesNotMatch(print.body,/جکت آبی جدید/);
+    assert.match(await publicInvoice(sale.invoiceId),/پیراهن نگه‌داشته/);
+    const postings = await sql<{amount:string;today:boolean}>`SELECT p.amount::text, platform.business_date(p.occurred_at)=platform.business_date(now()) AS today
+      FROM treasury.payment p WHERE invoice_id IN (${first}::uuid,${last}::uuid)`.execute(handle.db);
+    assert.deepEqual(postings.rows,[{amount:"200000",today:true}]);
+    const lastSource = (await lookup()).receiptSources.find((r:{id:string})=>r.id===last);
+    const remaining = await get(`/invoices/${lastSource.id}/returnable`);
+    const returned = await app.inject({method:"POST",url:"/returns/commit",...s,headers:{...s.headers,"idempotency-key":randomUUID()},
+      payload:{invoiceId:lastSource.id,reasonCode:"changed_mind",refundAmount:"1200000",refundMethod:"cash",shiftId:supervisorShift,
+        confirmed:true,lines:[{invoiceLineId:remaining.lines[0].invoiceLineId,qty:"1"}]}});
+    assert.equal(returned.statusCode,200,returned.body);
+    const final = await get(`/invoices/${sale.invoiceId}/overview`);
+    assert.equal(final.invoice.payableAmount,"500000");
+    assert.deepEqual(final.payments.map((p:{amount:string;direction:string})=>[p.direction,p.amount]),
+      [["in","1500000"],["in","200000"],["out","1200000"]]);
+    assert.deepEqual(final.invoice.lines.map((l:{variationId:string})=>l.variationId),[shirt]);
+    const balances = await sql<{variation:string;qty:string}>`SELECT variation_id AS variation,on_hand::text qty
+      FROM inventory.stock_balance WHERE warehouse_id=${STORE_WH}::uuid AND variation_id=ANY(${[shirt,coat,coat2]}::uuid[])`.execute(handle.db);
+    assert.deepEqual(Object.fromEntries(balances.rows.map(row=>[row.variation,Number(row.qty)])),{[shirt]:4,[coat]:5,[coat2]:5});
+    assert.equal(await counter(),before);
+  });
+
   test("تعویض هم‌قیمت اتمیک، replay هم‌زمان، بازیابی پاسخ و سقف مرجوعی جایگزین", async () => {
     const s = await loginAs(supervisor);
     const sold = await soldInvoice({ who: supervisor, qty: "2", paid: "2000000" });
@@ -455,12 +538,12 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     assert.equal(listing.statusCode,200,listing.body);
     const rows: {id:string; remainingAmount:string; chip:string}[] = listing.json().rows;
     assert.equal(rows.find(row=>row.id===sold.invoiceId)?.chip,"exchanged");
-    assert.equal(rows.find(row=>row.id===posted.replacementInvoiceId)?.remainingAmount,"0");
-    assert.equal(rows.find(row=>row.id===posted.replacementInvoiceId)?.chip,"settled");
+    assert.equal(rows.some(row=>row.id===posted.replacementInvoiceId),false);
+    assert.equal(rows.find(row=>row.id===sold.invoiceId)?.remainingAmount,"0");
     const info=await app.inject({method:"GET",url:`/invoices/${posted.replacementInvoiceId}/overview`,...adminSession});
     assert.equal(info.statusCode,200,info.body);
     assert.equal(info.json().remaining,"0");
-    assert.equal(info.json().exchanges[0].id,sold.invoiceId);
+    assert.equal(info.json().exchangeHistory[0].id,posted.id);
     // از ۱۴۰۵/۰۷/۲۰ رسید چاپی تسویه، پرداخت و مانده را نشان نمی‌دهد (خواستهٔ مالک)؛ حقیقت مالی بالا از API سنجیده شد.
     const receipt = await publicInvoice(posted.replacementInvoiceId);
     assert.doesNotMatch(receipt, /تسویه از تعویض|class="due"|class="paid"/);

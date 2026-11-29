@@ -30,7 +30,7 @@ import { sql } from "kysely";
 import type { Transaction } from "kysely";
 import type { Db } from "../db/client.ts";
 import type { Database } from "../db/types.ts";
-import { parseMoney, serializeMoney } from "../lib/money.ts";
+import { allocate, parseMoney, serializeMoney } from "../lib/money.ts";
 import { canonicalJson, setActor } from "../lib/idempotency.ts";
 
 export class InvoiceError extends Error {
@@ -704,6 +704,47 @@ export class InvoiceService {
     return (await this.byId(input.invoiceId)) as Invoice;
   }
 
+  async discountCart(input: {
+    invoiceId: string; actorId: string; amount: bigint; reason?: string | undefined;
+    expected: {id:string; net:string; discount:string; qty:string}[];
+  }, authorize: LineMarkdownAuthorizer): Promise<Invoice> {
+    await this.#db.transaction().execute(async trx => {
+      await setActor(trx, input.actorId);
+      await trx.selectFrom("sales.invoice").select("id").where("id","=",input.invoiceId).forUpdate().execute();
+      const inv = await this.requireDraft(input.invoiceId, trx);
+      if (!["pos", "instagram"].includes(inv.channel) || inv.reviewReason) {
+        throw new InvoiceError("cart_discount_unavailable", "تخفیف کل فقط برای سبد باز صندوق قابل ثبت است.");
+      }
+      const payments = await this.draftPayments(inv.id, trx);
+      if (payments.some(p => !["failed","reversed"].includes(p.status))) {
+        throw new InvoiceError("cart_has_payment", "تخفیف کل را پیش از دریافت وجه ثبت کنید.");
+      }
+      const stale = inv.lines.length !== input.expected.length || inv.lines.some((l, i) => {
+        const e = input.expected[i];
+        return !e || l.id !== e.id || l.netAmount.toString() !== e.net ||
+          l.discountAmount.toString() !== e.discount || l.qty !== e.qty;
+      });
+      if (stale) throw new InvoiceError("cart_changed", "سبد تغییر کرده است. مبلغ تازه را بررسی کنید.");
+      if (input.amount <= 0n || input.amount > inv.netAmount) {
+        throw new InvoiceError("bad_cart_discount", "تخفیف باید بین یک ریال و ماندهٔ اقلام باشد.",422);
+      }
+      const shares = allocate(input.amount, inv.lines.map(l => l.netAmount));
+      for (const [i, line] of inv.lines.entries()) {
+        const share = shares[i]!;
+        if (share === 0n) continue;
+        const discountAmount = line.discountAmount + share;
+        await authorize(trx, {variationId:line.variationId, qty:line.qty, unitPrice:line.unitPrice,
+          listPrice:line.listPrice ?? line.unitPrice, discountAmount, occurredAt:inv.occurredAt});
+        await sql`SELECT sales.set_line_discount(${inv.id}::uuid, ${line.id}::uuid,
+          ${serializeMoney(discountAmount)}::numeric, ${input.reason ?? null}::text)`.execute(trx);
+      }
+      await sql`SELECT platform.audit('invoice.cart_discount','invoice',${inv.id}::text,
+        jsonb_build_object('amount',${serializeMoney(input.amount)}::text,'reason',${input.reason ?? null}::text),
+        ${input.actorId}::uuid)`.execute(trx);
+    });
+    return (await this.byId(input.invoiceId))!;
+  }
+
   /**
    * قیمت دستی روی سطری که همین حالا در سبد است — «مثل دشت».
    *
@@ -1156,12 +1197,16 @@ export class InvoiceService {
    *    برمی‌گرداند. اینجا هیچ اثر مالی‌ای وجود ندارد که معکوس شود.
    */
   /** پرداخت‌ها برای تأیید صریح برگشت پیش‌نویس، نه اجرای عملیات بانکی. */
-  async draftPayments(invoiceId: string, ex: Executor = this.#db) {
-    return ex.selectFrom("treasury.payment as p")
+  async draftPayments(invoiceId: string, ex: Executor = this.#db, receiptRoot?: string) {
+    const payments = ex.selectFrom("treasury.payment as p")
       .innerJoin("treasury.payment_method as m", "m.code", "p.method_code")
       .select(["p.id", "p.amount", "p.status", "p.direction", "p.settlement_id", "p.settled_at",
-        "p.fee_amount", "p.method_code", "m.kind", "m.name"])
-      .where("p.invoice_id", "=", invoiceId).orderBy("p.id").execute();
+        "p.fee_amount", "p.method_code", "m.kind", "m.name"]);
+    if (!receiptRoot) return payments.where("p.invoice_id", "=", invoiceId).orderBy("p.id").execute();
+    // Read-only receipt history; operational refunds still lock one source payment at a time.
+    return payments.where(sql<boolean>`EXISTS (SELECT FROM sales.receipt_members(${receiptRoot}::uuid) m
+      WHERE m.id=p.invoice_id OR EXISTS (SELECT FROM sales.sale_return r WHERE r.id=p.return_id AND r.invoice_id=m.id))`)
+      .orderBy("p.occurred_at").orderBy("p.id").execute();
   }
 
   async cancelDraft(invoiceId: string, actorId: string, reason?: string, archive = false, archiveOwnOnly = false): Promise<Invoice> {
@@ -1173,6 +1218,9 @@ export class InvoiceService {
         throw new InvoiceError("archive_forbidden","حذف این فاکتور به مجوز مدیر نیاز دارد.",403);
       async function archiveInvoice() {
         if (!archive) return;
+        const active = await sql`SELECT 1 FROM sales.receipt_members(${invoiceId}::uuid) m
+          JOIN sales.invoice_line l ON l.invoice_id=m.id WHERE l.qty>l.returned_qty LIMIT 1`.execute(trx);
+        if (active.rows.length) throw new InvoiceError("exchanged_goods_active","این فاکتور هنوز کالای قابل مرجوعی دارد.");
         const inserted = await sql`INSERT INTO sales.invoice_archive(invoice_id,actor_id,reason)
           VALUES(${invoiceId}::uuid,${actorId}::uuid,${reason}) ON CONFLICT DO NOTHING RETURNING invoice_id`.execute(trx);
         if (inserted.rows.length) await sql`SELECT platform.audit('invoice.archive','invoice',${invoiceId}::text,

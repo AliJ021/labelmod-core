@@ -1,3 +1,4 @@
+import { readExchangeReceipt } from "../sales/exchange-receipt.ts";
 import type { FastifyInstance } from "fastify";
 import { sql } from "kysely";
 import { z } from "zod";
@@ -49,21 +50,27 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     //            «تسویه‌شده» از وضعیت خوانده نمی‌شود؛ از مانده خوانده می‌شود. پیش‌نویس و لغوشده خودشان‌اند.
     const scoped = sql`SELECT i.*, c.full_name AS customer_name,
         CASE WHEN length(c.mobile_normalized) >= 8 THEN left(c.mobile_normalized, 4) || ' *** ' || right(c.mobile_normalized, 4) END AS customer_mobile_masked,
-        coalesce(pay.amount,0) AS received,
+        coalesce(family.payable,i.payable_amount) AS customer_total,
+        coalesce(family.received,pay.amount,0) AS received,
         concat_ws('، ', NULLIF(pay.methods,''), CASE WHEN ex.transfer_amount>0 THEN 'انتقال از تعویض' END) AS methods,
-        greatest(i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt,0) AS remaining,
-        CASE WHEN ret.exchanged THEN 'exchanged'
+        coalesce(family.due,greatest(i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt,0)) AS remaining,
+        CASE WHEN family.payable IS NOT NULL THEN CASE WHEN EXISTS
+          (SELECT FROM sales.receipt_members(i.id) m JOIN sales.invoice_line l ON l.invoice_id=m.id WHERE l.qty>l.returned_qty)
+          THEN 'exchanged' ELSE 'returns' END
+             WHEN ret.exchanged THEN 'exchanged'
              WHEN i.status IN ('partially_returned','returned') THEN 'returns'
              WHEN i.status IN ('finalized','paid') THEN CASE WHEN i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt > 0 THEN 'open' ELSE 'settled' END
              ELSE i.status END AS chip
       FROM sales.invoice i LEFT JOIN sales.customer c ON c.id=i.customer_id
+      LEFT JOIN (SELECT DISTINCT receipt_root_id FROM sales.exchange WHERE receipt_root_id IS NOT NULL) roots ON roots.receipt_root_id=i.id
+      LEFT JOIN LATERAL sales.exchanged_receipt_totals(roots.receipt_root_id) family ON true
       LEFT JOIN sales.exchange ex ON ex.replacement_invoice_id=i.id
       LEFT JOIN LATERAL (SELECT coalesce(sum(r.receivable_applied),0) AS debt,
         bool_and(r.kind='exchange') AS exchanged FROM sales.sale_return r WHERE r.invoice_id=i.id AND r.status='posted') ret ON true
       LEFT JOIN LATERAL (SELECT sum(p.amount) AS amount,string_agg(DISTINCT m.name,'، ') AS methods
         FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
         WHERE p.invoice_id=i.id AND p.direction='in' AND p.status IN ('succeeded','settled','reconciled')) pay ON true
-      WHERE NOT EXISTS (SELECT 1 FROM sales.invoice_archive a WHERE a.invoice_id=i.id)
+      WHERE ex.receipt_root_id IS NULL AND NOT EXISTS (SELECT 1 FROM sales.invoice_archive a WHERE a.invoice_id=i.id)
       AND (${scope === "all"} OR i.branch_id=ANY(${scope === "all" ? [] : scope}::uuid[]))
       AND (${q.branchId ?? null}::uuid IS NULL OR i.branch_id=${q.branchId ?? null}::uuid)
       AND (${q.channel ?? null}::text IS NULL OR i.channel=${q.channel ?? null}::text)
@@ -79,7 +86,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       i.shift_id AS "shiftId",i.created_by AS "createdBy",creator.full_name AS "creatorName",
       i.finalized_by AS "finalizedBy",finisher.full_name AS "finalizerName",i.customer_name AS "customerName",
       i.customer_mobile_masked AS "customerMobile",
-      i.occurred_at AS "occurredAt",i.last_activity_at AS "lastActivityAt",i.payable_amount::text AS "payableAmount",
+      i.occurred_at AS "occurredAt",i.last_activity_at AS "lastActivityAt",i.customer_total::text AS "payableAmount",
       i.received::text AS "receivedAmount",i.methods AS "paymentMethods",
       i.remaining::text AS "remainingAmount",
       (i.status='draft' AND i.created_by=${s.userId}::uuid AND sh.user_id=${s.userId}::uuid AND i.channel='pos') AS "canResume",
@@ -93,7 +100,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     // جمع‌های همین فیلتر (طرح ۱۰). پول در SQL جمع می‌شود، نه در مرورگر. فقط «فاکتور واقعی»
     // (finalized، paid، partially_returned، returned) شمرده می‌شود: پیش‌نویس و لغوشده فروش نیستند.
     const summary = await sql<{ count: string; payable: string; received: string; remaining: string }>`WITH i AS (${scoped})
-      SELECT count(*)::text AS count, coalesce(sum(i.payable_amount),0)::text AS payable,
+      SELECT count(*)::text AS count, coalesce(sum(i.customer_total),0)::text AS payable,
         coalesce(sum(i.received),0)::text AS received, coalesce(sum(i.remaining),0)::text AS remaining
       FROM i WHERE ${filter} AND i.status IN ('finalized','paid','partially_returned','returned')`.execute(db);
     const buckets = await sql<{ bucket: string; chip: string; n: string }>`WITH i AS (${scoped})
@@ -167,6 +174,9 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
              WHERE p.invoice_id=${id}::uuid AND m.kind<>'credit'
                AND p.status IN ('succeeded','settled','reconciled')`.execute(trx)).rows[0]!.paid)
         : inv.paidAmount;
+      const family = documentKind === "sale" ? await readExchangeReceipt(trx, id) : null;
+      if (family) return invoicePage({ ...inv, ...family, number: inv.number ?? "", documentKind, shopName: STORE_BRAND,
+        customerName: meta.rows[0]?.customer ?? null, ...receiptFooterFromSettings(meta.rows[0]!) }, meta.rows[0]?.zone ?? "Asia/Tehran");
       const variants = await trx.selectFrom("catalog.variation").select(["id", "color", "size"])
         .where("id", "in", inv.lines.map(l => l.variationId)).execute();
       return invoicePage({ ...inv, paidAmount, documentKind, number: documentKind === "proforma" ? BigInt(`0x${inv.id.replaceAll("-", "")}`).toString(10) : inv.number ?? "", shopName: STORE_BRAND, customerName: meta.rows[0]?.customer ?? null,
@@ -228,8 +238,9 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       WHERE i.id=${id}::uuid GROUP BY i.id`.execute(db)).rows[0]!;
     const dispatch = (await sql<{ state:string; reference:string | null; rendered:string|null; pattern:number|null }>`SELECT state,provider_ref AS reference,rendered,pattern_id AS pattern
       FROM platform.invoice_sms_dispatch WHERE invoice_id=${id}::uuid`.execute(db)).rows[0] ?? null;
-    return { invoice: invoiceToJson(inv), smsReceipt: dispatch, payments: await invoices.draftPayments(id), exchanges: exchanges.rows,
-      remaining: accounting.remaining, exchangesOnly: accounting.exchanged, canManage, canEditLines };
+    const family = await readExchangeReceipt(db,id);
+    return { invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments: await invoices.draftPayments(id,db,family?.root), exchanges: family ? [] : exchanges.rows,
+      remaining: family?.remaining ?? accounting.remaining, exchangesOnly: family ? family.lines.length > 0 : accounting.exchanged, canManage, canEditLines };
 
   });
 }

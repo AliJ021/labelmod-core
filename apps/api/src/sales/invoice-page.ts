@@ -76,6 +76,7 @@ export interface InvoicePageLine {
 }
 
 export interface InvoicePageData {
+  showVariationSize?: boolean;
   number: string;
   occurredAt: Date;
   shopName: string;
@@ -231,13 +232,9 @@ export function invoicePage(data: InvoicePageData, timeZone: string): string {
   const totalWidth = Math.min(44, 33 + Math.max(0, amountChars - 10) * 3);
   const items = data.lines
     .map((l, i) => {
-      // فقط رنگِ ساخت‌یافته کنار نام می‌نشیند؛ سایز عمداً نه (بالا،
-      // `InvoicePageLine.size`). نام کالا دست نمی‌خورد: هیچ کلمه‌ای با
-      // Regex از آن کنده نمی‌شود، حتی اگر شبیه سایز باشد.
-      const name =
-        l.color !== null && l.color !== ""
-          ? `${txt(l.productName)} <small>${txt(l.color)}</small>`
-          : txt(l.productName);
+      // On an exchanged receipt the size distinguishes an otherwise identical replacement.
+      const attributes = [l.color, ...(data.showVariationSize ? [l.size] : [])].filter(Boolean).join(" · ");
+      const name = txt(l.productName) + (attributes ? ` <small>${txt(attributes)}</small>` : "");
       // تعداد «2.000» زشت است و «2» درست: صفرهای اعشاری بی‌معنا حذف
       // می‌شوند ولی «1.5 متر» دست‌نخورده می‌ماند. گروه‌بندی هزارگان نمی‌خورد.
       const qty = quantity(l.qty);

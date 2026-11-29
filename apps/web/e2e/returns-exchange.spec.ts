@@ -249,3 +249,22 @@ for (const kind of ["returns", "exchanges"] as const) {
     expect(requests[1]).toEqual(requests[0]);
   });
 }
+
+for (const hasOriginal of [false,true]) test(`original receipt number opens replacement items for another return (original goods remaining: ${hasOriginal})`, async ({page,api}) => {
+  fixture(api);
+  const receiptSources = [...(hasOriginal ? [{id:"i1",items:"پیراهن آزمایشی"}] : []),{id:"i2",items:"جکت جایگزین · آبی · XL"}];
+  const before = api.defaults["GET /invoices/i1/returnable"] as {lines: Record<string,unknown>[]};
+  api.defaults["GET /invoices/i1/returnable"] = {...before,lines:hasOriginal ? before.lines : [],receiptSources};
+  api.defaults["GET /invoices/i2"] = {...invoice,id:"i2",lines:[{...invoice.lines[0],id:"l2",productName:"جکت جایگزین"}]};
+  api.defaults["GET /invoices/i2/returnable"] = {...before,invoiceId:"i2",lines:[{...before.lines[0],invoiceLineId:"l2"}],receiptSources};
+  api.defaults["GET /invoices/i2/refund-sources"] = { payments:[] };
+  api.defaults["POST /invoices/i2/return-account"] = api.defaults["POST /invoices/i1/return-account"];
+  await page.goto("/"); await openZone(page,"مرجوعی و تعویض");
+  await page.getByLabel("شماره فاکتور",{exact:true}).fill(invoice.number);
+  await page.getByRole("button",{name:"پیدا کن",exact:true}).click();
+  if (hasOriginal) await page.getByRole("combobox",{name:"اقلام خرید یا تعویض برای این عملیات"}).selectOption("i2");
+  const quote = page.waitForRequest(r=>r.url().includes("/invoices/i2/return-account") && r.method()==="POST");
+  await page.getByRole("button",{name:"اضافه کردن جکت جایگزین",exact:true}).click();
+  expect((await quote).postDataJSON().lines[0]).toEqual({invoiceLineId:"l2",qty:"1"});
+  await expect(page.getByRole("button",{name:"اضافه کردن پیراهن آزمایشی",exact:true})).toHaveCount(0);
+});

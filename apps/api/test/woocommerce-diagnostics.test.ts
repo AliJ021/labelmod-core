@@ -97,3 +97,27 @@ test("حمل‌ونقل IP بررسی‌شده را نگه می‌دارد و ب
     else assert.deepEqual(await readPinnedJson(target, "{}", {}, send), { status: 200, body: { ok: true } });
   }
 });
+
+test("alias has its own DNS check and at most two attempts", async () => {
+  const configAlias = { ...config, siteUrl: "https://labelmod.com/store" };
+  for (const mode of ["dns", "redirect", "gateway", "both-down", "private-alternate"]) {
+    const resolved: string[] = [], sent: string[] = [];
+    const result = await testWooConnection(configAlias, undefined, {
+      resolve: raw => resolveSafeTarget(raw, async host => {
+        resolved.push(host);
+        if (mode === "dns" && host === "labelmod.com") return [];
+        if (mode === "private-alternate" && host.startsWith("www.")) return ["127.0.0.1"];
+        return ["203.0.113.4"];
+      }),
+      read: async target => {
+        sent.push(target.url.hostname);
+        if (mode === "both-down") throw new Error("offline");
+        if (target.url.hostname === "labelmod.com") return { status: mode === "redirect" ? 301 : 503, body: null };
+        return { status: 200, body: { ...report, siteUrl: configAlias.siteUrl } };
+      },
+    });
+    assert.deepEqual(resolved, ["labelmod.com", "www.labelmod.com"]);
+    assert.deepEqual(sent, mode === "dns" ? resolved.slice(1) : mode === "private-alternate" ? resolved.slice(0, 1) : resolved);
+    assert.equal(result.code, mode === "both-down" ? "network" : mode === "private-alternate" ? "unsafe_target" : "connected");
+  }
+});
