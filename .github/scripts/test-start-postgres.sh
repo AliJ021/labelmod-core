@@ -16,9 +16,9 @@ case "$1" in
         ecr_limit|fallback_failure)
           echo 'Error response from daemon: toomanyrequests: Data limit exceeded'; exit 20 ;;
         ecr_429)
-          echo 'Error response from daemon: Head "https://public.ecr.aws/v2/docker/library/postgres/manifests/16-alpine": 429 Too Many Requests'; exit 21 ;;
+          echo 'Error response from daemon: Head "https://public.ecr.aws/v2/docker/library/postgres/manifests/19-alpine": 429 Too Many Requests'; exit 21 ;;
         unrelated)
-          echo 'Error response from daemon: manifest for public.ecr.aws/docker/library/postgres:16-alpine not found: manifest unknown'; exit 22 ;;
+          echo 'Error response from daemon: manifest for public.ecr.aws/docker/library/postgres:19-alpine not found: manifest unknown'; exit 22 ;;
       esac
     elif [ "$PG_TEST_CASE" = fallback_failure ]; then
       echo 'Error response from daemon: toomanyrequests: You have reached your unauthenticated pull rate limit.'; exit 23
@@ -32,8 +32,8 @@ exit 99
 MOCK
 chmod +x "$scratch/docker"
 export PATH="$scratch:$PATH"
-ECR=public.ecr.aws/docker/library/postgres:16-alpine
-HUB=docker.io/library/postgres:16-alpine
+ECR=public.ecr.aws/docker/library/postgres:19-alpine
+HUB=docker.io/library/postgres:19-alpine
 for scenario in success ecr_limit ecr_429 unrelated fallback_failure run_failure unhealthy; do
   export PG_TEST_CASE="$scenario"
   : > "$scratch/calls"

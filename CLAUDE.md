@@ -1215,7 +1215,7 @@ apps/api/src/import/  مهاجرت داده از سیستم فعلی — CSV ب�
 
 ## Stack
 
-Node 22 + Fastify + **Kysely** · React + Vite · PostgreSQL 16 · pnpm ·
+Node 22 + Fastify + **Kysely** · React + Vite · PostgreSQL 19 · pnpm ·
 Docker Compose تک‌سرور. **بدون Redis، بدون Kubernetes، بدون Microservice.**
 
 TypeScript بدون مرحله Build اجرا می‌شود (`node --experimental-strip-types`).

@@ -4,8 +4,8 @@
 # Docker Official Image from the ECR Public mirror first; only a confirmed image-download rate or
 # data limit gets one Docker Hub fallback. Every other failure keeps its original exit code.
 set -uo pipefail
-ECR_REF=public.ecr.aws/docker/library/postgres:16-alpine
-HUB_REF=docker.io/library/postgres:16-alpine
+ECR_REF=public.ecr.aws/docker/library/postgres:19-alpine
+HUB_REF=docker.io/library/postgres:19-alpine
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 ref=$ECR_REF

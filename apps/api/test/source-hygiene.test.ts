@@ -661,7 +661,7 @@ test("ایمیج‌های پایهٔ CI ابتدا از ECR Public می‌آین
   assert.throws(() => checkBuilds(ci, wrapper.replace(`BASE_REGISTRY=${MIRROR}`, "BASE_REGISTRY=docker.io/library")), assert.AssertionError);
   // ایمیج سرویس و هر ایمیج بیرونی که CI مستقیم اجرا می‌کند، با نشانی کامل آینه.
   const code = ci.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-  for (const img of ["postgres:16-alpine", "caddy:2-alpine", "node:22-alpine"]) {
+  for (const img of ["postgres:19-alpine", "caddy:2-alpine", "node:22-alpine"]) {
     for (const m of code.matchAll(new RegExp(`(\\S*)${img.replace(/[.]/g, "\\.")}`, "g")))
       assert.equal(m[1], `${MIRROR}/`, `ارجاع بی آینه به ${img}: «${m[0]}»`);
   }
@@ -677,7 +677,7 @@ test("ایمیج‌های پایهٔ CI ابتدا از ECR Public می‌آین
     assert.ok(workflow.indexOf("run: .github/scripts/start-postgres.sh") < workflow.indexOf("run: ./ops/db.sh migrate"),
       "پستگرس پیش از مهاجرت بالا بیاید");
     const refs = [...script.matchAll(/^(ECR|HUB)_REF=(\S+)$/gm)].map((m) => `${m[1]}=${m[2]}`);
-    assert.deepEqual(refs, [`ECR=${MIRROR}/postgres:16-alpine`, "HUB=docker.io/library/postgres:16-alpine"], "همان ایمیج رسمی از دو رجیستری");
+    assert.deepEqual(refs, [`ECR=${MIRROR}/postgres:19-alpine`, "HUB=docker.io/library/postgres:19-alpine"], "همان ایمیج رسمی از دو رجیستری");
     const pulls = script.match(/docker pull .*/g)?.map((s) => s.trim()) ?? [];
     assert.deepEqual(pulls, ['docker pull "$ECR_REF" 2>&1 | tee "$log"; then', 'docker pull "$HUB_REF" || exit "$?"'],
       "تلاش اول ECR و تنها تلاش جایگزین Docker Hub");
