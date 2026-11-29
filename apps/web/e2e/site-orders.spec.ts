@@ -89,8 +89,8 @@ test.describe("سفارش‌های سایت", () => {
     expect(calls(api)).toEqual(["GET /web/orders?page=1", "GET /web/orders/41", "GET /web/orders/41?items=2",
       "GET /web/orders/41?items=2&notes=2"]);
     // هیچ کنشی سفارش را تغییر نمی‌دهد: فقط خواندن، جست‌وجو، بستن و رفتن بین صفحه‌ها.
-    const labels = await page.locator("main").getByRole("button").allInnerTexts();
-    expect(labels.filter(l => l !== "اکسل جدول‌های این صفحه" && !/به‌روزرسانی|جزئیات|بستن|تلاش دوباره|صفحهٔ|بازنشانی|جست‌وجو|برو|اقلام|یادداشت‌های|فیلتر/.test(l))).toEqual([]);
+    const labels = await page.locator("main").getByRole("button").evaluateAll(buttons => buttons.map(b => b.textContent?.trim() || b.getAttribute("aria-label") || ""));
+    expect(labels.filter(l => l !== "اکسل جدول‌های این صفحه" && l !== "انتخاب از تقویم شمسی" && !/به‌روزرسانی|جزئیات|بستن|تلاش دوباره|صفحهٔ|بازنشانی|جست‌وجو|برو|اقلام|یادداشت‌های|فیلتر/.test(l))).toEqual([]);
   });
 
   test("stable paging past page 200 keeps the anchor; filters reset it; search goes only in a POST body", async ({ page, api }) => {

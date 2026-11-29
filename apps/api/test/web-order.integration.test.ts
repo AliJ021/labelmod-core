@@ -925,7 +925,7 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     }
   });
 
-  test("Web exchange previews, independent approval and retry post a single exchange", async () => {
+  test("Web exchange posts once under its original receipt from one register session", async t => {
     async function staff(tag: string) {
       const username = tag + suffix;
       const user = await handle.db.insertInto("identity.app_user").values({
@@ -938,11 +938,11 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
       const cookies = Object.fromEntries(logged.cookies.map(c=>[c.name,c.value]));
       return {cookies,headers:{"x-csrf-token":cookies.labelmod_csrf!}};
     }
-    const operator=await staff("exchangeA"), reviewer=await staff("exchangeB");
-    const configured=await app.inject({method:"PATCH",url:"/settings/exchange.debt_policy",...reviewer,
+    const operator=await staff("exchangeA");
+    const configured=await app.inject({method:"PATCH",url:"/settings/exchange.debt_policy",...operator,
       payload:{value:"debt_first",reason:"آزمون تعویض سایت"}});
     assert.equal(configured.statusCode,200,configured.body);
-    const opened=await app.inject({method:"POST",url:"/shifts",...reviewer,payload:{branchId:BRANCH,openingCash:"0"}});
+    const opened=await app.inject({method:"POST",url:"/shifts",...operator,payload:{branchId:BRANCH,openingCash:"0"}});
     assert.equal(opened.statusCode,201,opened.body);
     const sale=await order({branchId:BRANCH,warehouseId:STORE_WH,externalId:"exchange-"+suffix,
       customerMobile:"09120007799",customerName:"Exchange fixture",
@@ -956,27 +956,53 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
       lines:[{invoiceLineId:line.id,qty:"1"}],replacements:[{variationId:replacement.id,qty:"1"}]};
     const preview=await app.inject({method:"POST",url:"/exchanges/quote",...operator,payload:body});
     assert.equal(preview.statusCode,200,preview.body);
-    assert.equal(preview.json().requiresReview,true);
+
     assert.equal(preview.json().collectAmount,"400000");
     const payload={...body,confirmed:true,collectMethod:"cash",token:preview.json().token};
-    const request=(url:string)=>app.inject({method:"POST",url,...operator,headers:{...operator.headers,"idempotency-key":crypto.randomUUID()},payload});
-    assert.equal((await request("/exchanges")).statusCode,403);
-    const first=await request("/web-exchange-requests");
-    assert.equal(first.statusCode,200,first.body);
-    const id=first.json().requestId;
-    assert.equal((await request("/web-exchange-requests")).json().requestId,id);
-    const list=await app.inject({method:"GET",url:"/web-exchange-requests?branchId="+BRANCH,...reviewer});
-    assert.equal(list.statusCode,200,list.body);
-    assert.ok(list.json().items.some((r:{id:string})=>r.id===id));
-    const decide=(who:typeof reviewer)=>app.inject({method:"POST",url:"/web-exchange-requests/"+id+"/decision",
-      ...who,payload:{decision:"approved",reason:"کنترل مبلغ و دریافت کالا"}});
-    assert.equal((await decide(operator)).statusCode,403);
-    const results=await Promise.all([decide(reviewer),decide(reviewer)]);
+    const key=crypto.randomUUID();
+    const post=()=>app.inject({method:"POST",url:"/exchanges",...operator,headers:{...operator.headers,"idempotency-key":key},payload});
+    const results=await Promise.all([post(),post()]);
     for (const r of results) assert.equal(r.statusCode,200,r.body);
-    assert.equal(results[0]!.json().exchangeId,results[1]!.json().exchangeId);
+    assert.equal(results[0]!.json().id,results[1]!.json().id);
     const exchanges=await sql<{number:string;collect:string}>`SELECT sales.invoice_display_number(replacement_invoice_id) AS number,
       collect_amount::text AS collect FROM sales.exchange WHERE receipt_root_id=${invoiceId}::uuid`.execute(handle.db);
     assert.deepEqual(exchanges.rows,[{number,collect:"400000"}]);
+    const numberedReplacement=await sql`SELECT number FROM sales.invoice_number
+      WHERE invoice_id=${results[0]!.json().replacementInvoiceId}::uuid`.execute(handle.db);
+    assert.equal(numberedReplacement.rows.length,0);
+    assert.equal(results[0]!.json().number,number);
+    await t.test("receipt handoff requires a release, grants once and withdraws safely", async()=>{
+      const receiver=await staff("printStation");
+      const call=async(url:string,body:Record<string,unknown>,actor=operator)=>{
+        const response=await app.inject({method:"POST",url,...actor,payload:body});
+        assert.equal(response.statusCode,200,response.body);
+        return response.json();
+      };
+      const base="/receipt-station/"+BRANCH;
+      const jobs="/receipt-print/jobs/";
+      const id=crypto.randomUUID();
+      assert.equal((await call(jobs+id,{invoiceId})).state,"unavailable");
+      assert.equal((await call(base+"/next",{},receiver)).job,null);
+      assert.equal((await call(jobs+id,{invoiceId})).state,"offered");
+      assert.equal((await call(base+"/next",{},receiver)).job.id,id);
+      const step=(action:string)=>call(base+"/jobs/"+id,{action},receiver);
+      assert.equal((await step("ready")).state,"ready");
+      assert.equal((await step("start")).granted,false);
+      assert.equal((await call(jobs+id+"/decision",{action:"release"})).state,"released");
+      const attempts=await Promise.all([step("start"),step("start")]);
+      assert.equal(attempts.filter(a=>a.granted).length,1);
+      assert.equal((await call(jobs+id+"/decision",{action:"withdraw"})).state,"printing");
+      assert.equal((await step("done")).state,"done");
+      assert.equal((await call(jobs+id,{invoiceId})).state,"done");
+      const abandoned=crypto.randomUUID();
+      await call(jobs+abandoned,{invoiceId});
+      await call(base+"/next",{},receiver);
+      await call(base+"/jobs/"+abandoned,{action:"ready"},receiver);
+      await call(jobs+abandoned+"/decision",{action:"release"});
+      assert.equal((await call(jobs+abandoned+"/decision",{action:"withdraw"})).state,"unavailable");
+      assert.equal((await call(base+"/jobs/"+abandoned,{action:"start"},receiver)).granted,false);
+    });
+
   });
 
   test("F23: Woo partial refunds preserve stock, shipping, ledger and replay identity", async () => {

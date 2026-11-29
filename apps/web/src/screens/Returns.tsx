@@ -9,7 +9,6 @@ import { TabList, TabPanels, useTabsId } from "../components/Tabs.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { SectionHeader } from "../components/ui/PageHeader.tsx";
 import { useUrlTab } from "../lib/use-url-state.ts";
-import { WebExchangeRequests } from "./WebExchangeRequests.tsx";
 import { FullReturnApprovals } from "./FullReturnApprovals.tsx";
 import { WebRefundRequests } from "./WebRefundRequests.tsx";
 import { api, ApiError } from "../lib/api.ts";
@@ -265,7 +264,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
             {branches.map(branch => <option value={branch.id} key={branch.id}>{branch.name}</option>)}
           </select>
         </label>}
-        <WebExchangeRequests branchId={branchId}/><FullReturnApprovals branchId={branchId}/><WebRefundRequests branchId={branchId} /></div> : <>
+        <FullReturnApprovals branchId={branchId}/><WebRefundRequests branchId={branchId} /></div> : <>
       {error ? (
         <p className="solid pos-alert" role="alert">
           <span className="dot dot--crit" aria-hidden="true">●</span> {error}

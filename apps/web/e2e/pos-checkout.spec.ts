@@ -1141,3 +1141,46 @@ test("choose among customers with the same surname from the phone field", async 
   await match.click();
   await expect.poll(()=>attached).toEqual(["09123334444"]);
 });
+
+
+for (const outcome of ["station","offline","printer-unavailable","lost-release","unknown"] as const) {
+  test("mobile receipt handoff "+outcome+" @self-viewport", async ({page,api})=>{
+    const sale=pos(api,{receivedAmount:"200000"});
+    let nativePrints=0,releases=0;
+    await page.exposeFunction("recordPhonePrint",()=>{nativePrints++;});
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,"userAgent",{value:"Android register"});
+      window.print=()=>{Reflect.get(window,"recordPhonePrint")();window.dispatchEvent(new Event("afterprint"));};
+    });
+    await page.route("**/api/receipt-print/jobs/**", async route=>{
+      const req=route.request(), decision=new URL(req.url()).pathname.endsWith("/decision");
+      if(decision && req.postDataJSON().action==="release") {
+        releases++;
+        if(outcome==="lost-release") {await route.abort();return;}
+      }
+      const state=(outcome==="offline" || (releases && outcome==="printer-unavailable"))?"unavailable":
+        releases?(outcome==="unknown"?"unknown":"done"):"ready";
+      await route.fulfill({json:{state}});
+    });
+    api.handlers.set("GET /invoices/"+INV+"/print", route=>route.fulfill({contentType:"text/html",
+      body:'<div class="sheet"><table class="totals"></table></div><button id="print-btn">چاپ</button>'}));
+    await open(page,sale);
+    await page.getByRole("checkbox",{name:"چاپ رسید بلافاصله پس از ثبت"}).uncheck();
+    await page.getByRole("button",{name:"نهایی‌کردن فاکتور",exact:true}).click();
+    await page.getByRole("dialog").getByRole("button",{name:"تأیید و نهایی‌کردن",exact:true}).click();
+    const button=page.getByRole("button",{name:"چاپ رسید",exact:true});
+    await button.click();
+    const usesPhone=outcome==="offline" || outcome==="printer-unavailable";
+    if(usesPhone) await expect.poll(()=>nativePrints).toBe(1);
+    else await expect.poll(()=>releases).toBe(1);
+    if(outcome==="unknown") {
+      await expect(page.locator(".sale-complete [role=alert]")).toContainText("صف چاپ");
+      await button.click();
+      await expect(page.locator(".sale-complete [role=alert]")).toContainText("صف چاپ");
+    }
+    await expect(button).toBeEnabled();
+    expect(nativePrints).toBe(usesPhone?1:0);
+    expect(releases).toBe(outcome==="offline"?0:1);
+    expect(sale.finalized).toBe(1);
+  });
+}

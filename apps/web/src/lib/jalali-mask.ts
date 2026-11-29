@@ -1,6 +1,6 @@
 /** Keep the original digit alphabet. A deleted separator stays deleted so backspace can cross it. */
 export function maskJalali(raw:string, previous:string):string {
-  if (!/^[0-9۰-۹٠-٩/.\-]*$/.test(raw)) return raw;
+  if (!/^[0-9۰-۹٠-٩/.-]*$/.test(raw)) return raw;
   if (previous.endsWith("/") && raw===previous.slice(0,-1)) return raw;
   const parts=raw.replace(/[.-]/g,"/").split("/");
   // Preserve explicitly separated unpadded dates, including pasted legacy values.

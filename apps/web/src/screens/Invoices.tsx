@@ -1,3 +1,5 @@
+import { printReceipt } from "../lib/receipt-print.ts";
+import { isMobileRegister } from "../lib/mobile-receipt.ts";
 import { JalaliInput } from "../components/ui/JalaliInput.tsx";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -64,6 +66,24 @@ const date = (value: string) => new Intl.DateTimeFormat("fa-IR", { dateStyle: "s
 
 /** زبانهٔ پیش‌نویس‌ها تاریخ «امروز» نمی‌گیرد: پیش‌نویس رهاشدهٔ دیروز هم باید دیده شود. */
 const tab0 = (status: string): "list" | "drafts" => status === "draft" ? "drafts" : "list";
+
+function MobileReceiptButton({id,compact=false}:{id:string;compact?:boolean}) {
+  const active=useRef<AbortController|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  useEffect(()=>()=>active.current?.abort(),[id]);
+  async function print() {
+    if(active.current) return;
+    const job=new AbortController();
+    active.current=job; setBusy(true); setError("");
+    try {await printReceipt(id,job.signal);}
+    catch(e) {if(!job.signal.aborted) setError(e instanceof Error?e.message:"خطا در چاپ رسید");}
+    finally {active.current=null;if(!job.signal.aborted) setBusy(false);}
+  }
+  return <><button type="button" className={compact?"icon-button invoice-icon":"btn"} disabled={busy}
+    aria-label="چاپ مستقیم رسید" onClick={()=>void print()}>{compact?<Icon name="print" size="sm"/>:"چاپ مستقیم رسید"}</button>
+    {error && <span role="alert">{error}</span>}</>;
+}
 
 export function Invoices({ access }: { access?: NavAccess } = {}) {
   const tabsId = useTabsId();
@@ -256,7 +276,7 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
               {row.needsReview ? <StatusBadge state="attention" label="نیازمند رسیدگی" /> : null}</td>
             <td data-label="عملیات" className="invoice-actions">
               {row.canResume && <button className="btn" type="button" onClick={() => void resume(row)}>ادامهٔ پیش‌نویس</button>}
-              {["finalized", "paid", "partially_returned", "returned"].includes(row.status) && <a className="icon-button invoice-icon" href={`/api/invoices/${row.id}/print`} target="_blank" rel="noopener" aria-label="چاپ فاکتور" title="چاپ فاکتور"><Icon name="print" size="sm" /></a>}
+              {["finalized", "paid", "partially_returned", "returned"].includes(row.status) && (isMobileRegister() ? <MobileReceiptButton id={row.id} compact/> : <a className="icon-button invoice-icon" href={`/api/invoices/${row.id}/print`} target="_blank" rel="noopener" aria-label="چاپ فاکتور" title="چاپ فاکتور"><Icon name="print" size="sm" /></a>)}
               <button className="icon-button invoice-icon" type="button" aria-label="جزئیات" title="جزئیات" onClick={() => setSelected(row.id)}><Icon name="chevron" size="sm" /></button>
             </td></tr>)}</tbody>
           {/* ردیف جمع (طرح ۱۰): همان جمع‌های SQL کل این فیلتر، نه جمع این صفحه در مرورگر. */}
@@ -390,7 +410,7 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
         {q.data.smsReceipt.pattern && <small>رونوشت پترن {q.data.smsReceipt.pattern.toLocaleString("fa-IR")} هنگام ارسال</small>}</details>}
       <h2>گردش پرداخت</h2>
       <p className="muted">کاربر صادرکننده · {inv.createdByName ?? "نامشخص"}</p>{q.data?.payments.length ? q.data.payments.map(p => <p key={p.id}>{p.name} · {toman(BigInt(p.amount))} تومان · {p.direction === "in" ? "دریافت" : "برگشت"} · {({succeeded:"موفق",settled:"تسویه‌شده",reconciled:"تطبیق‌شده",reversed:"برگشت‌خورده",failed:"ناموفق",pending:"در انتظار",unknown:"نامشخص"} as Record<string,string>)[p.status] ?? p.status}</p>) : <p>پرداختی ثبت نشده است.</p>}
-      {["finalized", "paid", "partially_returned", "returned"].includes(inv.status) && <a className="btn" href={`/api/invoices/${inv.id}/print`} target="_blank" rel="noopener">چاپ فاکتور / ذخیره PDF</a>}</section>
+      {["finalized", "paid", "partially_returned", "returned"].includes(inv.status) && <>{isMobileRegister() && <MobileReceiptButton id={inv.id}/>}<a className="btn" href={`/api/invoices/${inv.id}/print`} target="_blank" rel="noopener">چاپ فاکتور / ذخیره PDF</a></>}</section>
     </>}
   </section>;
 }
