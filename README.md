@@ -430,7 +430,7 @@ ops/deploy.sh status
 
 | سرویس | کار | پورت روی میزبان |
 | --- | --- | --- |
-| `db` | PostgreSQL 16 | **هیچ** — فقط شبکه داخلی |
+| `db` | PostgreSQL 19 | **هیچ** — فقط شبکه داخلی |
 | `api` | Fastify | **هیچ** — فقط از پشت Caddy |
 | `caddy` | TLS خودکار + سرو UI + Reverse Proxy روی `/api` | ۸۰، ۴۴۳ |
 | `scheduler` | بستن شبانه دوره فروش سایت، بکاپ | — |

@@ -21,12 +21,12 @@ permissions:
 
 jobs:
   db-tests:
-    # نسخهٔ سیستم‌عامل ثابت؛ ubuntu-latest نباید ابزار بکاپ را از سرور ۱۶ جلو بیندازد.
+    # نسخهٔ سیستم‌عامل ثابت؛ ubuntu-latest نباید ابزار بکاپ را از سرور ۱۹ جلو بیندازد.
     runs-on: ubuntu-24.04
 
     # پستگرس عمداً services نیست: ایمیج سرویس پیش از هر step کشیده می‌شود و محدودیت دانلود
     # ECR («Data limit exceeded») کل job را پیش از checkout می‌کشت، بی هیچ راه جایگزین.
-    # همان postgres:16-alpine رسمی (Docker Official Image) از آینهٔ ECR Public؛ فقط محدودیت
+    # همان postgres:19-alpine رسمی (Docker Official Image) از آینهٔ ECR Public؛ فقط محدودیت
     # دانلود تأییدشده یک بار به Docker Hub رسمی می‌رود (.github/scripts/start-postgres.sh).
 
     env:
@@ -48,19 +48,30 @@ jobs:
       - name: نصب کلاینت پستگرس هم‌نسخه با سرور
         run: |
           sudo python3 .github/scripts/prepare-browser-apt.py --ubuntu-only
+          curl --fail --silent --show-error --retry 2 https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$RUNNER_TEMP/pgdg.asc"
+          test "$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/pgdg.asc" | awk -F: '$1=="fpr"{print $10; exit}')" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          sudo install -m 0644 "$RUNNER_TEMP/pgdg.asc" /usr/share/keyrings/labelmod-pgdg.asc
+          sudo tee -a /etc/apt/labelmod-ci.sources >/dev/null <<'PGDG'
+
+          Types: deb
+          URIs: https://apt.postgresql.org/pub/repos/apt
+          Suites: noble-pgdg
+          Components: main
+          Signed-By: /usr/share/keyrings/labelmod-pgdg.asc
+          PGDG
           sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client-16
-          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          sudo apt-get install -y -qq postgresql-client-19
+          echo "/usr/lib/postgresql/19/bin" >> "$GITHUB_PATH"
 
       - name: کنترل نسخهٔ ابزار بکاپ و سرور
         run: |
           for tool in psql pg_dump pg_restore; do
-            test "$(command -v "$tool")" = "/usr/lib/postgresql/16/bin/$tool"
-            "$tool" --version | grep -E ' 16[.]'
+            test "$(command -v "$tool")" = "/usr/lib/postgresql/19/bin/$tool"
+            "$tool" --version | grep -E ' 19[.]'
           done
           version_num="$(psql -X -v ON_ERROR_STOP=1 -Atc 'SHOW server_version_num')"
-          test "$version_num" -ge 160000
-          test "$version_num" -lt 170000
+          test "$version_num" -ge 190000
+          test "$version_num" -lt 200000
 
       - name: اجرای مهاجرت‌ها و بارگذاری داده مرجع
         run: ./ops/db.sh migrate && ./ops/db.sh seed
@@ -376,7 +387,7 @@ jobs:
 
       - name: Verify private backup socket and PostgreSQL client
         run: |
-          docker run --rm --entrypoint pg_dump labelmod-panel-backup:ci --version | grep -E ' 16[.]'
+          docker run --rm --entrypoint pg_dump labelmod-panel-backup:ci --version | grep -E ' 19[.]'
           docker run -d --name panel-backup-ci -e OPS_DATABASE_URL=postgres://test@db/labelmod labelmod-panel-backup:ci
           for attempt in {1..30}; do
             if docker exec panel-backup-ci test -S /run/labelmod-panel-backup/manager.sock; then break; fi

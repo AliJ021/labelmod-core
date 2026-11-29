@@ -2,6 +2,8 @@ services:
   db:
     image: postgres:19-alpine
     environment:
+      # Keep the mounted cluster root explicit across the image layout change in PG18+.
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_DB: labelmod
       POSTGRES_USER: labelmod
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD لازم است}

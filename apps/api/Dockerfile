@@ -62,7 +62,7 @@ ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "--experimental-strip-types", "apps/api/src/server.ts"]
 
 # Keep the pg_dump client on exactly the same major version as the production database.
-FROM ${BASE_REGISTRY}/postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d AS panel-backup
+FROM ${BASE_REGISTRY}/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f AS panel-backup
 RUN apk add --no-cache libstdc++ "cmd:flock" tini age && mkdir -p /var/lib/labelmod-panel-backup /run/labelmod-panel-backup && chown 1000:1000 /var/lib/labelmod-panel-backup /run/labelmod-panel-backup
 COPY --from=runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=runtime /app /app
