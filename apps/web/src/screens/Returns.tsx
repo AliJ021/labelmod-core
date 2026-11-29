@@ -256,7 +256,16 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
     <div className="stack" style={{ gap: "var(--s-4)" }}>
       {!linkedId && <TabList id={tabsId} items={RETURN_TAB_ITEMS} value={tab} onChange={k => { if (!operation.pending) setTabRaw(k); }} label="مرجوعی و تعویض" />}
       <TabPanels id={tabsId} items={RETURN_TAB_ITEMS} value={tab} className="stack returns-panel">
-      {tab === "web" ? <div className="stack" key={branchId}><WebExchangeRequests branchId={branchId}/><FullReturnApprovals branchId={branchId}/><WebRefundRequests branchId={branchId} /></div> : <>
+      {tab === "web" ? <div className="stack" key={branchId}>
+        {branches.length > 1 && <label className="auth-field">شعبهٔ درخواست‌ها
+          <select value={branchId} onChange={e => {
+            setBranchId(e.target.value); setInvoice(null); setView(null); setMatches([]);
+          }}>
+            <option value="">انتخاب شعبه</option>
+            {branches.map(branch => <option value={branch.id} key={branch.id}>{branch.name}</option>)}
+          </select>
+        </label>}
+        <WebExchangeRequests branchId={branchId}/><FullReturnApprovals branchId={branchId}/><WebRefundRequests branchId={branchId} /></div> : <>
       {error ? (
         <p className="solid pos-alert" role="alert">
           <span className="dot dot--crit" aria-hidden="true">●</span> {error}
