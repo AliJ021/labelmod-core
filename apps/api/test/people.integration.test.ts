@@ -763,6 +763,8 @@ describe("پرسنل و مشتری", { skip }, () => {
     const staff=await loginAs(supervisor), owner=await loginAs(admin);
     const profile=async()=> (await app.inject({method:"GET",url:"/customers?q=09121234567",...staff})).json().customers[0];
     const person=await profile();
+    const enabled=await app.inject({method:"PATCH",url:"/customers/"+person.id,...staff,payload:{consentMarketing:true}});
+    assert.equal(enabled.statusCode,200,enabled.body);
     const setting=(value:boolean)=>app.inject({method:"PATCH",url:"/settings/notify.customer_offers",...owner,
       payload:{value,reason:"آزمون تنظیم پیامک فروشگاه"}});
     assert.equal((await setting(false)).statusCode,200);
