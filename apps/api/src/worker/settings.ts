@@ -18,7 +18,7 @@ export interface NotifySettings {
   provider: string;
   sender: string;
   invoiceSms: boolean;
-  invoiceSmsRequiresConsent: boolean;
+  customerReceiptsEnabled: boolean;
   chequeDueSms: boolean;
   managerMobile: string;
   publicUrl: string;
@@ -43,7 +43,7 @@ export async function readNotifySettings(db: Db): Promise<NotifySettings> {
     SELECT key, value FROM platform.setting
      WHERE key IN (
        'notify.sms_enabled', 'notify.sms_provider', 'notify.sms_sender',
-       'notify.invoice_sms', 'notify.invoice_sms_requires_consent',
+       'notify.invoice_sms', 'notify.customer_receipts',
        'notify.cheque_due_sms', 'notify.manager_mobile',
        'notify.max_attempts', 'platform.public_url',
        'notify.webhook_enabled', 'notify.webhook_url',
@@ -67,8 +67,7 @@ export async function readNotifySettings(db: Db): Promise<NotifySettings> {
     provider: text("notify.sms_provider") || "log",
     sender: text("notify.sms_sender"),
     invoiceSms: bool("notify.invoice_sms", false),
-    // پیش‌فرض سخت‌گیرانه: بدون رضایت، پیامکی نمی‌رود.
-    invoiceSmsRequiresConsent: bool("notify.invoice_sms_requires_consent", true),
+    customerReceiptsEnabled: bool("notify.customer_receipts", true),
     chequeDueSms: bool("notify.cheque_due_sms", false),
     managerMobile: text("notify.manager_mobile"),
     // اسلش پایانی برداشته می‌شود تا لینک «…//i/token» نشود.

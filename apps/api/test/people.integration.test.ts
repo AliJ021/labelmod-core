@@ -719,6 +719,17 @@ describe("پرسنل و مشتری", { skip }, () => {
     }
   });
 
+  test("Register surname matches show contact data and both default customer preferences", async () => {
+    const staff=await loginAs(supervisor);
+    const response=await app.inject({method:"GET",url:"/pos/customer-matches?"+new URLSearchParams({branchId:BRANCH,name:"مشتری تست"}),...staff});
+    assert.equal(response.statusCode,200,response.body);
+    assert.ok(response.json().customers.length>0);
+    assert.deepEqual(Object.keys(response.json().customers[0]).sort(),["mobile","name"]);
+    const profile=await app.inject({method:"GET",url:"/customers?q=09121234567",...staff});
+    const person=profile.json().customers[0];
+    assert.equal(person.consentSms,true);
+    assert.equal(person.consentMarketing,true);
+  });
   test("سقف اعتبار و رضایت، ردّ حسابرسی می‌گذارند", async () => {
     const s = await loginAs(supervisor);
     const list = await app.inject({ method: "GET", url: "/customers?q=0912123", ...s });
@@ -745,6 +756,27 @@ describe("پرسنل و مشتری", { skip }, () => {
        WHERE action = 'customer.update' AND entity_id = ${id}
     `.execute(handle.db);
     assert.equal(Number(audit.rows[0]!.n), 1, "تغییر سقف اعتبار ردّ حسابرسی دارد");
+  });
+
+
+  test("A store-wide messaging pause preserves individual choices when resumed", async () => {
+    const staff=await loginAs(supervisor), owner=await loginAs(admin);
+    const profile=async()=> (await app.inject({method:"GET",url:"/customers?q=09121234567",...staff})).json().customers[0];
+    const person=await profile();
+    const setting=(value:boolean)=>app.inject({method:"PATCH",url:"/settings/notify.customer_offers",...owner,
+      payload:{value,reason:"آزمون تنظیم پیامک فروشگاه"}});
+    assert.equal((await setting(false)).statusCode,200);
+    try {
+      const paused=await profile();
+      assert.equal(paused.consentMarketing,false);
+      assert.equal(paused.marketingPreference,true);
+      assert.equal(paused.consentSms,true);
+      const edit=await app.inject({method:"PATCH",url:"/customers/"+person.id,...staff,payload:{consentMarketing:false}});
+      assert.equal(edit.statusCode,200,edit.body);
+    } finally {
+      assert.equal((await setting(true)).statusCode,200);
+    }
+    assert.equal((await profile()).consentMarketing,false);
   });
 
   test("انباردار پرونده مشتری را نمی‌بیند", async () => {

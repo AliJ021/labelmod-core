@@ -45,6 +45,11 @@ test.describe("گزارش‌ها", () => {
     await expect(page.getByLabel(/میلادی/)).toHaveCount(0);
     await expect(from).toHaveValue("۱۴۰۵/۰۶/۱۰");
     await expect(to).toHaveValue("۱۴۰۵/۰۶/۲۵");
+    await filters.getByRole("button",{name:"انتخاب از تقویم شمسی"}).first().click();
+    const calendar=page.getByRole("dialog",{name:"انتخاب تاریخ شمسی"});
+    await expect(calendar.getByLabel("ماه")).toHaveValue("6");
+    await calendar.getByRole("button",{name:"۱۴۰۵/۰۶/۱۰",exact:true}).click();
+    await expect(calendar).toHaveCount(0);
     // پیش‌فرض از تاریخ کاری سرور (۲۰۲۶-۰۹-۱۶ در داده‌ی ساختگی)، نه ساعت مرورگر.
     await expect(filters).toContainText("۱۰ شهریور ۱۴۰۵ تا ۲۵ شهریور ۱۴۰۵");
     await expect(filters.getByRole("button", { name: "بازنشانی فیلترها" })).toHaveCount(0);
@@ -56,7 +61,8 @@ test.describe("گزارش‌ها", () => {
     const sent = () => reportCalls(api, "/reports/sales").length;
     const before = sent();
     // نیمه‌تایپ: خطای کنار فیلد، هیچ درخواست و هیچ تغییر نشانی.
-    await from.fill("1405/06");
+    await from.fill("140506");
+    await expect(from).toHaveValue("1405/06/");
     await expect(filters.getByText("تاریخ را به شکل ۱۴۰۵/۰۶/۱۰ کامل کنید.")).toBeVisible();
     await expect(from).toHaveAttribute("aria-invalid", "true");
     await expect(page.getByText("بازهٔ تاریخ کامل نیست.")).toBeVisible();

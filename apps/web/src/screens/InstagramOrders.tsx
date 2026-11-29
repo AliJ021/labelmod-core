@@ -1,3 +1,5 @@
+import { parseJalaliDate } from "../lib/report-filters.ts";
+import { JalaliInput } from "../components/ui/JalaliInput.tsx";
 /**
  * «سفارش اینستاگرام» — ورود دستی سفارش دایرکت، رزرو، تطبیق واریز کارت‌به‌کارت و ارسال.
  * قرارداد: docs/INSTAGRAM-ORDERS.md و lib/instagram-orders.ts.
@@ -549,7 +551,10 @@ function ConfirmPayment({ d, locked, apply }: { d: OrderDetail; locked: boolean;
   const [accountId, setAccountId] = useState(d.receivingAccount?.id ?? "");
   const [amount, setAmount] = useState("");
   const [refNo, setRefNo] = useState("");
-  const [paidAt, setPaidAt] = useState("");
+  const [paymentDate, setPaymentDate] = useState("");
+  const [paymentTime, setPaymentTime] = useState("");
+  const parsedDate = parseJalaliDate(paymentDate);
+  const paidAt = parsedDate.kind === "ok" && paymentTime ? parsedDate.iso+"T"+paymentTime : "";
   const keys = useMemo(() => new ActionKeys(), []);
   useEffect(() => { instagramOrders.accounts(d.branch.id).then(r => setAccounts(r.accounts), () => setAccounts([])); }, [d.branch.id]);
 
@@ -557,7 +562,7 @@ function ConfirmPayment({ d, locked, apply }: { d: OrderDetail; locked: boolean;
   const when = paidAt ? new Date(paidAt) : null;
   const check = checkConfirm({ payable: d.invoice.payable, amountRial, refNo, accountId, paidAt: when, now: new Date() });
   // پیام فقط پس از شروع پرکردن؛ دکمه تا معتبرشدن همه‌چیز بسته است و هیچ درخواستی نمی‌رود.
-  const issue = !check.ok && (amount !== "" || refNo !== "" || paidAt !== "") ? check : null;
+  const issue = !check.ok && (amount !== "" || refNo !== "" || paymentDate !== "" || paymentTime !== "") ? check : null;
   const body = check.ok ? { version: d.version, accountId, amount: amountRial!, refNo: refNo.trim(), paidAt: when!.toISOString() } : null;
   const account = accounts?.find(a => a.id === accountId);
 
@@ -588,8 +593,11 @@ function ConfirmPayment({ d, locked, apply }: { d: OrderDetail; locked: boolean;
       <Field label="شمارهٔ پیگیری بانک" error={issue?.field === "ref" ? issue.message : null}>
         <input type="text" dir="auto" maxLength={64} autoComplete="off" value={refNo} onChange={e => setRefNo(e.target.value)} />
       </Field>
-      <Field label="زمان واریز" error={issue?.field === "paidAt" ? issue.message : null}>
-        <input type="datetime-local" value={paidAt} onChange={e => setPaidAt(e.target.value)} />
+      <Field label="تاریخ واریز" error={paymentDate && parsedDate.kind !== "ok" ? parsedDate.message : null}>
+        <JalaliInput value={paymentDate} onValue={setPaymentDate}/>
+      </Field>
+      <Field label="ساعت واریز" error={issue?.field === "paidAt" ? issue.message : null}>
+        <input type="time" value={paymentTime} onChange={e=>setPaymentTime(e.target.value)}/>
       </Field>
       <div className="row">
         <SafeAction trigger="تأیید واریز و نهایی‌سازی" title={`تأیید واریز سفارش ${d.orderNo}`} triggerVariant="primary"

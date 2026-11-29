@@ -17,11 +17,7 @@
  * فاکتور پارسال به همین سطر ارجاع می‌دهد. `status` دارد و
  * `merged_into` برای وقتی دو حساب یکی می‌شوند.
  *
- * ── رضایت، صریح و قابل بازپس‌گیری ────────────────────────────────
- *
- * `consent_sms` و `consent_marketing` جدا هستند و پیش‌فرضشان خاموش.
- * پیامک فاکتور با اولی می‌رود و تبلیغات با دومی؛ یکی‌کردنشان یعنی
- * مشتری که فقط فاکتورش را می‌خواهد، تبلیغات هم بگیرد.
+ * تنظیم سراسری و انتخاب فردی برای رسید و پیشنهادها جداگانه بررسی می‌شوند.
  */
 import { sql } from "kysely";
 import type { Db } from "../db/client.ts";
@@ -84,6 +80,8 @@ export interface Customer {
   status: string;
   creditLimit: string;
   dueDays: number;
+  receiptPreference?: boolean;
+  marketingPreference?: boolean;
   consentSms: boolean;
   consentMarketing: boolean;
   /** نشانی متن آزاد است — نشانی ایرانی قالب ثابت ندارد. */
@@ -132,12 +130,14 @@ interface Row {
   status: string;
   credit_limit: string;
   due_days: number;
-  consent_sms: boolean;
+  receipt_preference: boolean | null;
+  marketing_preference: boolean | null;
+  receipt_enabled: boolean;
   address: string | null;
   postal_code: string | null;
   city: string | null;
   province: string | null;
-  consent_marketing: boolean;
+  offers_enabled: boolean;
   tags: string[] | null;
   internal_note: string | null;
   created_at: Date;
@@ -159,8 +159,10 @@ function toJson(r: Row): Customer {
     status: r.status,
     creditLimit: serializeMoney(parseMoney(r.credit_limit)),
     dueDays: Number(r.due_days),
-    consentSms: r.consent_sms,
-    consentMarketing: r.consent_marketing,
+    receiptPreference: r.receipt_preference ?? true,
+    marketingPreference: r.marketing_preference ?? true,
+    consentSms: r.receipt_enabled,
+    consentMarketing: r.offers_enabled,
     address: r.address,
     postalCode: r.postal_code,
     city: r.city,
@@ -200,8 +202,10 @@ const ledgerUnposted = (branches: CustomerBranchScope) => sql`
              WHERE u.customer_id = c.id
                AND (${branches === "all"} OR u.branch_id = ANY(${branches === "all" ? [] : branches}::uuid[]))), 0)`;
 
+const receiptPreference = sql<boolean>`(platform.setting_bool('notify.customer_receipts',true) AND coalesce(c.receipt_preference,true))`;
+const marketingPreference = sql<boolean>`(platform.setting_bool('notify.customer_offers',true) AND coalesce(c.marketing_preference,true))`;
 const selectCustomer = (branches: CustomerBranchScope) => sql`
-  SELECT c.*, c.birth_date::text AS birth_iso,
+  SELECT c.*, ${receiptPreference} AS receipt_enabled, ${marketingPreference} AS offers_enabled, c.birth_date::text AS birth_iso,
          ${ledgerUnposted(branches)}::text AS ledger_unposted,
          greatest(${ledgerNet(branches)}, 0)::text AS ledger_owed,
          greatest(-${ledgerNet(branches)}, 0)::text AS ledger_credit,
@@ -235,9 +239,9 @@ function customerSearchPredicate(term: string, branches: CustomerBranchScope) {
 }
 
 function audiencePredicate(audience = "all") {
-  if (audience === "marketing") return sql`c.consent_marketing IS TRUE`;
-  if (audience === "receipt") return sql`c.consent_sms IS TRUE`;
-  if (audience === "no_marketing") return sql`c.consent_marketing IS FALSE`;
+  if (audience === "marketing") return marketingPreference;
+  if (audience === "receipt") return receiptPreference;
+  if (audience === "no_marketing") return sql`NOT ${marketingPreference}`;
   return sql`true`;
 }
 
@@ -269,6 +273,17 @@ export class CustomerService {
       ${input.limit === null ? sql`` : sql`LIMIT ${input.limit}`}
     `.execute(this.#db);
     return rows.rows.map(toJson);
+  }
+
+  async registerMatches(name: string, branches: CustomerBranchScope) {
+    const rows = await sql<{ name: string; mobile: string }>`
+      SELECT c.full_name AS name, c.mobile_normalized AS mobile FROM sales.customer c
+      WHERE c.status <> 'merged' AND c.mobile_normalized IS NOT NULL
+        AND strpos(translate(lower(c.full_name),'يك','یک'), translate(lower(${name}::text),'يك','یک')) > 0
+        AND (${branches === "all"} OR EXISTS (SELECT FROM sales.customer_branch cb
+          WHERE cb.customer_id=c.id AND cb.branch_id=ANY(${branches === "all" ? [] : branches}::uuid[])))
+      ORDER BY c.full_name,c.id LIMIT 12`.execute(this.#db);
+    return rows.rows;
   }
 
   async titleCounts(term: string, branches: CustomerBranchScope, audience?: string) {
@@ -476,6 +491,8 @@ export class CustomerService {
           mobile_normalized: mobile,
           full_name: input.fullName ?? null,
           email: input.email ?? null,
+          receipt_preference: input.consentSms ?? null,
+          marketing_preference: input.consentMarketing ?? null,
           consent_sms: input.consentSms ?? false,
           consent_marketing: input.consentMarketing ?? false,
         })
@@ -551,10 +568,10 @@ export class CustomerService {
             ? {}
             : { credit_limit: serializeMoney(input.creditLimit) }),
           ...(input.dueDays === undefined ? {} : { due_days: input.dueDays }),
-          ...(input.consentSms === undefined ? {} : { consent_sms: input.consentSms }),
+          ...(input.consentSms === undefined ? {} : { consent_sms: input.consentSms, receipt_preference:input.consentSms }),
           ...(input.consentMarketing === undefined
             ? {}
-            : { consent_marketing: input.consentMarketing }),
+            : { consent_marketing: input.consentMarketing, marketing_preference:input.consentMarketing }),
           ...(input.internalNote === undefined ? {} : { internal_note: input.internalNote }),
           ...(input.address === undefined ? {} : { address: input.address }),
           ...(postal === undefined ? {} : { postal_code: postal }),

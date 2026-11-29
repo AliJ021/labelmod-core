@@ -77,7 +77,7 @@ export async function handleInvoiceFinalized(
   const invoiceId = String(msg.payload["invoice_id"] ?? "");
   if (!invoiceId) throw new SmsError("پیام بدون شناسه فاکتور", true);
 
-  if (!ctx.settings.invoiceSms) {
+  if (!ctx.settings.invoiceSms || !ctx.settings.customerReceiptsEnabled) {
     return { done: true, note: "پیامک فاکتور خاموش است" };
   }
   if (!ctx.settings.publicUrl) {
@@ -108,7 +108,7 @@ export async function handleInvoiceFinalized(
                +sales.exchange_in(i.id) AS fully_paid,
            i.channel, coalesce((SELECT value='true'::jsonb FROM platform.setting WHERE key='notify.accounting_web_receipt'),false) AS web_receipt,
            c.mobile_normalized AS mobile,
-           c.consent_sms       AS consent,
+           platform.setting_bool('notify.customer_receipts',true) AND coalesce(c.receipt_preference,true) AS consent,
            (SELECT b.name FROM platform.branch b WHERE b.id = i.branch_id) AS shop_name
       FROM sales.invoice i
       LEFT JOIN sales.customer c ON c.id = i.customer_id
@@ -128,23 +128,7 @@ export async function handleInvoiceFinalized(
   // فروش ناشناس عادی است — بیشتر فروش صندوق همین است.
   if (!row.mobile) return { done: true, note: "فاکتور بی‌مشتری" };
 
-  // ── رضایت پیامک: یک تصمیم حقوقی، پس یک تنظیم ────────────────────
-  //
-  // `sales.customer.consent_sms` پیش‌فرض **false** است — یعنی
-  // «رضایت گرفته‌نشده»، نه «رد کرده». دو خوانش از آن ممکن است و هر
-  // دو مدافع دارند:
-  //
-  //   • پیامک فاکتور **تراکنشی** است: مشتری شماره‌اش را برای همین
-  //     خرید داده و رسید خودش را می‌گیرد، نه تبلیغ.
-  //   • یا: هیچ پیامکی بدون رضایت صریح نمی‌رود.
-  //
-  // انتخاب میان این دو کار ما نیست. پیش‌فرض `true` است — سخت‌گیرانه‌تر
-  // — و مالک می‌تواند در تنظیمات عوضش کند. بند ۳ SECURITY.md رضایت
-  // بازاریابی را صریح و قابل بازپس‌گیری می‌خواهد؛ آن `consent_marketing`
-  // است و این سیستم هنوز اصلاً کمپین نمی‌فرستد.
-  if (ctx.settings.invoiceSmsRequiresConsent && row.consent !== true) {
-    return { done: true, note: "مشتری رضایت پیامک نداده" };
-  }
+  if (row.consent !== true) return { done:true, note:"دریافت رسید برای این مشتری یا فروشگاه خاموش است" };
 
   const to = toLocalMobile(row.mobile);
   if (!to) throw new SmsError("شماره موبایل مشتری معتبر نیست", true);

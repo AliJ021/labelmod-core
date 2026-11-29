@@ -15,7 +15,7 @@ function needsAdjustmentReason(item: { price: string; discount: string }): boole
   return item.price.trim() !== "" || (rialFromExactTomanInput(item.discount) ?? 0n) > 0n;
 }
 
-interface Quote { splitPlan?:RefundPlan | null; token: string; returnedValue: string; replacementValue: string; debt: string; funds: string;
+interface Quote { requiresReview?:boolean; splitPlan?:RefundPlan | null; token: string; returnedValue: string; replacementValue: string; debt: string; funds: string;
   debtApplied: string; transferAmount: string; fundedTransfer: string; collectAmount: string; refundAmount: string; policy: string }
 export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWarehouseId, warehouses, methods, locked, run, verify }: {
   invoice: Invoice; lines: Array<{ invoiceLineId: string; qty: string; restock?: boolean; condition?: "sellable" | "defective" }>;
@@ -32,6 +32,7 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
   const [refundReference, setRefundReference] = useState("");
   const [refundPaymentId, setRefundPaymentId] = useState("");
   const [sources, setSources] = useState<Array<{ id: string; methodCode?: string; reference: string }>>([]);
+  const [review,setReview]=useState<{key:string;body:string;sent:boolean}|null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [fractional, setFractional] = useState(false);
@@ -77,6 +78,23 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
       setQuote({ value, body: JSON.stringify(body) }); setSources(refundSources.payments);
     } catch (e) { setError(e instanceof ApiError ? e.message : "پیش‌نمایش خوانده نشد"); }
     finally { setBusy(false); }
+  }
+  const submission = currentQuote ? { ...body, token: currentQuote.token, confirmed: true, collectMethod, ...(split ? {splitRefund:split.payload} : refundMethod && {refundMethod}),
+          ...(collectReference.trim() ? { collectReference: collectReference.trim() } : {}),
+          ...(!split && refundReference.trim() && {refundReference:refundReference.trim()}),
+          ...(!split && (refundMethod === "snappay" || refundMethod === "digipay") ? { refundReference: refundReference.trim(), refundPaymentId } : {}) } : null;
+  const missingCollectRef = currentQuote && BigInt(currentQuote.collectAmount)>0n &&
+    methods.some(method=>method.code===collectMethod && method.requiresRef) && !collectReference.trim();
+  const signature=JSON.stringify(submission);
+  async function requestReview(){
+    if(!submission || busy) return;
+    const key=review?.body===signature ? review.key : crypto.randomUUID();
+    setBusy(true);setError("");setReview({key,body:signature,sent:false});
+    try{
+      await api.post("/web-exchange-requests",submission,{idempotencyKey:key});
+      setReview({key,body:signature,sent:true});
+    }catch(e){setError(e instanceof Error?e.message:"نتیجه مشخص نیست؛ همین درخواست را دوباره بررسی کنید.");}
+    finally{setBusy(false);}
   }
   return <section className="solid pad stack" aria-label="تعویض">
     <h3>تعویض — کالای جایگزین</h3>
@@ -149,17 +167,20 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
           <label className="auth-field">پیگیری برگشت تأییدشده<input value={refundReference} disabled={locked} onChange={e => setRefundReference(e.target.value)} /></label>
         </> : null}
       </> : null}
-      <SafeAction trigger="۲. بررسی نهایی تعویض" title="تأیید نهایی تعویض" triggerVariant="primary" disabled={locked || (BigInt(currentQuote.refundAmount)>0n &&
+      {currentQuote.requiresReview ? <div className="stack">
+        <p>تعویض فروش سایت پس از تأیید یک مسئول دیگر در «درخواست‌های تأیید» روی همین شماره ثبت می‌شود. دریافت یا برگشت اختلاف در شیفت تأییدکننده ثبت خواهد شد.</p>
+        {review?.body===signature && review.sent ? <p role="status">درخواست تعویض ارسال شد. مسئول دوم از بخش «مرجوعی و تعویض ← درخواست‌های تأیید» آن را بررسی کند.</p> :
+          <button type="button" className="btn btn--primary" disabled={busy || locked || !!missingCollectRef || (BigInt(currentQuote.refundAmount)>0n &&
+        (split ? !split.ready : !refundMethod || (originalMethods.length>0 && !originalMethods.includes(refundMethod) && !reasonNote.trim()) ||
+        (methods.some(m=>m.code===refundMethod && m.requiresRef) && !refundReference.trim())))} onClick={()=>void requestReview()}>ارسال تعویض برای تأیید مستقل</button>}
+      </div> : <SafeAction trigger="۲. بررسی نهایی تعویض" title="تأیید نهایی تعویض" triggerVariant="primary" disabled={locked || !!missingCollectRef || (BigInt(currentQuote.refundAmount)>0n &&
         (split ? !split.ready : !refundMethod || (originalMethods.length>0 && !originalMethods.includes(refundMethod) && !reasonNote.trim()) ||
         (methods.some(m=>m.code===refundMethod && m.requiresRef) && !refundReference.trim())))}
         summary={<><p>دریافت: <Money rial={currentQuote.collectAmount} /></p><p>بازپرداخت: <Money rial={currentQuote.refundAmount} /></p>{split?.summary}</>}
         consequence="برای کالایی که نزد مشتری می‌ماند فقط تغییر تعداد در انبار ثبت می‌شود. وجه اختلاف را طبق پیش‌نمایش تأیید کنید."
         confirmLabel="اقلام و تسویه را تأیید می‌کنم؛ ثبت تعویض" pendingLabel="در حال ثبت تعویض…"
-        run={() => run({ ...body, token: currentQuote.token, confirmed: true, collectMethod, ...(split ? {splitRefund:split.payload} : refundMethod && {refundMethod}),
-          ...(collectReference.trim() ? { collectReference: collectReference.trim() } : {}),
-          ...(!split && refundReference.trim() && {refundReference:refundReference.trim()}),
-          ...(!split && (refundMethod === "snappay" || refundMethod === "digipay") ? { refundReference: refundReference.trim(), refundPaymentId } : {}) })}
-        verify={verify} onDone={() => undefined} />
+        run={() => run(submission)}
+        verify={verify} onDone={() => undefined} />}
     </> : null}
   </section>;
 }

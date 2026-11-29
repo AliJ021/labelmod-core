@@ -196,13 +196,13 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
   });
 
   test("مشتری بدون رضایت پیامک نمی‌گیرد، ولی پیام بسته می‌شود", async () => {
-    await sql`UPDATE sales.customer SET consent_sms = false WHERE id = ${customerId}::uuid`
+    await sql`UPDATE sales.customer SET receipt_preference = false WHERE id = ${customerId}::uuid`
       .execute(handle.db);
     await finalizedInvoice(true);
     const r = await tick(opts());
     assert.equal(r.sent, 1);
     assert.equal(r.failed, 0);
-    await sql`UPDATE sales.customer SET consent_sms = true WHERE id = ${customerId}::uuid`
+    await sql`UPDATE sales.customer SET receipt_preference = true WHERE id = ${customerId}::uuid`
       .execute(handle.db);
   });
 

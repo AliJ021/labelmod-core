@@ -17,7 +17,7 @@ interface Credential {
   chequePattern?: number|null; healthPattern?:number|null;
   otpCopy?: string;
   invoiceCopy?: string;
-  routing?: { enabled: boolean; provider: string; sender: string; invoiceEnabled: boolean; receiptConsentRequired: boolean; hasPublicUrl: boolean; chequeEnabled: boolean; healthEnabled?:boolean };
+  routing?: { enabled: boolean; provider: string; sender: string; invoiceEnabled: boolean; customerReceiptsEnabled: boolean; hasPublicUrl: boolean; chequeEnabled: boolean; healthEnabled?:boolean };
   examples?: { otp: string; invoice: string };
 }
 
@@ -140,7 +140,7 @@ export function MeliPayamakSettings() {
           {row.rendered && <p style={{whiteSpace:"pre-line"}}>{row.rendered}</p>}</article>)}</details> : null}
       {value.routing && <section className="solid pad stack"><h3>وضعیت مسیر ارسال</h3>
         <span>ارسال واقعی ملی‌پیامک · {value.routing.enabled && value.routing.provider === "melipayamak" ? "انتخاب و فعال شده" : "غیرفعال؛ سرویس و کلید ارسال را در گروه اعلان‌ها بررسی کنید"}</span>
-        <span>رسید خرید · {value.routing.invoiceEnabled ? "فعال" : "خاموش"} · {value.routing.receiptConsentRequired ? "با رضایت رسید مشتری" : "بدون شرط رضایت رسید"} · {value.routing.hasPublicUrl ? "نشانی رسید تنظیم شده" : "نشانی عمومی فاکتور لازم است"}</span>
+        <span>رسید خرید · {value.routing.invoiceEnabled ? "فعال" : "خاموش"} · {value.routing.customerReceiptsEnabled ? "طبق تنظیم پروندهٔ هر مشتری" : "دریافت رسید برای همه خاموش است"} · {value.routing.hasPublicUrl ? "نشانی رسید تنظیم شده" : "نشانی عمومی فاکتور لازم است"}</span>
         <details><summary>هشدارهای مدیر و قالب خدماتی</summary>
           <fieldset disabled={disabled} className="stack"><legend>چک و سلامت سامانه</legend>
             <label>شناسهٔ پترن هشدار چک · {value.routing.chequeEnabled?"فعال":"خاموش"}<input value={chequePattern} inputMode="numeric" pattern="[0-9]+" onChange={e=>setChequePattern(e.target.value.replace(/[۰-۹]/g,d=>String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))))}/></label>

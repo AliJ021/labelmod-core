@@ -35,6 +35,7 @@ export function registerWebRefundRoutes(app: FastifyInstance, db: Db): void {
       payload: { actorId: s.userId, ...body },
       run: async (trx) => {
         await setActor(trx, s.userId);
+        await sql`SELECT id FROM sales.invoice WHERE id=${order.invoice_id}::uuid FOR UPDATE`.execute(trx);
         const request = await sql<{ id: string }>`
           INSERT INTO identity.approval_request(operation,requested_by,reason,context)
           VALUES('web.refund.review',${s.userId}::uuid,'بررسی مستقل مرجوعی اعلام‌شده توسط سایت',${JSON.stringify(body)}::jsonb)

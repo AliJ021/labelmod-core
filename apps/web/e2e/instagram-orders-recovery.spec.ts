@@ -392,7 +392,8 @@ test.describe("سفارش اینستاگرام: عملیات ماندگار، م
     await form.getByLabel("حساب مقصد").selectOption(ACCOUNT);
     await form.getByLabel("مبلغ واریز (تومان)").fill("۱۰۵٬۰۰۰");
     await form.getByLabel("شمارهٔ پیگیری بانک").fill("778899");
-    await form.getByLabel("زمان واریز").fill("2026-10-23T09:00");
+    await form.getByLabel("تاریخ واریز").fill("14050801");
+    await form.getByLabel("ساعت واریز").fill("09:00");
     await expect(trigger).toBeEnabled();
 
     // کرایه زیر فرم باز عوض می‌شود (مبلغ کامل ۱۱۰٬۰۰۰ تومان، نسخهٔ ۸).

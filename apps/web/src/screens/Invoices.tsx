@@ -1,3 +1,4 @@
+import { JalaliInput } from "../components/ui/JalaliInput.tsx";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Returns } from "./Returns.tsx";
@@ -216,12 +217,12 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
       <Field label="شعبه"><select value={branch} onChange={e => { setBranch(e.target.value); setPage("1"); }}><option value="">شعبه‌های مجاز</option>{branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select></Field>
       {/* `inputMode="decimal"`: صفحه‌کلید عددی گوشی «/» ندارد؛ «.» یا هشت رقم پشت‌هم هم پذیرفته است. تقویم بومی میلادی عمداً نیست. */}
       <Field label="از تاریخ" hint={<JalaliDateHint iso={range.from} example="مثلاً ۱۴۰۵/۰۷/۰۱" />} error={issue?.field === "from" ? issue.message : null}>
-        <input ref={fromInput} type="text" inputMode="decimal" autoComplete="off" className="num" value={fromText} placeholder="۱۴۰۵/۰۷/۰۱"
-          onChange={e => typeDate(e.target.value, setFromText, from, setFrom)} />
+        <JalaliInput ref={fromInput} className="num" value={fromText} placeholder="۱۴۰۵/۰۷/۰۱"
+          onValue={text => typeDate(text, setFromText, from, setFrom)} />
       </Field>
       <Field label="تا تاریخ" hint={<JalaliDateHint iso={range.to} example="مثلاً ۱۴۰۵/۰۷/۳۰" />} error={issue?.field === "to" ? issue.message : null}>
-        <input type="text" inputMode="decimal" autoComplete="off" className="num" value={toText} placeholder="۱۴۰۵/۰۷/۳۰"
-          onChange={e => typeDate(e.target.value, setToText, to, setTo)} />
+        <JalaliInput className="num" value={toText} placeholder="۱۴۰۵/۰۷/۳۰"
+          onValue={text => typeDate(text, setToText, to, setTo)} />
       </Field>
       </div>
       {datesActive ? <button type="button" className="btn invoice-clear-dates" onClick={clearDates}>پاک‌کردن تاریخ‌ها</button> : null}

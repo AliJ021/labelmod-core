@@ -9,6 +9,7 @@ import { TabList, TabPanels, useTabsId } from "../components/Tabs.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { SectionHeader } from "../components/ui/PageHeader.tsx";
 import { useUrlTab } from "../lib/use-url-state.ts";
+import { WebExchangeRequests } from "./WebExchangeRequests.tsx";
 import { FullReturnApprovals } from "./FullReturnApprovals.tsx";
 import { WebRefundRequests } from "./WebRefundRequests.tsx";
 import { api, ApiError } from "../lib/api.ts";
@@ -255,7 +256,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
     <div className="stack" style={{ gap: "var(--s-4)" }}>
       {!linkedId && <TabList id={tabsId} items={RETURN_TAB_ITEMS} value={tab} onChange={k => { if (!operation.pending) setTabRaw(k); }} label="مرجوعی و تعویض" />}
       <TabPanels id={tabsId} items={RETURN_TAB_ITEMS} value={tab} className="stack returns-panel">
-      {tab === "web" ? <div className="stack" key={branchId}><FullReturnApprovals branchId={branchId}/><WebRefundRequests branchId={branchId} /></div> : <>
+      {tab === "web" ? <div className="stack" key={branchId}><WebExchangeRequests branchId={branchId}/><FullReturnApprovals branchId={branchId}/><WebRefundRequests branchId={branchId} /></div> : <>
       {error ? (
         <p className="solid pos-alert" role="alert">
           <span className="dot dot--crit" aria-hidden="true">●</span> {error}

@@ -873,8 +873,8 @@ export class InvoiceService {
       const r = await sql<{ id: string; created: boolean }>`
         WITH norm AS (SELECT sales.normalize_mobile(${input.mobile}) AS m),
         ins AS (
-          INSERT INTO sales.customer (mobile_normalized, full_name, salutation, birth_date, consent_sms, consent_marketing)
-          SELECT m, nullif(${input.fullName ?? null}::text, ''), ${input.salutation ?? null}, ${input.birthDate ?? null}::date, ${input.consentSms ?? false}, ${input.consentMarketing ?? false} FROM norm
+          INSERT INTO sales.customer (mobile_normalized, full_name, salutation, birth_date, consent_sms, consent_marketing, receipt_preference, marketing_preference)
+          SELECT m, nullif(${input.fullName ?? null}::text, ''), ${input.salutation ?? null}, ${input.birthDate ?? null}::date, ${input.consentSms ?? false}, ${input.consentMarketing ?? false}, ${input.consentSms ?? null}, ${input.consentMarketing ?? null} FROM norm
           ON CONFLICT (mobile_normalized) DO NOTHING
           RETURNING id
         )

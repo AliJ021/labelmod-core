@@ -1121,3 +1121,23 @@ test("cart-wide percentage uses the displayed basket and sends one additional di
   expect(submitted).toEqual({ amount: "40000", reason: "مشتری قدیمی",
     expected: draft.lines.map(l => ({ id: l.id, net: l.netAmount, discount: l.discountAmount, qty: l.qty })) });
 });
+
+
+test("choose among customers with the same surname from the phone field", async ({ page, api }) => {
+  const state=pos(api);
+  api.defaults["GET /pos/customer-matches"]={customers:[
+    {name:"علی اصغری",mobile:"09121112222"},{name:"محمد اصغری",mobile:"09123334444"}]};
+  const attached:string[]=[];
+  api.handlers.set("PATCH /invoices/"+INV+"/customer",async route=>{
+    attached.push(route.request().postDataJSON().mobile);
+    state.invoice={...state.invoice,customerId:"c1"};
+    await route.fulfill({json:state.invoice});
+  });
+  await open(page);
+  await page.getByLabel("موبایل مشتری",{exact:false}).fill("اصغری");
+  const match=page.getByRole("button",{name:/محمد اصغری/});
+  await expect(match).toBeVisible();
+  expect(attached).toEqual([]);
+  await match.click();
+  await expect.poll(()=>attached).toEqual(["09123334444"]);
+});
