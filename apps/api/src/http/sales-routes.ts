@@ -1,3 +1,4 @@
+import { readExchangeReceipt } from "../sales/exchange-receipt.ts";
 import { wakeStockWorker } from "../worker/pos-wake.ts";
 import { sql } from "kysely";
 import { latinDigits } from "../sales/invoice-page.ts";
@@ -418,9 +419,10 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     await assertBranch(db, s.userId, q.branchId);
     // همان نرمال‌ساز مشتری؛ هرگز جست‌وجوی بخشی یا جست‌وجوی نام نیست.
     const result = await sql<{ id: string; number: string; occurredAt: Date; payableAmount: string; status: string }>`
-      SELECT i.id, sales.invoice_display_number(i.id) AS number, i.occurred_at AS "occurredAt", i.payable_amount::text AS "payableAmount", i.status
+      SELECT i.id, sales.invoice_display_number(i.id) AS number, i.occurred_at AS "occurredAt", coalesce(f.payable,i.payable_amount)::text AS "payableAmount", i.status
       FROM sales.invoice i JOIN sales.customer c ON c.id=i.customer_id
-      WHERE i.branch_id=${q.branchId}::uuid AND c.mobile_normalized=sales.normalize_mobile(${q.phone})
+      LEFT JOIN LATERAL sales.exchanged_receipt_totals(i.id) f ON true
+      WHERE sales.exchange_receipt_root(i.id)=i.id AND i.branch_id=${q.branchId}::uuid AND c.mobile_normalized=sales.normalize_mobile(${q.phone})
         AND i.status IN ('finalized','paid','partially_returned','returned')
         AND (${q.before ?? null}::uuid IS NULL OR i.id<${q.before ?? null}::uuid)
       ORDER BY i.id DESC LIMIT ${q.limit + 1}
@@ -449,9 +451,10 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
 
     const inv = await invoices.byId(row.id);
     if (!inv) throw new InvoiceError("invoice_not_found", "فاکتور یافت نشد", 404);
+    const family = await readExchangeReceipt(db,row.id);
     return {
-      ...invoiceToJson(inv),
-      receivedAmount: serializeMoney(await invoices.paidSoFar(row.id)),
+      ...invoiceToJson(family ? {...inv,...family} : inv),
+      receivedAmount: serializeMoney(family?.paidAmount ?? await invoices.paidSoFar(row.id)),
     };
   });
 

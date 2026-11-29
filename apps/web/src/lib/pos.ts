@@ -187,6 +187,7 @@ export interface ReturnableLine {
 }
 
 export interface Returnable {
+  receiptSources?: { id: string; items: string }[];
   invoiceId: string;
   invoiceStatus: string;
   daysSinceSale: number;

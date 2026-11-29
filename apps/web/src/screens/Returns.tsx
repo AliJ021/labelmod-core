@@ -113,6 +113,31 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
     setInvoice(null); setView(null); setSelection(new Map()); setRefund("");
   });
 
+  const loadInvoice = useCallback(async (initial: Invoice, full = false) => {
+      let inv = initial;
+      let returnable = await pos.returnable(initial.id);
+      const sourcesWithGoods = returnable.receiptSources ?? [];
+      if (sourcesWithGoods.length && !sourcesWithGoods.some(source => source.id === initial.id)) {
+        const activeId = sourcesWithGoods[0]!.id;
+        [inv, returnable] = await Promise.all([pos.invoice(activeId),pos.returnable(activeId)]);
+      }
+      const open = await pos.openShifts(inv.branchId);
+      setDrawers(open);
+      setDrawerId(open.length === 1 ? open[0]?.id ?? "" : "");
+      const sources = await api.get<{ receivedMethods?: string[]; payments: Array<{ id: string; methodCode?: string; reference: string; remaining: string }> }>(`/invoices/${inv.id}/refund-sources`);
+      setRefundSources(sources.payments);
+      setRefundPaymentId(sources.payments.length === 1 ? sources.payments[0]!.id : "");
+      const original = sources.receivedMethods ?? [];
+      setReceivedMethods(original); setFullCancellation(full);
+      setRefundReference(""); setMethod(original.length === 1 ? original[0]! : "");
+      setMethods(current => [...current.filter(m => m.code !== "snappay" && m.code !== "digipay"), ...[...new Set(sources.payments.map(p => p.methodCode ?? "snappay"))].map(code => ({code, name: `${code === "digipay" ? "دیجی‌پی" : "اسنپ‌پی"} — برگشت تأییدشده`, kind: "gateway", requiresRef: true}))]);
+      setInvoice(inv);
+      setView(returnable);
+      setSelection(full ? new Map(returnable.lines.filter(l => Number(l.remainingQty)>0).map(l => [l.invoiceLineId,Number(l.remainingQty)])) : new Map());
+      setQuality({});
+      setRefund("");
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -141,7 +166,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
         setError(message(err));
       }
     })();
-  }, [linkedId,action]);
+  }, [linkedId,action,loadInvoice]);
 
   async function guarded(fn: () => Promise<void>) {
     if (busy) return;
@@ -156,23 +181,6 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
     }
   }
 
-  async function loadInvoice(inv: Invoice, full = false) {
-      const [returnable, open] = await Promise.all([pos.returnable(inv.id), pos.openShifts(inv.branchId)]);
-      setDrawers(open);
-      setDrawerId(open.length === 1 ? open[0]?.id ?? "" : "");
-      const sources = await api.get<{ receivedMethods?: string[]; payments: Array<{ id: string; methodCode?: string; reference: string; remaining: string }> }>(`/invoices/${inv.id}/refund-sources`);
-      setRefundSources(sources.payments);
-      setRefundPaymentId(sources.payments.length === 1 ? sources.payments[0]!.id : "");
-      const original = sources.receivedMethods ?? [];
-      setReceivedMethods(original); setFullCancellation(full);
-      setRefundReference(""); setMethod(original.length === 1 ? original[0]! : "");
-      setMethods(current => [...current.filter(m => m.code !== "snappay" && m.code !== "digipay"), ...[...new Set(sources.payments.map(p => p.methodCode ?? "snappay"))].map(code => ({code, name: `${code === "digipay" ? "دیجی‌پی" : "اسنپ‌پی"} — برگشت تأییدشده`, kind: "gateway", requiresRef: true}))]);
-      setInvoice(inv);
-      setView(returnable);
-      setSelection(full ? new Map(returnable.lines.filter(l => Number(l.remainingQty)>0).map(l => [l.invoiceLineId,Number(l.remainingQty)])) : new Map());
-      setQuality({});
-      setRefund("");
-  }
   const lookup = (before?: string) => guarded(async () => {
     if (operation.pending) throw new Error("ابتدا نتیجه عملیات قبلی را بررسی کنید");
     setDone(null); setDraft(null); setInvoice(null); setView(null);
@@ -335,8 +343,15 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
                 مدیر می‌خواهد.
               </p>
             ) : null}
+            {(view.receiptSources?.length ?? 0) > 1 && <label className="auth-field">
+              اقلام خرید یا تعویض برای این عملیات
+              <select value={invoice.id} disabled={busy || !!draft || !!operation.pending} onChange={e => {
+                const source = e.target.value;
+                void guarded(async () => loadInvoice(await pos.invoice(source)));
+              }}>{view.receiptSources!.map(source => <option key={source.id} value={source.id}>{source.items}</option>)}</select>
+            </label>}
             <DataTable caption={`اقلام فاکتور ${invoice.number ?? ""}؛ مبلغ‌ها به تومان`} stack density="compact"
-              rowKey={(l: ReturnableLine) => l.invoiceLineId} rows={view.lines} columns={[
+              rowKey={(l: ReturnableLine) => l.invoiceLineId} rows={view.receiptSources?.length ? view.lines.filter(l => Number(l.remainingQty)>0) : view.lines} columns={[
                 { key: "item", header: "کالا", cell: (l: ReturnableLine) => { const info = nameOf(l.invoiceLineId); return <span className="cell-stack">
                   <strong>{info.name}</strong>
                   <span className="muted small"><Ltr>{info.sku}</Ltr>{info.color ? ` · ${info.color}` : ""}{info.size ? ` · ${info.size}` : ""}

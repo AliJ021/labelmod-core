@@ -607,9 +607,13 @@ export class CustomerService {
       paid_amount: string;
       occurred_at: Date;
     }>`
-      SELECT id, sales.invoice_display_number(id) AS number, channel, status, net_amount::text, paid_amount::text, occurred_at
-        FROM sales.invoice
-       WHERE customer_id = ${id}::uuid AND status <> 'draft'
+      SELECT i.id, sales.invoice_display_number(i.id) AS number, channel, status,
+             (CASE WHEN f.payable IS NULL THEN i.net_amount ELSE
+               (SELECT sum(mi.net_amount-coalesce((SELECT sum(r.net_amount) FROM sales.sale_return r WHERE r.invoice_id=mi.id AND r.status='posted'),0))
+                FROM sales.receipt_members(i.id) m JOIN sales.invoice mi ON mi.id=m.id) END)::text AS net_amount,
+             coalesce(f.received,i.paid_amount)::text AS paid_amount, occurred_at
+        FROM sales.invoice i LEFT JOIN LATERAL sales.exchanged_receipt_totals(i.id) f ON true
+       WHERE sales.exchange_receipt_root(i.id)=i.id AND customer_id = ${id}::uuid AND status <> 'draft'
          ${branches === "all" ? sql`` : sql`AND branch_id = ANY(${branches}::uuid[])`}
        ORDER BY occurred_at DESC
        LIMIT ${limit}

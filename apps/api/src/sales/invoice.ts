@@ -1197,12 +1197,16 @@ export class InvoiceService {
    *    برمی‌گرداند. اینجا هیچ اثر مالی‌ای وجود ندارد که معکوس شود.
    */
   /** پرداخت‌ها برای تأیید صریح برگشت پیش‌نویس، نه اجرای عملیات بانکی. */
-  async draftPayments(invoiceId: string, ex: Executor = this.#db) {
-    return ex.selectFrom("treasury.payment as p")
+  async draftPayments(invoiceId: string, ex: Executor = this.#db, receiptRoot?: string) {
+    const payments = ex.selectFrom("treasury.payment as p")
       .innerJoin("treasury.payment_method as m", "m.code", "p.method_code")
       .select(["p.id", "p.amount", "p.status", "p.direction", "p.settlement_id", "p.settled_at",
-        "p.fee_amount", "p.method_code", "m.kind", "m.name"])
-      .where("p.invoice_id", "=", invoiceId).orderBy("p.id").execute();
+        "p.fee_amount", "p.method_code", "m.kind", "m.name"]);
+    if (!receiptRoot) return payments.where("p.invoice_id", "=", invoiceId).orderBy("p.id").execute();
+    // Read-only receipt history; operational refunds still lock one source payment at a time.
+    return payments.where(sql<boolean>`EXISTS (SELECT FROM sales.receipt_members(${receiptRoot}::uuid) m
+      WHERE m.id=p.invoice_id OR EXISTS (SELECT FROM sales.sale_return r WHERE r.id=p.return_id AND r.invoice_id=m.id))`)
+      .orderBy("p.occurred_at").orderBy("p.id").execute();
   }
 
   async cancelDraft(invoiceId: string, actorId: string, reason?: string, archive = false, archiveOwnOnly = false): Promise<Invoice> {
@@ -1214,6 +1218,9 @@ export class InvoiceService {
         throw new InvoiceError("archive_forbidden","حذف این فاکتور به مجوز مدیر نیاز دارد.",403);
       async function archiveInvoice() {
         if (!archive) return;
+        const active = await sql`SELECT 1 FROM sales.receipt_members(${invoiceId}::uuid) m
+          JOIN sales.invoice_line l ON l.invoice_id=m.id WHERE l.qty>l.returned_qty LIMIT 1`.execute(trx);
+        if (active.rows.length) throw new InvoiceError("exchanged_goods_active","این فاکتور هنوز کالای قابل مرجوعی دارد.");
         const inserted = await sql`INSERT INTO sales.invoice_archive(invoice_id,actor_id,reason)
           VALUES(${invoiceId}::uuid,${actorId}::uuid,${reason}) ON CONFLICT DO NOTHING RETURNING invoice_id`.execute(trx);
         if (inserted.rows.length) await sql`SELECT platform.audit('invoice.archive','invoice',${invoiceId}::text,

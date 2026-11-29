@@ -487,6 +487,7 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
       // اینستاگرام «خرید حضوری» نیست؛ برچسب نادرست در حساب مشتری سایت نمی‌سازد
       // (همان قاعدهٔ Trigger اعلان در مهاجرت ۱۰۲).
       .where("i.channel", "not in", ["web", "instagram"])
+      .where(sql<boolean>`sales.exchange_receipt_root(i.id)=i.id`)
       .where("i.finalized_at", "is not", null)
       .where("c.mobile_normalized", "is not", null)
       .orderBy("i.finalized_at", "asc")
