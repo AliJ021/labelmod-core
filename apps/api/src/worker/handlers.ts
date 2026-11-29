@@ -96,9 +96,11 @@ export async function handleInvoiceFinalized(
     channel: string;
     web_receipt: boolean;
     fully_paid: boolean;
+    internal_exchange: boolean;
     shop_name: string | null;
   }>`
     SELECT sales.invoice_display_number(i.id) AS number, i.payable_amount::text,
+           sales.exchange_receipt_root(i.id)<>i.id AS internal_exchange,
            i.status IN ('paid','finalized') AND i.payable_amount <=
              coalesce((SELECT sum(CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END)
                FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
@@ -118,6 +120,7 @@ export async function handleInvoiceFinalized(
     // فاکتور رفته ولی پیامش مانده. تلاش دوباره چیزی را برنمی‌گرداند.
     throw new SmsError("فاکتور یافت نشد", true);
   }
+  if (row.internal_exchange) return { done: true, note: "تعویض روی رسید اصلی ثبت شده است" };
   const meliReceipt = ctx.settings.provider === "melipayamak";
   const sendSms = (row.channel !== "web" || row.web_receipt) && (!meliReceipt || row.fully_paid);
   if (!row.number) return { done: true, note: "فاکتور شماره ندارد" };

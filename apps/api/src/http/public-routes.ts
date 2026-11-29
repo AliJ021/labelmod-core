@@ -1,3 +1,4 @@
+import { readExchangeReceipt } from "../sales/exchange-receipt.ts";
 /**
  * مسیرهای عمومی — بدون نشست، بدون کوکی.
  *
@@ -154,6 +155,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: { db: Db; maste
       netAmount: parseMoney(l.net_amount),
     }));
 
+    const family = await readExchangeReceipt(db,row.id);
     const html = invoicePage(
       {
         number: row.number,
@@ -168,6 +170,7 @@ export function registerPublicRoutes(app: FastifyInstance, deps: { db: Db; maste
         paidAmount: parseMoney(row.paid_amount),
         exchangeAmount: parseMoney(row.exchange_amount),
         dueAmount: parseMoney(row.due_amount),
+        ...(family && { ...family, dueAmount: BigInt(family.remaining), exchangeAmount: 0n }),
         ...receiptFooterFromSettings(row),
       },
       row.timezone,

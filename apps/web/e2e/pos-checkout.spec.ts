@@ -1102,3 +1102,22 @@ test("automatic discount resolves percent or toman before posting the exact Rial
     await expect.poll(()=>amounts.at(-1)).toBe(expected);
   }
 });
+
+test("cart-wide percentage uses the displayed basket and sends one additional discount", async ({ page, api }) => {
+  const state = pos(api);
+  let submitted: unknown;
+  api.handlers.set(`PATCH /invoices/${INV}/cart-discount`, async route => {
+    submitted = route.request().postDataJSON();
+    await route.fulfill({ json: { ...state.invoice, discountAmount: "40000", netAmount: "160000", payableAmount: "160000" } });
+  });
+  await open(page, state);
+  await page.getByRole("button", { name: "تخفیف کل فاکتور", exact: true }).click();
+  const editor = page.locator(".line-discount");
+  await editor.getByRole("combobox").selectOption("percent");
+  await editor.getByRole("textbox").first().fill("20");
+  await editor.getByRole("textbox").last().fill("مشتری قدیمی");
+  await editor.getByRole("button", { name: "اعمال تخفیف" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(submitted).toEqual({ amount: "40000", reason: "مشتری قدیمی",
+    expected: draft.lines.map(l => ({ id: l.id, net: l.netAmount, discount: l.discountAmount, qty: l.qty })) });
+});

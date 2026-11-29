@@ -130,9 +130,9 @@ export class ExchangeService {
     await sql`SELECT sales.set_return_warehouse(${returnId}::uuid,${input.returnWarehouseId}::uuid,${input.actorId}::uuid)`.execute(trx);
     await sql`UPDATE sales.sale_return SET kind='exchange' WHERE id=${returnId}::uuid`.execute(trx);
     const inserted = await sql<{ id: string }>`INSERT INTO sales.exchange
-      (original_invoice_id,replacement_invoice_id,return_id,actor_id,policy,returned_value,replacement_value,
+      (receipt_root_id,original_invoice_id,replacement_invoice_id,return_id,actor_id,policy,returned_value,replacement_value,
        debt_applied,transfer_amount,funded_transfer,collect_amount,refund_amount)
-      VALUES (${input.invoiceId}::uuid,${replacement}::uuid,${returnId}::uuid,${input.actorId}::uuid,${q.policy},
+      VALUES (sales.exchange_receipt_root(${input.invoiceId}::uuid),${input.invoiceId}::uuid,${replacement}::uuid,${returnId}::uuid,${input.actorId}::uuid,${q.policy},
         ${q.returnedValue}::numeric,${q.replacementValue}::numeric,${q.debtApplied}::numeric,${q.transferAmount}::numeric,
         ${q.fundedTransfer}::numeric,${q.collectAmount}::numeric,${q.refundAmount}::numeric) RETURNING id`.execute(trx);
     const exchangeId = inserted.rows[0]!.id;

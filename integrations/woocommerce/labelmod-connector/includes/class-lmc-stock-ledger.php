@@ -357,6 +357,8 @@ class LMC_Stock_Ledger
         // لغو سفارشی که کسرش وسط کار مرده: ووکامرس (پرچم کسر false) چیزی برنمی‌گرداند و هیچ Hook
         // قلمی اجرا نمی‌شود؛ نیت باید همین‌جا حل شود.
         add_action('woocommerce_order_status_changed', [__CLASS__, 'on_status_changed'], 20, 1);
+        add_action(LMC_STOCK_EVENT, [__CLASS__, 'reconcile_invoiced_holds'], 20);
+        add_action('lmc_recheck_paid_hold', [__CLASS__, 'recover_pending_order']);
         add_action('admin_post_lmc_stock_reset', [__CLASS__, 'handle_reset']);
         add_action('admin_post_lmc_stock_release', [__CLASS__, 'handle_release']);
         add_action('admin_notices', [__CLASS__, 'stuck_notice']);
@@ -756,6 +758,9 @@ class LMC_Stock_Ledger
                         AND COALESCE((SELECT o.option_value + 0 FROM {$wpdb->options} o WHERE o.option_name = %s), 1) = %d",
                     $by_sku[$sku], $warehouse, $epoch, time(), (int) $order->get_id(), $iid, (int) $sent[$iid], self::EPOCH, $epoch));
                 if ($done === false) { throw new LMC_Stock_Ledger_Error((string) $wpdb->last_error); }
+                if ($done === 0 && !wp_next_scheduled('lmc_recheck_paid_hold', [(int) $order->get_id()])) {
+                    wp_schedule_single_event(time() + 10, 'lmc_recheck_paid_hold', [(int) $order->get_id()]);
+                }
             } catch (LMC_Stock_Ledger_Error $e) {
                 lmc_log('ثبت ACK موجودی سفارش ' . (int) $order->get_id() . ' ناموفق: ' . $e->getMessage() . '؛ کسر می‌ماند.');
                 continue;
@@ -786,6 +791,89 @@ class LMC_Stock_Ledger
     }
 
     // ── خواندن دفتر ─────────────────────────────────────────────────────
+
+    /** Recover missed acknowledgements without resubmitting an order or releasing by invoice number. */
+    public static function reconcile_invoiced_holds(): void
+    {
+        global $wpdb;
+        if (lmc_setting('sync_stock') !== 'yes' || !self::ready()) { return; }
+        $cursor = (int) get_option('lmc_proof_cursor', 0);
+        $table = self::table();
+        $orders = self::rows($wpdb->prepare(
+            "SELECT DISTINCT order_id FROM {$table} WHERE order_id > %d AND confirmed = 1
+             AND ack_rev IS NULL AND release_after IS NULL ORDER BY order_id LIMIT 8", $cursor));
+        $deadline = microtime(true) + 8;
+        $next = 0;
+        foreach ($orders as $row) {
+            $id = (int) $row['order_id'];
+            $order = wc_get_order($id);
+            if ($order && $order->get_meta(LMC_Order_Sync::META_INVOICE)) {
+                self::recover_order_proof($order, $deadline);
+            }
+            if (count($orders) === 8 || microtime(true) >= $deadline) { $next = $id; }
+            if (microtime(true) >= $deadline) { break; }
+        }
+        update_option('lmc_proof_cursor', $next, false);
+    }
+
+    public static function recover_pending_order(int $id): void
+    {
+        global $wpdb;
+        if (!self::ready() || lmc_setting('sync_stock') !== 'yes') { return; }
+        $table = self::table();
+        if (!$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$table} WHERE order_id=%d AND confirmed=1
+            AND ack_rev IS NULL AND release_after IS NULL LIMIT 1", $id))) { return; }
+        $order = wc_get_order($id);
+        if ($order) { self::recover_order_proof($order, microtime(true) + 8); }
+    }
+
+    private static function recover_order_proof($order, float $deadline): void
+    {
+        $payload = $order->get_meta(LMC_Order_Sync::META_PAYLOAD);
+        $map = $order->get_meta(LMC_Order_Sync::META_LINES);
+        $invoice = (string) $order->get_meta(LMC_Order_Sync::META_INVOICE);
+        $wh = (string) lmc_setting('warehouse_id');
+        $branch = (string) lmc_setting('branch_id');
+        $external = (string) $order->get_id();
+        if (!$invoice || !is_array($map) || !is_array($payload) || ($payload['externalId'] ?? '') !== $external
+            || ($payload['warehouseId'] ?? '') !== $wh || ($payload['branchId'] ?? '') !== $branch) { return; }
+        $seen = [];
+        foreach ($map as $number) {
+            if (!is_scalar($number) || !ctype_digit((string) $number) || (int) $number < 1 || isset($seen[(int) $number])) { return; }
+            $seen[(int) $number] = true;
+        }
+        $epoch = self::epoch();
+        $query = ['branchId' => $branch, 'warehouseId' => $wh, 'externalId' => $external, 'invoiceId' => $invoice];
+        $proof = LMC_Client::get('/web/order-stock-proof', $query, $deadline);
+        if (!is_array($proof) || !is_array($proof['lines'] ?? null)) { return; }
+        foreach ($query as $key => $value) { if (($proof[$key] ?? null) !== $value) { return; } }
+        $lines = array_column($proof['lines'], null, 'lineNo');
+        global $wpdb;
+        $table = self::table();
+        foreach ($order->get_items() as $item) {
+            $iid = (int) $item->get_id();
+            $number = $map[$iid] ?? 0;
+            $line = $lines[$number] ?? null;
+            $frozen = $payload['lines'][$number - 1] ?? null;
+            $product = $item->get_product();
+            if (!$product || !is_array($line) || !is_array($frozen)
+                || !preg_match('/^[1-9][0-9]*(?:\.0+)?$/D', (string) ($line['qty'] ?? ''))
+                || !preg_match('/^[0-9]{1,18}$/D', (string) ($line['stockRev'] ?? ''))
+                || !isset($line['variationId'], $line['sku'], $frozen['sku'], $frozen['qty'])
+                || $line['sku'] === '' || !is_string($line['variationId']) || $line['variationId'] === ''
+                || (string) $product->get_sku() !== $line['sku'] || $frozen['sku'] !== $line['sku']
+                || (string) get_post_meta($product->get_id(), LMC_Stock_Sync::META_KEY, true) !== $line['variationId']
+                || (float) $frozen['qty'] !== (float) $line['qty']) { continue; }
+            $pid = (int) $product->get_id();
+            $done = $wpdb->query($wpdb->prepare(
+                "UPDATE {$table} SET ack_rev=%d, ack_wh=%s, ack_epoch=%d, ack_at=%d
+                 WHERE order_id=%d AND item_id=%d AND product_id=%d AND qty=%d AND confirmed=1
+                 AND ack_rev IS NULL AND release_after IS NULL AND
+                 COALESCE((SELECT option_value+0 FROM {$wpdb->options} WHERE option_name=%s),1)=%d",
+                $line['stockRev'], $wh, $epoch, time(), $order->get_id(), $iid, $pid, (int) $line['qty'], self::EPOCH, $epoch));
+            if ($done === 1) { self::recompute($pid); }
+        }
+    }
 
     /** جمع کسرهایی که عکس (`$rev`، `$wh`) هنوز در خود ندارد. خطای دیتابیس = استثنا، نه صفر. */
     public static function pending(int $product_id, int $rev, string $wh, ?int $epoch = null): int
@@ -1357,7 +1445,7 @@ class LMC_Stock_Ledger
         }
         if ($n === 0) { return; }
         printf('<div class="notice notice-warning"><p>%s <a href="%s">%s</a></p></div>',
-            esc_html(sprintf('لیبل مد: %d کسر موجودی بیش از یک ساعت حل نشده و موجودی سایت را پایین نگه داشته است.', $n)),
+            esc_html(sprintf('لیبل‌مد · کسر موجودی %d قلم سفارش بیش از یک ساعت در انتظار تطبیق است. این فهرست می‌تواند شامل سفارش‌های فاکتورشده هم باشد.', $n)),
             esc_url(admin_url('admin.php?page=labelmod-connector&lmc_section=holds#lmc-stuck')),
             esc_html__('رسیدگی', 'labelmod-connector'));
     }

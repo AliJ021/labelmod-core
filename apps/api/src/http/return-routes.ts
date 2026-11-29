@@ -149,6 +149,13 @@ export function registerReturnRoutes(app: FastifyInstance, deps: ReturnRouteDeps
       hoursSinceSale: window.hoursSince,
       late: window.late,
       windowHours: window.windowHours,
+      receiptSources: (await sql<{ id:string; items:string }>`
+        SELECT i.id,string_agg(concat_ws(' · ',p.name_internal,v.color,v.size,v.sku),'، ' ORDER BY l.line_no) AS items
+        FROM sales.receipt_members(sales.exchange_receipt_root(${id}::uuid)) m
+        JOIN sales.invoice i ON i.id=m.id AND i.branch_id=${inv.branch_id}::uuid
+        JOIN sales.invoice_line l ON l.invoice_id=i.id AND l.qty>l.returned_qty
+        JOIN catalog.variation v ON v.id=l.variation_id JOIN catalog.product p ON p.id=v.product_id
+        GROUP BY i.id ORDER BY i.occurred_at,i.id`.execute(db)).rows,
       lines: returnableToJson(await returns.returnable(id)),
     };
   });

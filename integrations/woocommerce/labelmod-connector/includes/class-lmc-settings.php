@@ -145,6 +145,7 @@ class LMC_Settings
         if (LMC_Push_Secret_Settings::allowed()) {
             $sections['live'] = ['update', 'ارسال لحظه‌ای'];
         }
+        $sections['unlinked'] = ['products', 'کالاهای متصل‌نشده'];
         $sections['holds'] = ['backup', 'مغایرت موجودی'];
         $default = $s['base_url'] === '' || $s['api_key'] === '' ? 'store' : 'overview';
         $requested = isset($_GET['lmc_section']) ? sanitize_key(wp_unslash($_GET['lmc_section'])) : $default;
@@ -163,6 +164,9 @@ class LMC_Settings
             echo '<section class="lmc-card">';
             LMC_Push_Secret_Settings::render();
             echo '</section>';
+        } elseif ($section === 'unlinked') {
+            require_once LMC_PATH . 'includes/class-lmc-unlinked-products.php';
+            LMC_Unlinked_Products::render();
         } elseif ($section === 'holds') {
             self::holds_panel();
         } else {
@@ -355,7 +359,7 @@ class LMC_Settings
             . 'فقط وقتی «رها کن» بزنید که در سامانه دیده‌اید این قلم ثبت شده، یا مطمئنید ووکامرس تغییر را اعمال نکرده است. '
             . 'رها کردن با یک خواندن زندهٔ Core همان لحظه اعمال می‌شود؛ اگر Core در دسترس نباشد، کسر می‌ماند.',
             'labelmod-connector') . '</p>';
-        $labels = [0 => 'نیت کسر بی اثبات', 1 => 'بی تأیید Core', 2 => 'نیت ویرایش دستی بی اثبات'];
+        $labels = [0 => 'کسر در سایت نیاز به بررسی دارد', 1 => 'در انتظار تأیید خروج از انبار', 2 => 'تغییر دستی تعداد نیاز به بررسی دارد'];
         echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('سفارش', 'labelmod-connector') . '</th><th>'
             . esc_html__('کالا', 'labelmod-connector') . '</th><th>' . esc_html__('تعداد', 'labelmod-connector') . '</th><th>'
             . esc_html__('وضعیت', 'labelmod-connector') . '</th><th>' . esc_html__('رسیدگی', 'labelmod-connector') . '</th></tr></thead><tbody>';
@@ -363,7 +367,9 @@ class LMC_Settings
             // نشانی ویرایش از خود سفارش (با HPOS صفحهٔ دیگری است).
             $o = wc_get_order($r['order_id']);
             $order_url = $o && method_exists($o, 'get_edit_order_url') ? $o->get_edit_order_url() : admin_url('post.php?post=' . $r['order_id'] . '&action=edit');
-            echo '<tr><td><a href="' . esc_url($order_url) . '">#' . esc_html((string) $r['order_id']) . '</a></td><td>'
+            $number = $o ? (string) $o->get_meta(LMC_Order_Sync::META_NUMBER) : '';
+            $invoice_label = $number !== '' ? ' · فاکتور ' . $number : ' · بدون شمارهٔ فاکتور';
+            echo '<tr><td><a href="' . esc_url($order_url) . '">#' . esc_html((string) $r['order_id']) . '</a>' . esc_html($invoice_label) . '</td><td>'
                 . esc_html((string) $r['product_id']) . '</td><td>' . esc_html((string) $r['qty']) . '</td><td>'
                 . esc_html($labels[$r['confirmed']] ?? (string) $r['confirmed']) . '</td><td>';
             echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';

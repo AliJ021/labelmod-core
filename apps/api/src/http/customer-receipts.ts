@@ -52,8 +52,9 @@ export function registerCustomerReceipts(app:FastifyInstance,db:Db,master:string
       const mobile=await receiptMobile(db,req);
       if (!mobile) return page(reply,'<form method="post" action="customer-receipts/start">'+formToken(reply)+'<label>موبایلی که هنگام خرید دادید<input name="mobile" type="tel" required maxlength="20" autocomplete="tel"></label><button>دریافت کد ورود</button></form>');
       const rows=await sql<{id:string;number:string;amount:string;day:string}>`SELECT i.id,sales.invoice_display_number(i.id) AS number,
-        i.payable_amount::text AS amount,platform.business_date(i.occurred_at)::text AS day FROM sales.invoice i JOIN sales.customer c ON c.id=i.customer_id
-        WHERE c.mobile_normalized=${mobile} AND i.status IN ('finalized','paid','partially_returned','returned') ORDER BY i.occurred_at DESC,i.id DESC LIMIT 100`.execute(db);
+        coalesce(f.payable,i.payable_amount)::text AS amount,platform.business_date(i.occurred_at)::text AS day FROM sales.invoice i JOIN sales.customer c ON c.id=i.customer_id
+        LEFT JOIN LATERAL sales.exchanged_receipt_totals(i.id) f ON true
+          WHERE sales.exchange_receipt_root(i.id)=i.id AND c.mobile_normalized=${mobile} AND i.status IN ('finalized','paid','partially_returned','returned') ORDER BY i.occurred_at DESC,i.id DESC LIMIT 100`.execute(db);
       return page(reply,'<p>آخرین رسیدهای خرید شما</p><ul>'+rows.rows.map(r=>'<li><a href="customer-receipts/view/'+r.id+'">فاکتور '+html(r.number)+'</a> · '+html(toTomanExact(BigInt(r.amount)))+' تومان</li>').join('')+'</ul><form method="post" action="customer-receipts/logout">'+formToken(reply)+'<button>خروج</button></form>');
     });
     scoped.post("/customer-receipts/start",{config:{rateLimit:{max:8,timeWindow:"10 minutes"}}},async(req,reply)=>{
