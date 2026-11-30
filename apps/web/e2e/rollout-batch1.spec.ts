@@ -47,8 +47,30 @@ test.describe("گزارش‌ها", () => {
     await expect(to).toHaveValue("۱۴۰۵/۰۶/۲۵");
     await filters.getByRole("button",{name:"انتخاب از تقویم شمسی"}).first().click();
     const calendar=page.getByRole("dialog",{name:"انتخاب تاریخ شمسی"});
-    await expect(calendar.getByLabel("ماه")).toHaveValue("6");
-    await calendar.getByRole("button",{name:"۱۴۰۵/۰۶/۱۰",exact:true}).click();
+    const selected = calendar.getByRole("button", {name:"۱۴۰۵/۰۶/۱۰", exact:true});
+    await expect(selected).toBeFocused();
+    await expect(selected).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("ArrowLeft"); // The next day sits to the left in RTL.
+    await expect(calendar.getByRole("button", {name:"۱۴۰۵/۰۶/۱۱"})).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Tab");
+    await expect(calendar.getByRole("button", {name:"رفتن به امروز"})).toBeFocused();
+    await calendar.getByRole("button", {name:"ماه بعد", exact:true}).click();
+    await calendar.getByRole("button", {name:"مهر ۱۴۰۵"}).click();
+    await expect(calendar.getByLabel("ماه", {exact:true})).toHaveValue("7");
+    await calendar.getByLabel("سال", {exact:true}).selectOption("1404");
+    await calendar.getByLabel("ماه", {exact:true}).selectOption("12");
+    await calendar.getByRole("button", {name:"ماه بعد", exact:true}).click();
+    await expect(calendar.getByRole("button", {name:"فروردین ۱۴۰۵"})).toBeVisible();
+    await calendar.getByRole("button", {name:"ماه قبل", exact:true}).click();
+    await expect(calendar.getByRole("button", {name:"اسفند ۱۴۰۴"})).toBeVisible();
+    await expect(calendar.getByRole("button", {name:"۱۴۰۴/۱۲/۳۰"})).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    const trigger = filters.getByRole("button", {name:"انتخاب از تقویم شمسی"}).first();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await expect(selected).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(calendar).toHaveCount(0);
     // پیش‌فرض از تاریخ کاری سرور (۲۰۲۶-۰۹-۱۶ در داده‌ی ساختگی)، نه ساعت مرورگر.
     await expect(filters).toContainText("۱۰ شهریور ۱۴۰۵ تا ۲۵ شهریور ۱۴۰۵");

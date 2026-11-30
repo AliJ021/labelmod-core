@@ -13,7 +13,7 @@ import { useModalDialog } from "./use-modal.ts";
  * `variant="sheet"` روی موبایل از پایین و روی دسکتاپ از کنار (inline-end)
  * می‌آید. انیمیشن فقط transform و opacity است.
  */
-export function Dialog({ open, onClose, title, description, children, footer, variant = "dialog", dismissible = true, size = "md", tone, returnFocus }: {
+export function Dialog({ open, onClose, title, description, children, footer, variant = "dialog", dismissible = true, size = "md", tone, returnFocus, initialFocus }: {
   open: boolean;
   onClose: () => void;
   title: string;
@@ -24,9 +24,10 @@ export function Dialog({ open, onClose, title, description, children, footer, va
   dismissible?: boolean;
   size?: "sm" | "md" | "lg";
   tone?: "final" | "destructive";
+  initialFocus?: (dialog: HTMLDialogElement) => HTMLElement | null;
   returnFocus?: () => HTMLElement | null;
 }) {
-  const { ref, props } = useModalDialog(open, { onDismiss: onClose, dismissible, ...(returnFocus ? { returnFocus } : {}) });
+  const { ref, props } = useModalDialog(open, { onDismiss: onClose, dismissible, ...(initialFocus ? { initialFocus } : {}), ...(returnFocus ? { returnFocus } : {}) });
   const titleId = useId();
   const descId = useId();
   return <dialog ref={ref} className={`ui-dialog ui-dialog--${variant} ui-dialog--${size}${tone ? ` ui-dialog--${tone}` : ""}`}

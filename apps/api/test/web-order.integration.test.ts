@@ -926,13 +926,13 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
   });
 
   test("Web exchange posts once under its original receipt from one register session", async t => {
-    async function staff(tag: string) {
+    async function staff(tag: string, role = "admin") {
       const username = tag + suffix;
       const user = await handle.db.insertInto("identity.app_user").values({
         username, full_name: tag, password_hash: await hashSecret(PASSWORD), pin_hash: null,
         mobile: null, totp_secret: null, is_active: true,
       }).returning("id").executeTakeFirstOrThrow();
-      await handle.db.insertInto("identity.user_role").values({user_id:user.id,role_code:"admin",branch_id:BRANCH}).execute();
+      await handle.db.insertInto("identity.user_role").values({user_id:user.id,role_code:role,branch_id:BRANCH}).execute();
       const logged = await loginWithMfa(app, {method:"POST",url:"/auth/login",remoteAddress:tag==="exchangeA"?"127.0.1.1":"127.0.1.2",payload:{username,password:PASSWORD}});
       assert.equal(logged.statusCode,200,logged.body);
       const cookies = Object.fromEntries(logged.cookies.map(c=>[c.name,c.value]));
@@ -971,6 +971,38 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
       WHERE invoice_id=${results[0]!.json().replacementInvoiceId}::uuid`.execute(handle.db);
     assert.equal(numberedReplacement.rows.length,0);
     assert.equal(results[0]!.json().number,number);
+    await t.test("a replacement issued in store is returnable at the register under the web receipt number", async () => {
+      const clerk = await staff("returnClerk", "supervisor");
+      const shift = await app.inject({method:"POST", url:"/shifts", ...clerk, payload:{branchId:BRANCH, openingCash:"2000000"}});
+      assert.equal(shift.statusCode, 201, shift.body);
+      const receipt = await app.inject({method:"GET", url:`/invoices/lookup?number=${number}&branchId=${BRANCH}`, ...clerk});
+      assert.equal(receipt.statusCode, 200, receipt.body);
+      assert.equal(receipt.json().id, invoiceId);
+      const getRemaining = (id:string) => app.inject({method:"GET", url:`/invoices/${id}/returnable`, ...clerk});
+      const root = await getRemaining(invoiceId);
+      assert.equal(root.statusCode, 200, root.body);
+      const replacementId = results[0]!.json().replacementInvoiceId;
+      assert.deepEqual(root.json().receiptSources.map((source:{id:string}) => source.id), [replacementId]);
+      const available = await getRemaining(replacementId);
+      assert.equal(available.statusCode, 200, available.body);
+      const refund = {
+        invoiceId:replacementId, reasonCode:"changed_mind", reasonNote:"مشتری تمام وجه را نقدی دریافت کرد", refundAmount:"2000000", refundMethod:"cash",
+        shiftId:shift.json().id, confirmed:true, lines:[{invoiceLineId:available.json().lines[0].invoiceLineId, qty:"1"}],
+      };
+      const submit = (payload:typeof refund, intent:string) => app.inject({method:"POST", url:"/returns/commit", ...clerk,
+        headers:{...clerk.headers, "idempotency-key":intent}, payload});
+      const original = await submit({...refund, invoiceId, lines:[{invoiceLineId:line.id, qty:"1"}]}, crypto.randomUUID());
+      assert.equal(original.statusCode, 403, original.body);
+      const intent = crypto.randomUUID();
+      const returned = await submit(refund, intent);
+      assert.equal(returned.statusCode, 200, returned.body);
+      assert.equal(returned.json().status, "posted");
+      const replay = await submit(refund, intent);
+      assert.equal(replay.statusCode, 200, replay.body);
+      assert.equal(replay.json().id, returned.json().id);
+      const after = await getRemaining(invoiceId);
+      assert.deepEqual(after.json().receiptSources, []);
+    });
     await t.test("receipt handoff requires a release, grants once and withdraws safely", async()=>{
       const receiver=await staff("printStation");
       const call=async(url:string,body:Record<string,unknown>,actor=operator)=>{

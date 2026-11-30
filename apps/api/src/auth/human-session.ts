@@ -32,7 +32,8 @@ export async function requireWebReturnHuman(db: Db | Transaction<Database>, sess
   if (own.rows.length) throw new ScopeError("تأییدکننده باید مستقل از هویت ارسال‌کنندهٔ سفارش باشد");
 }
 
-/** مرجوعی فروش سایت فقط از تصمیم درخواست بررسی به سند تبدیل می‌شود. */
+/** سیاست مرجوعی به قلم تحویل‌شده بستگی دارد. کالای جایگزینِ تحویل‌شده در صندوق
+ * با شمارهٔ رسید اصلی و مجوزهای عادی صندوق برمی‌گردد؛ قلم اصلی سایت تأیید مستقل می‌خواهد. */
 export async function requireManualReturnChannel(db: Db | Transaction<Database>, invoiceId: string): Promise<void> {
   const invoice = await db.selectFrom("sales.invoice").select("channel").where("id", "=", invoiceId).executeTakeFirst();
   if (invoice?.channel === "web") {
