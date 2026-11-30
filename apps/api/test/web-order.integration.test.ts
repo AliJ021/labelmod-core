@@ -1092,6 +1092,15 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
       const replay = await submit(refund, intent);
       assert.equal(replay.statusCode, 200, replay.body);
       assert.equal(replay.json().id, returned.json().id);
+      const refundedReports = await readExchangeReports();
+      assert.equal(refundedReports.profile.invoiceCount, afterReports.profile.invoiceCount);
+      assert.equal(BigInt(afterReports.profile.totalPurchased)-BigInt(refundedReports.profile.totalPurchased),2000000n);
+      assert.equal(BigInt(afterReports.customer.netAmount)-BigInt(refundedReports.customer.netAmount),2000000n);
+      assert.equal(refundedReports.customer.itemQty,"0.000");
+      for (const [index, totals] of refundedReports.staffTotals.entries()) {
+        assert.equal(totals.count,afterReports.staffTotals[index]!.count);
+        assert.equal(totals.returned-afterReports.staffTotals[index]!.returned,2000000n);
+      }
       const after = await getRemaining(invoiceId);
       assert.deepEqual(after.json().receiptSources, []);
     });

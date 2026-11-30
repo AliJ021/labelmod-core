@@ -21,12 +21,17 @@ RETURNS TABLE (occurred_at timestamptz, channel text, kind text, invoice_id uuid
 LANGUAGE sql STABLE AS $$
   SELECT i.occurred_at, coalesce(root.channel, i.channel),
          CASE WHEN e.id IS NULL THEN 'sale' ELSE 'exchange' END, i.id, r.id,
-         i.gross_amount - coalesce(r.net_amount, 0), i.discount_amount::numeric,
+         i.gross_amount - coalesce(r.net_amount, 0) - coalesce(back.discount, 0),
+         i.discount_amount - coalesce(back.discount, 0),
          i.net_amount - coalesce(r.net_amount, 0), i.cogs_amount - coalesce(r.cogs_amount, 0),
          i.status
     FROM sales.invoice i
     LEFT JOIN sales.exchange e ON e.replacement_invoice_id = i.id
     LEFT JOIN sales.sale_return r ON r.id = e.return_id AND r.status = 'posted'
+    LEFT JOIN LATERAL (
+      SELECT sum(round(l.qty*l.unit_price)-l.net_amount) AS discount
+        FROM sales.sale_return_line l WHERE l.return_id=r.id
+    ) back ON true
     LEFT JOIN sales.invoice root ON root.id = sales.report_root(coalesce(e.receipt_root_id, e.original_invoice_id))
    WHERE i.status NOT IN ('draft', 'cancelled')
      AND (p_branch IS NULL OR i.branch_id = p_branch)

@@ -31,10 +31,12 @@ BEGIN
   INSERT INTO catalog.product(code,name_internal) VALUES ('TEST1548','Exchange fixture') RETURNING id INTO product;
   INSERT INTO catalog.variation(product_id,color,size,sku) VALUES (product,'A','32','TEST1548-A') RETURNING id INTO old_sku;
   INSERT INTO catalog.variation(product_id,color,size,sku) VALUES (product,'B','33','TEST1548-B') RETURNING id INTO new_sku;
-  INSERT INTO sales.invoice_line(invoice_id,line_no,variation_id,qty,unit_price,net_amount,cogs_amount)
-  VALUES (original,1,old_sku,1,65600000,65600000,30000000) RETURNING id INTO old_line;
-  INSERT INTO sales.invoice_line(invoice_id,line_no,variation_id,qty,unit_price,net_amount,cogs_amount)
-  VALUES (replacement,1,new_sku,1,89000000,89000000,31000000);
+  INSERT INTO sales.invoice_line(invoice_id,line_no,variation_id,qty,unit_price,discount_amount,discount_reason,net_amount,cogs_amount)
+  VALUES (original,1,old_sku,1,75600000,10000000,'test',65600000,30000000) RETURNING id INTO old_line;
+  INSERT INTO sales.invoice_line(invoice_id,line_no,variation_id,qty,unit_price,discount_amount,discount_reason,net_amount,cogs_amount)
+  VALUES (replacement,1,new_sku,1,91000000,2000000,'test',89000000,31000000);
+  UPDATE sales.invoice SET gross_amount=gross_amount+10000000,discount_amount=10000000 WHERE id=original;
+  UPDATE sales.invoice SET gross_amount=gross_amount+2000000,discount_amount=2000000 WHERE id=replacement;
   UPDATE sales.invoice SET status='partially_returned' WHERE id IN (original,replacement);
   INSERT INTO sales.invoice_number(invoice_id,number) VALUES (original,'1548');
   INSERT INTO sales.sale_return(branch_id,warehouse_id,invoice_id,kind,status,reason_code,occurred_at,net_amount,cogs_amount)
@@ -44,7 +46,7 @@ BEGIN
                              returned_value,replacement_value,debt_applied,transfer_amount,funded_transfer,collect_amount,refund_amount)
   VALUES (original,original,replacement,ret,actor,'debt_first',65600000,89000000,0,65600000,65600000,23400000,0);
   INSERT INTO sales.sale_return_line(return_id,invoice_line_id,qty,unit_price,net_amount,unit_cost,cogs_amount)
-  VALUES (ret,old_line,1,65600000,65600000,30000000,30000000);
+  VALUES (ret,old_line,1,75600000,65600000,30000000,30000000);
   SELECT * INTO STRICT report FROM sales.report_profit_by_product(d-1,d-1,br) WHERE variation_id=old_sku;
   IF (report.qty_returned,report.net_amount) IS DISTINCT FROM (0,65600000) THEN
     RAISE EXCEPTION 'A later exchange changed the original day: %',report; END IF;
@@ -54,6 +56,9 @@ BEGIN
   SELECT * INTO STRICT report FROM sales.report_profit_by_product(d,d,br) WHERE variation_id=new_sku;
   IF (report.qty_sold,report.qty_returned,report.net_amount,report.cogs_amount) IS DISTINCT FROM (1,0,89000000,31000000) THEN
     RAISE EXCEPTION 'New SKU on exchange day: %',report; END IF;
+  SELECT * INTO STRICT report FROM sales.report_events(d,d,br) WHERE kind='exchange';
+  IF (report.gross,report.discount,report.net) IS DISTINCT FROM (15400000,-8000000,23400000) THEN
+    RAISE EXCEPTION 'Discounted exchange must report the difference of both discounts: %',report; END IF;
   IF sales.invoice_display_number(replacement) IS DISTINCT FROM '1548' THEN
     RAISE EXCEPTION 'Replacement lost the original receipt number'; END IF;
 
