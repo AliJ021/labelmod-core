@@ -18,7 +18,7 @@ const BASE: NotifySettings = {
   provider: "log",
   sender: "",
   invoiceSms: false,
-  invoiceSmsRequiresConsent: true,
+  customerReceiptsEnabled: true,
   chequeDueSms: false,
   managerMobile: "",
   publicUrl: "https://shop.example",

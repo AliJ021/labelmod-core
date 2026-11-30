@@ -57,8 +57,8 @@ export class ShiftService {
    * قید `one_open_shift_per_user` در دیتابیس تضمین می‌کند بیش از یکی
    * نباشد، پس اینجا لازم نیست حالت «چند شیفت باز» را مدیریت کنیم.
    */
-  async current(userId: string, branchId: string): Promise<Shift | null> {
-    const row = await this.#db
+  async current(userId: string, branchId: string, ex: Db = this.#db): Promise<Shift | null> {
+    const row = await ex
       .selectFrom("sales.cash_shift")
       .selectAll()
       .where("user_id", "=", userId)

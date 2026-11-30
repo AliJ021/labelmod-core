@@ -284,6 +284,51 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
     assert.equal(r.json().error.code, "legacy_create_closed");
   });
 
+  test("two device sessions of one cashier keep separate baskets on the same shift", async () => {
+    const desktop = await loginAs(u.c2);
+    const login = await loginWithMfa(app, { method: "POST", url: "/auth/login", remoteAddress: "10.21.0.2",
+      payload: { username: u.c2, password: PASSWORD, deviceFingerprint: "phone-"+suffix } });
+    assert.equal(login.statusCode, 200, login.body);
+    const cookies = Object.fromEntries(login.cookies.map(c => [c.name, c.value]));
+    assert.notEqual(cookies.labelmod_session, desktop.cookies.labelmod_session);
+    const phone = {cookies, headers: {"x-csrf-token": cookies.labelmod_csrf!}};
+    for (const stock of [2, 1]) {
+      const v = await variation(stock);
+      const baskets = await Promise.all([desktop, phone].map(async (device, index) => {
+        const post = (url:string, payload:object, intent=key()) => app.inject({method:"POST", url, cookies:device.cookies,
+          headers:{...device.headers,"idempotency-key":intent}, payload});
+        const draft = await post("/invoices",{branchId:BRANCH,warehouseId:STORE_WH});
+        assert.equal(draft.statusCode,201,draft.body);
+        const id = draft.json().id as string;
+        const scan = await post("/invoices/"+id+"/scan",{variationId:v.id,qty:"1"});
+        assert.equal(scan.statusCode,200,scan.body);
+        const paid = await post("/invoices/"+id+"/payments",{methodCode:"card",amount:"1000000",refNo:[suffix,stock,index].join("-")});
+        assert.equal(paid.statusCode,201,paid.body);
+        const intent = key();
+        return {id,finish:()=>post("/invoices/"+id+"/finalize",{},intent)};
+      }));
+      assert.notEqual(baskets[0]!.id,baskets[1]!.id);
+      const results=await Promise.all(baskets.map(b=>b.finish()));
+      assert.deepEqual(results.map(r=>r.statusCode).sort(), stock===2 ? [200,200] : [200,409], results.map(r=>r.body).join("\n"));
+      const ids=baskets.map(b=>b.id);
+      const numbered=await sql<{number:string}>`SELECT number FROM sales.invoice_number WHERE invoice_id=ANY(${ids}::uuid[])`.execute(handle.db);
+      assert.equal(new Set(numbered.rows.map(r=>r.number)).size,stock);
+      const states=await Promise.all(ids.map(invoice));
+      assert.equal(states[0]!.shift_id,states[1]!.shift_id);
+      for (const [index,result] of results.entries()) {
+        if (result.statusCode===200) assert.equal((await baskets[index]!.finish()).statusCode,200);
+        else assert.equal(states[index]!.status,"draft");
+      }
+      // Draft totals are finalized later. Actual receipts, including the losing cart's
+      // card payment, must stay on their own invoice even after the successful retry.
+      const payments=await sql<{id:string; amount:string}>`SELECT invoice_id AS id,amount::text
+        FROM treasury.payment WHERE invoice_id=ANY(${ids}::uuid[]) AND direction='in' AND status='succeeded'`.execute(handle.db);
+      assert.deepEqual(payments.rows.map(p=>p.id).sort(), [...ids].sort());
+      assert.ok(payments.rows.every(p=>p.amount==="1000000"));
+      assert.equal((await balance(v.id)).on_hand,"0");
+    }
+  });
+
   test("رقابت واقعی روی آخرین واحدها: دو صندوق‌دار + اپراتور اینستاگرام + Woo، هم‌زمان، چند دور", async () => {
     const rounds = [1, 2, 2, 3, 1, 2, 1, 3];
     let winnersTotal = 0;

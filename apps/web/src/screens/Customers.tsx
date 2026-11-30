@@ -1,3 +1,4 @@
+import { JalaliInput } from "../components/ui/JalaliInput.tsx";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { Field } from "../components/ui/Controls.tsx";
 import { jalaliInputOf, parseJalaliDate } from "../lib/report-filters.ts";
@@ -92,7 +93,7 @@ const CUSTOMER_COLUMNS: readonly Column<Customer>[] = [
     return v === 0n ? <span className="muted">—</span> : <span className="customer-unposted" title="پس از بستن دوره به طلب می‌رود">
       {v > 0n ? <span aria-hidden="true">+</span> : null}<Money rial={v} /></span>;
   } },
-  { key: "consent", header: "پیامک بازاریابی", cell: (c) => c.consentMarketing ? <StatusBadge state="completed" label="رضایت دارد" quiet /> : <StatusBadge state="cancelled" label="بدون رضایت" quiet /> },
+  { key: "consent", header: "پیامک بازاریابی", cell: (c) => c.consentMarketing ? <StatusBadge state="completed" label="روشن" quiet /> : <StatusBadge state="cancelled" label="خاموش" quiet /> },
 ];
 
 export function Customers() {
@@ -197,13 +198,13 @@ export function Customers() {
           void search();
         }}
       >
-          <label>رضایت پیامک<select value={audience} onChange={e => setAudience(e.target.value)}>
-            <option value="all">همهٔ مشتریان</option><option value="receipt">رضایت دریافت رسید</option>
-            <option value="marketing">رضایت بازاریابی</option><option value="no_marketing">بدون رضایت بازاریابی</option>
+          <label>دریافت پیامک<select value={audience} onChange={e => setAudience(e.target.value)}>
+            <option value="all">همهٔ مشتریان</option><option value="receipt">رسید خرید روشن</option>
+            <option value="marketing">پیشنهادها روشن</option><option value="no_marketing">پیشنهادها خاموش</option>
           </select></label>
         <ExcelButton name="مشتریان" load={async () => {
           const { customers } = await api.get<{customers: Customer[]}>(`/customers/export?${new URLSearchParams({q:submitted,title,audience})}`);
-          return [{title:"مشتریان",columns:["نام","موبایل","تعداد فاکتور","مانده بدهکار (ریال)","مانده بستانکار (ریال)","رضایت رسید","رضایت بازاریابی"],
+          return [{title:"مشتریان",columns:["نام","موبایل","تعداد فاکتور","مانده بدهکار (ریال)","مانده بستانکار (ریال)","دریافت رسید","دریافت پیشنهادها"],
             rows: customers.map(c=>[c.fullName,c.mobile,c.invoiceCount,c.ledgerOwed ?? null,c.ledgerCredit ?? null,c.consentSms ? "دارد":"ندارد",c.consentMarketing ? "دارد":"ندارد"])}];
         }} />
         <label>عنوان مشتری<select aria-label="عنوان مشتری" value={title} onChange={e => setTitle(e.target.value)}>
@@ -584,7 +585,7 @@ function CustomerFile({
           <label>عنوان مشتری<select value={customerTitle} onChange={e => setCustomerTitle(e.target.value)}>
             <option value="">نامشخص</option><option value="mr">آقا</option><option value="ms">خانم</option></select></label>
           <Field label="تاریخ تولد شمسی" optional error={parsedBirth && parsedBirth.kind !== "ok" ? parsedBirth.message : null}>
-            <input dir="ltr" value={birth} onChange={e => setBirth(e.target.value)} /></Field>
+            <JalaliInput value={birth} onValue={setBirth} /></Field>
           <label className="auth-field">
             <span>نام</span>
             <input value={name} onChange={(e) => setName(e.target.value)} />
@@ -672,18 +673,11 @@ function CustomerFile({
         <Measures customerId={c.id} />
         <Fitting customerId={c.id} />
 
-        {/*
-          دو رضایت، دو تیک.
-
-          پیامک فاکتور با اولی می‌رود و تبلیغات با دومی. مشتری‌ای که
-          فقط فاکتورش را می‌خواهد نباید تبلیغات بگیرد — یکی‌کردنشان
-          یک تخلف است، نه یک ساده‌سازی.
-        */}
         <div className="stack" style={{ gap: "var(--s-2)" }}>
           <label className="row" style={{ gap: "var(--s-2)" }}>
             <input
               type="checkbox"
-              checked={c.consentSms}
+              checked={c.receiptPreference ?? c.consentSms}
               disabled={busy}
               onChange={(e) => onPatch({ consentSms: e.target.checked })}
             />
@@ -692,7 +686,7 @@ function CustomerFile({
           <label className="row" style={{ gap: "var(--s-2)" }}>
             <input
               type="checkbox"
-              checked={c.consentMarketing}
+              checked={c.marketingPreference ?? c.consentMarketing}
               disabled={busy}
               onChange={(e) => onPatch({ consentMarketing: e.target.checked })}
             />

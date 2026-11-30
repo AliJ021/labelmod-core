@@ -14,7 +14,10 @@ const adminUrl = process.env.DATABASE_URL;
 
 /** Reconstruct the exact 047a65e (083) seed without relying on Git history in shallow CI. */
 function baselineSeed(name: string): string {
-  let text = readFileSync(path.join(root, "db/seed", name), "utf8").replace(/\r\n/g, "\n");
+  const seedPath = name === "030_settings.sql"
+    ? path.join(root, "apps/api/test/fixtures/upgrade-083", name)
+    : path.join(root, "db/seed", name);
+  let text = readFileSync(seedPath, "utf8").replace(/\r\n/g, "\n");
   const expected: Record<string, string> = {
     "020_posting_rules.sql": "1164727ea5ec569d6cdf24c3e21c2f2de0a5f808",
     "030_settings.sql": "2ebae821952865c49aeaec30e0129efd9577f000",
@@ -24,15 +27,6 @@ function baselineSeed(name: string): string {
     const at = text.indexOf("\nINSERT INTO ledger.posting_rule(event_type,leg,side,account_code,description)\nSELECT 'sale_return','exchange_clearing'");
     assert.ok(at > 0);
     text = text.slice(0, at) + "\nCOMMIT;\n";
-  } else if (name === "030_settings.sql") {
-    text = text.replace(',"exchange.policy"', "").replace(/^ {3}\{"value":"exchange.policy"[^\n]+\n/m, "")
-      .replace(',"instagram.payment.verify"', "").replace(/^ {3}\{"value":"instagram.payment.verify"[^\n]+\n/m, "")
-      // مهاجرت ۱۱۴ واژهٔ «مرکز» را آورد؛ Seed دورهٔ ۰۸۳ هنوز «Core» داشت و ارتقا همان را با ۱۱۴ عوض می‌کند.
-      .replace("موجودی سایت با مرکز — تور ایمنی", "موجودی سایت با Core — تور ایمنی")
-      // مهاجرت‌های ۱۱۷، ۱۲۱ و ۱۲۲ زنگ‌های سال مالی، پرداخت تسویه‌نشده، بکاپ و پرداخت بلاتکلیف را آوردند؛
-      // Seed دورهٔ ۰۸۳ نه گزینه‌شان را داشت نه انتخابشان را.
-      .replace(',"fiscal_year_ending","unsettled_terminal","backup_stale","backup_offsite_stale","payment_unresolved"]\'::jsonb', "]'::jsonb")
-      .replace('},\n   {"value":"fiscal_year_ending","label":"سال مالی بعد تعریف نشده"},\n   {"value":"unsettled_terminal","label":"پرداخت کارتی یا درگاهی تسویه‌نشده"},\n   {"value":"backup_stale","label":"بکاپ تازه‌ای ساخته نشده است"},\n   {"value":"backup_offsite_stale","label":"نسخهٔ بیرون از سرور قدیمی است"},\n   {"value":"payment_unresolved","label":"پرداخت بلاتکلیف منتظر بررسی"}]', "}]");
   } else if (name === "040_reference.sql") {
     text = text.replace("INSERT INTO identity.permission_rule(role_code,operation,allowed)\nSELECT code,'exchange.policy',code='admin' FROM identity.role ON CONFLICT(role_code,operation) DO NOTHING;\n", "");
   }

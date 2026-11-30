@@ -52,7 +52,7 @@ const JALALI_COMPLETE = /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$|^(\d{4})(\d{2})(\
 /** پیشوندی از همان شکل: هنوز در حال تایپ است، نه غلط. */
 const JALALI_PARTIAL = /^\d{0,4}(?:[/.-]\d{0,2}(?:[/.-]\d{0,2})?)?$|^\d{0,8}$/;
 /** سال جلالی معقول؛ «۲۰۲۶/۰۹/۰۱» سال میلادی است که در فیلد جلالی نوشته شده. */
-const MIN_YEAR = 1300, MAX_YEAR = 1499;
+export const MIN_JALALI_YEAR = 1300, MAX_JALALI_YEAR = 1499;
 
 /**
  * تاریخ جلالی دقیق → ISO میلادی؛ روزِ ناموجود (۳۰ اسفندِ سال غیرکبیسه، ۳۱ مهر)
@@ -100,7 +100,7 @@ export function parseJalaliDate(text: string): JalaliInput {
       : { kind: "invalid", message: "فقط تاریخ جلالی با رقم، مثل ۱۴۰۵/۰۶/۱۰." };
   }
   const j = { year: Number(m[1] ?? m[4]), month: Number(m[2] ?? m[5]), day: Number(m[3] ?? m[6]) };
-  if (j.year < MIN_YEAR || j.year > MAX_YEAR) return { kind: "invalid", message: "سال را جلالی وارد کنید، مثل ۱۴۰۵." };
+  if (j.year < MIN_JALALI_YEAR || j.year > MAX_JALALI_YEAR) return { kind: "invalid", message: "سال را جلالی وارد کنید، مثل ۱۴۰۵." };
   const iso = jalaliToIso(j);
   return iso === null ? { kind: "invalid", message: "این تاریخ در تقویم جلالی وجود ندارد." } : { kind: "ok", iso };
 }

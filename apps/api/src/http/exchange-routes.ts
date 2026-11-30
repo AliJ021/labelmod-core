@@ -4,7 +4,10 @@ import { z } from "zod";
 import { sql } from "kysely";
 import { AuthError, type ResolvedSession } from "../auth/service.ts";
 import { requireForSession } from "../auth/permission.ts";
-import { requireHumanSession, requireManualReturnChannel } from "../auth/human-session.ts";
+import { requireHumanSession } from "../auth/human-session.ts";
+import type { Transaction } from "kysely";
+import type { Database } from "../db/types.ts";
+import type { Db } from "../db/client.ts";
 import { runOnce } from "../lib/idempotency.ts";
 import { assertBranch, assertWarehouseInBranch } from "../sales/scope.ts";
 import { requireInvoiceRead } from "../sales/invoice-access.ts";
@@ -39,21 +42,25 @@ export function registerExchangeRoutes(app: FastifyInstance, deps: ReturnRouteDe
     if (!value) throw new AuthError("no_session", "وارد نشده‌اید");
     return value as ResolvedSession;
   };
-  async function gate(s: ResolvedSession, input: ExchangeInput) {
-    await requireInvoiceRead(db, s);
-    const inv = await db.selectFrom("sales.invoice").select("branch_id").where("id", "=", input.invoiceId).executeTakeFirst();
+  async function gate(s: ResolvedSession, input: ExchangeInput, ex: Db = db) {
+    await requireInvoiceRead(ex, s);
+    const inv = await ex.selectFrom("sales.invoice").select("branch_id").where("id", "=", input.invoiceId).executeTakeFirst();
     if (!inv) throw new ReturnError("invoice_not_found", "فاکتور یافت نشد", 404);
-    await assertBranch(db, s.userId, inv.branch_id);
-    await assertWarehouseInBranch(db, input.warehouseId, inv.branch_id);
-    await assertWarehouseInBranch(db, input.returnWarehouseId, inv.branch_id);
-    const wh = await db.selectFrom("inventory.warehouse").select("kind").where("id", "=", input.warehouseId).executeTakeFirstOrThrow();
+    await assertBranch(ex, s.userId, inv.branch_id);
+    await assertWarehouseInBranch(ex, input.warehouseId, inv.branch_id);
+    await assertWarehouseInBranch(ex, input.returnWarehouseId, inv.branch_id);
+    const wh = await ex.selectFrom("inventory.warehouse").select("kind").where("id", "=", input.warehouseId).executeTakeFirstOrThrow();
     if (["defective", "in_transit"].includes(wh.kind)) throw new ReturnError("exchange_warehouse", "جایگزین باید از انبار قابل فروش خارج شود", 422);
-    await requireManualReturnChannel(db, input.invoiceId);
-    await requireHumanSession(db, s);
-    await requireForSession(db, s, "sale.create");
-    const window = await returns.returnWindow(input.invoiceId);
-    await requireForSession(db, s, window.late ? "return.late" : "return.same_day");
+    await requireHumanSession(ex, s);
+    await requireForSession(ex, s, "sale.create");
+    const window = await returns.returnWindow(input.invoiceId, ex);
+    await requireForSession(ex, s, window.late ? "return.late" : "return.same_day");
     return inv.branch_id;
+  }
+  async function webRoot(ex: Db, invoiceId: string) {
+    const r = await sql<{id:string}>`SELECT id FROM sales.invoice
+      WHERE id=sales.exchange_receipt_root(${invoiceId}::uuid) AND channel='web'`.execute(ex);
+    return r.rows[0]?.id;
   }
   app.post("/exchanges/quote", async req => {
     const s = session(req.session);
@@ -72,6 +79,31 @@ export function registerExchangeRoutes(app: FastifyInstance, deps: ReturnRouteDe
     if (!row) throw new ReturnError("variation_not_found", "کالا یافت نشد", 404);
     return row;
   });
+  async function validateCollection(trx:Transaction<Database>, body:z.infer<typeof postBody>, collectAmount:string) {
+    if (BigInt(collectAmount)===0n) return;
+    const method = await trx.selectFrom("treasury.payment_method").select(["kind","requires_ref"])
+      .where("code", "=", body.collectMethod ?? "").where("is_active", "=", true).executeTakeFirst();
+    if (!method || !["cash", "card_reader", "gateway", "transfer"].includes(method.kind))
+      throw new ReturnError("bad_exchange_payment", "دریافت اختلاف فقط با روش دریافت وجه فعال ممکن است", 422);
+    if (method.requires_ref && !body.collectReference) throw new ReturnError("collect_reference_required","شماره پیگیری دریافت اختلاف لازم است.",422);
+  }
+
+  async function postVerified(trx:Transaction<Database>, s:ResolvedSession, body:z.infer<typeof postBody>, branchId:string) {
+    const q = await exchanges.quote(quoteBody.parse(body), trx);
+    if (q.token !== body.token) throw new ReturnError("exchange_quote_changed", "تسویه تغییر کرده؛ پیش‌نمایش تازه را تأیید کنید");
+    if (BigInt(q.refundAmount)>0n) {
+      await requireForSession(trx, s, "refund.cash", { amount: BigInt(q.refundAmount) });
+      if (!body.splitRefund) await returns.assertRefundMethod(body.refundMethod ?? "cash",trx);
+    }
+    await validateCollection(trx,body,q.collectAmount);
+    if (body.splitRefund && (BigInt(q.refundAmount)===0n || body.refundMethod || body.refundReference || body.refundPaymentId))
+      throw new ReturnError("conflicting_refund_methods","روش‌های برگشت را با پیش‌نمایش تطبیق دهید.",422);
+    const shift = await shifts.current(s.userId, branchId, trx);
+    if (!shift) throw new ReturnError("no_open_shift", "برای تعویض باید شیفت باز داشته باشید", 422);
+    const id = await exchanges.postIn(trx, { ...body, actorId: s.userId, shiftId: shift.id, viaPin:s.pinUnlocked });
+    return id;
+  }
+
   app.post("/exchanges", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async req => {
     const s = session(req.session);
     const body = postBody.parse(req.body);
@@ -81,26 +113,19 @@ export function registerExchangeRoutes(app: FastifyInstance, deps: ReturnRouteDe
       key, source: `api.exchange.${s.userId}`, payload: body,
       run: async trx => {
         await requireHumanSession(trx, s);
-        await requireManualReturnChannel(trx, body.invoiceId);
-        const { token: _token, collectMethod: _collect, collectReference: _collectRef,
-          refundMethod: _refund, refundReference: _refundRef, refundPaymentId: _payment, splitRefund:_split, confirmed: _confirmed, ...quoteInput } = body;
-        const q = await exchanges.quote(quoteInput, trx);
-        if (q.token !== body.token) throw new ReturnError("exchange_quote_changed", "تسویه تغییر کرده؛ پیش‌نمایش تازه را تأیید کنید");
-        if (BigInt(q.refundAmount)>0n) {
-          await requireForSession(trx, s, "refund.cash", { amount: BigInt(q.refundAmount) });
-          if (!body.splitRefund) await returns.assertRefundMethod(body.refundMethod ?? "cash");
+        const root=await webRoot(trx,body.invoiceId);
+        if (root) {
+          await sql`SELECT id FROM sales.invoice WHERE id=${root}::uuid FOR UPDATE`.execute(trx);
+          const pendingRefund = await sql`SELECT 1 FROM sales.web_refund_request w
+            JOIN identity.approval_request a ON a.id=w.id AND a.status='pending'
+            CROSS JOIN LATERAL jsonb_array_elements(a.context->'lines') item
+            JOIN sales.invoice_line line ON line.id=ANY(${body.lines.map(l=>l.invoiceLineId)}::uuid[])
+              AND line.line_no=(item->>'lineNo')::int
+            WHERE w.invoice_id=line.invoice_id AND w.invoice_id=${root}::uuid LIMIT 1`.execute(trx);
+          if (pendingRefund.rows.length) throw new ReturnError("web_refund_pending",
+            "برای همین قلم درخواست مرجوعی سایت باز است. ابتدا آن درخواست را بررسی کنید.");
         }
-        if (BigInt(q.collectAmount)>0n) {
-          const method = await trx.selectFrom("treasury.payment_method").select("kind")
-            .where("code", "=", body.collectMethod ?? "").where("is_active", "=", true).executeTakeFirst();
-          if (!method || !["cash", "card_reader", "gateway", "transfer"].includes(method.kind))
-            throw new ReturnError("bad_exchange_payment", "دریافت اختلاف فقط با روش دریافت وجه فعال ممکن است", 422);
-        }
-        if (body.splitRefund && (BigInt(q.refundAmount)===0n || body.refundMethod || body.refundReference || body.refundPaymentId))
-          throw new ReturnError("conflicting_refund_methods","روش‌های برگشت را با پیش‌نمایش تطبیق دهید.",422);
-        const shift = await shifts.current(s.userId, branchId);
-        if (!shift) throw new ReturnError("no_open_shift", "برای تعویض باید شیفت باز داشته باشید", 422);
-        const id = await exchanges.postIn(trx, { ...body, actorId: s.userId, shiftId: shift.id, viaPin:s.pinUnlocked });
+        const id = await postVerified(trx,s,body,branchId);
         return { value: id, ref: id };
       }, replay: async ref => ref,
     });

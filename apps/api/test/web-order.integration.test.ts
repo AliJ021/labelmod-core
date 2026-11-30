@@ -925,6 +925,118 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     }
   });
 
+  test("Web exchange posts once under its original receipt from one register session", async t => {
+    async function staff(tag: string, role = "admin") {
+      const username = tag + suffix;
+      const user = await handle.db.insertInto("identity.app_user").values({
+        username, full_name: tag, password_hash: await hashSecret(PASSWORD), pin_hash: null,
+        mobile: null, totp_secret: null, is_active: true,
+      }).returning("id").executeTakeFirstOrThrow();
+      await handle.db.insertInto("identity.user_role").values({user_id:user.id,role_code:role,branch_id:BRANCH}).execute();
+      const logged = await loginWithMfa(app, {method:"POST",url:"/auth/login",remoteAddress:tag==="exchangeA"?"127.0.1.1":"127.0.1.2",payload:{username,password:PASSWORD}});
+      assert.equal(logged.statusCode,200,logged.body);
+      const cookies = Object.fromEntries(logged.cookies.map(c=>[c.name,c.value]));
+      return {cookies,headers:{"x-csrf-token":cookies.labelmod_csrf!}};
+    }
+    const operator=await staff("exchangeA");
+    const configured=await app.inject({method:"PATCH",url:"/settings/exchange.debt_policy",...operator,
+      payload:{value:"debt_first",reason:"آزمون تعویض سایت"}});
+    assert.equal(configured.statusCode,200,configured.body);
+    const opened=await app.inject({method:"POST",url:"/shifts",...operator,payload:{branchId:BRANCH,openingCash:"0"}});
+    assert.equal(opened.statusCode,201,opened.body);
+    const sale=await order({branchId:BRANCH,warehouseId:STORE_WH,externalId:"exchange-"+suffix,
+      customerMobile:"09120007799",customerName:"Exchange fixture",
+      lines:[{sku,qty:"1",unitPrice:"1600000"}],shippingAmount:"0",paymentMethod:"gateway",
+      paidAmount:"1600000",paymentRef:"ex-"+suffix});
+    assert.equal(sale.statusCode,201,sale.body);
+    const {invoiceId,number}=sale.json<OrderResponse>();
+    const line=await handle.db.selectFrom("sales.invoice_line").select("id").where("invoice_id","=",invoiceId).executeTakeFirstOrThrow();
+    const replacement=await handle.db.selectFrom("catalog.variation").select("id").where("sku","=",sku2).executeTakeFirstOrThrow();
+    const body={invoiceId,warehouseId:STORE_WH,returnWarehouseId:STORE_WH,reasonCode:"size_small",
+      lines:[{invoiceLineId:line.id,qty:"1"}],replacements:[{variationId:replacement.id,qty:"1"}]};
+    const preview=await app.inject({method:"POST",url:"/exchanges/quote",...operator,payload:body});
+    assert.equal(preview.statusCode,200,preview.body);
+
+    assert.equal(preview.json().collectAmount,"400000");
+    const payload={...body,confirmed:true,collectMethod:"cash",token:preview.json().token};
+    const key=crypto.randomUUID();
+    const post=()=>app.inject({method:"POST",url:"/exchanges",...operator,headers:{...operator.headers,"idempotency-key":key},payload});
+    const results=await Promise.all([post(),post()]);
+    for (const r of results) assert.equal(r.statusCode,200,r.body);
+    assert.equal(results[0]!.json().id,results[1]!.json().id);
+    const exchanges=await sql<{number:string;collect:string}>`SELECT sales.invoice_display_number(replacement_invoice_id) AS number,
+      collect_amount::text AS collect FROM sales.exchange WHERE receipt_root_id=${invoiceId}::uuid`.execute(handle.db);
+    assert.deepEqual(exchanges.rows,[{number,collect:"400000"}]);
+    const numberedReplacement=await sql`SELECT number FROM sales.invoice_number
+      WHERE invoice_id=${results[0]!.json().replacementInvoiceId}::uuid`.execute(handle.db);
+    assert.equal(numberedReplacement.rows.length,0);
+    assert.equal(results[0]!.json().number,number);
+    await t.test("a replacement issued in store is returnable at the register under the web receipt number", async () => {
+      const clerk = await staff("returnClerk", "supervisor");
+      const shift = await app.inject({method:"POST", url:"/shifts", ...clerk, payload:{branchId:BRANCH, openingCash:"2000000"}});
+      assert.equal(shift.statusCode, 201, shift.body);
+      const receipt = await app.inject({method:"GET", url:`/invoices/lookup?number=${number}&branchId=${BRANCH}`, ...clerk});
+      assert.equal(receipt.statusCode, 200, receipt.body);
+      assert.equal(receipt.json().id, invoiceId);
+      const getRemaining = (id:string) => app.inject({method:"GET", url:`/invoices/${id}/returnable`, ...clerk});
+      const root = await getRemaining(invoiceId);
+      assert.equal(root.statusCode, 200, root.body);
+      const replacementId = results[0]!.json().replacementInvoiceId;
+      assert.deepEqual(root.json().receiptSources.map((source:{id:string}) => source.id), [replacementId]);
+      const available = await getRemaining(replacementId);
+      assert.equal(available.statusCode, 200, available.body);
+      const refund = {
+        invoiceId:replacementId, reasonCode:"changed_mind", reasonNote:"مشتری تمام وجه را نقدی دریافت کرد", refundAmount:"2000000", refundMethod:"cash",
+        shiftId:shift.json().id, confirmed:true, lines:[{invoiceLineId:available.json().lines[0].invoiceLineId, qty:"1"}],
+      };
+      const submit = (payload:typeof refund, intent:string) => app.inject({method:"POST", url:"/returns/commit", ...clerk,
+        headers:{...clerk.headers, "idempotency-key":intent}, payload});
+      const original = await submit({...refund, invoiceId, lines:[{invoiceLineId:line.id, qty:"1"}]}, crypto.randomUUID());
+      assert.equal(original.statusCode, 403, original.body);
+      const intent = crypto.randomUUID();
+      const returned = await submit(refund, intent);
+      assert.equal(returned.statusCode, 200, returned.body);
+      assert.equal(returned.json().status, "posted");
+      const replay = await submit(refund, intent);
+      assert.equal(replay.statusCode, 200, replay.body);
+      assert.equal(replay.json().id, returned.json().id);
+      const after = await getRemaining(invoiceId);
+      assert.deepEqual(after.json().receiptSources, []);
+    });
+    await t.test("receipt handoff requires a release, grants once and withdraws safely", async()=>{
+      const receiver=await staff("printStation");
+      const call=async(url:string,body:Record<string,unknown>,actor=operator)=>{
+        const response=await app.inject({method:"POST",url,...actor,payload:body});
+        assert.equal(response.statusCode,200,response.body);
+        return response.json();
+      };
+      const base="/receipt-station/"+BRANCH;
+      const jobs="/receipt-print/jobs/";
+      const id=crypto.randomUUID();
+      assert.equal((await call(jobs+id,{invoiceId})).state,"unavailable");
+      assert.equal((await call(base+"/next",{},receiver)).job,null);
+      assert.equal((await call(jobs+id,{invoiceId})).state,"offered");
+      assert.equal((await call(base+"/next",{},receiver)).job.id,id);
+      const step=(action:string)=>call(base+"/jobs/"+id,{action},receiver);
+      assert.equal((await step("ready")).state,"ready");
+      assert.equal((await step("start")).granted,false);
+      assert.equal((await call(jobs+id+"/decision",{action:"release"})).state,"released");
+      const attempts=await Promise.all([step("start"),step("start")]);
+      assert.equal(attempts.filter(a=>a.granted).length,1);
+      assert.equal((await call(jobs+id+"/decision",{action:"withdraw"})).state,"printing");
+      assert.equal((await step("done")).state,"done");
+      assert.equal((await call(jobs+id,{invoiceId})).state,"done");
+      const abandoned=crypto.randomUUID();
+      await call(jobs+abandoned,{invoiceId});
+      await call(base+"/next",{},receiver);
+      await call(base+"/jobs/"+abandoned,{action:"ready"},receiver);
+      await call(jobs+abandoned+"/decision",{action:"release"});
+      assert.equal((await call(jobs+abandoned+"/decision",{action:"withdraw"})).state,"unavailable");
+      assert.equal((await call(base+"/jobs/"+abandoned,{action:"start"},receiver)).granted,false);
+    });
+
+  });
+
   test("F23: Woo partial refunds preserve stock, shipping, ledger and replay identity", async () => {
     const reviewerName = `reviewer-${suffix}`;
     const reviewer = await handle.db.insertInto("identity.app_user").values({ username: reviewerName,
@@ -1388,5 +1500,7 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     assert.ok(noEffect.statusCode >= 400, noEffect.body);
     assert.equal((await handle.db.selectFrom("sales.sale_return").select("id").where("invoice_id", "=", mixed.json<OrderResponse>().invoiceId).execute()).length, 0);
   });
+
+
 
 });

@@ -301,6 +301,15 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: PeopleRouteDeps
 
   // ── مشتری ────────────────────────────────────────────────────────
 
+  app.get("/pos/customer-matches", {config:{rateLimit:{max:120,timeWindow:"1 minute"}}}, async req => {
+    const s = session(req);
+    const {name,branchId} = z.object({name:z.string().trim().min(2).max(64),branchId:uuid}).parse(req.query);
+    await requireForSession(db,s,"sale.create");
+    await assertBranch(db,s.userId,branchId);
+    const scope = await branchesOf(db,s.userId);
+    return {customers:await customers.registerMatches(name, scope === "all" ? "all" : [branchId])};
+  });
+
   app.get("/customers/export", async req => {
     const s = session(req);
     await requireForSession(db, s, "customer.manage");

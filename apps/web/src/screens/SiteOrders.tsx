@@ -1,3 +1,4 @@
+import { JalaliInput } from "../components/ui/JalaliInput.tsx";
 /**
  * «سفارش‌های سایت» — فهرست و جزئیات سفارش ووکامرس برای مدیر؛ فقط‌خواندنی.
  *
@@ -180,12 +181,12 @@ export function SiteOrders() {
         </select>
       </Field>
       <Field label="از تاریخ" hint={<JalaliDateHint iso={range.from} example="مثلاً ۱۴۰۵/۰۷/۰۱" />} error={range.issue?.field === "from" ? range.issue.message : null}>
-        <input type="text" inputMode="decimal" autoComplete="off" className="num" value={fromText} placeholder="۱۴۰۵/۰۷/۰۱"
-          onChange={e => typeDate(e.target.value, setFromText, "from", fromParam)} />
+        <JalaliInput className="num" value={fromText} placeholder="۱۴۰۵/۰۷/۰۱"
+          onValue={text => typeDate(text, setFromText, "from", fromParam)} />
       </Field>
       <Field label="تا تاریخ" hint={<JalaliDateHint iso={range.to} example="مثلاً ۱۴۰۵/۰۷/۳۰" />} error={range.issue?.field === "to" ? range.issue.message : null}>
-        <input type="text" inputMode="decimal" autoComplete="off" className="num" value={toText} placeholder="۱۴۰۵/۰۷/۳۰"
-          onChange={e => typeDate(e.target.value, setToText, "to", toParam)} />
+        <JalaliInput className="num" value={toText} placeholder="۱۴۰۵/۰۷/۳۰"
+          onValue={text => typeDate(text, setToText, "to", toParam)} />
       </Field>
     </FilterBar>
     <OrdersList load={list} page={page} selected={orderId} anchored={until !== null}

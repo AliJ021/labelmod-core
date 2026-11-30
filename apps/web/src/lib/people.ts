@@ -49,6 +49,8 @@ export interface Customer {
   status: string;
   creditLimit: string;
   dueDays: number;
+  receiptPreference?: boolean;
+  marketingPreference?: boolean;
   consentSms: boolean;
   consentMarketing: boolean;
   address: string | null;

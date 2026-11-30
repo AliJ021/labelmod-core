@@ -524,6 +524,8 @@ export interface CustomerTable {
   merged_into: string | null;
   credit_limit: Generated<string>;
   due_days: Generated<number>;
+  receipt_preference: boolean | null;
+  marketing_preference: boolean | null;
   consent_sms: Generated<boolean>;
   consent_marketing: Generated<boolean>;
   tags: string[] | null;

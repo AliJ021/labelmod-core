@@ -1,3 +1,4 @@
+import { JalaliInput } from "../components/ui/JalaliInput.tsx";
 /**
  * گزارش‌ها — الگوی «گزارش» (docs/UI_PATTERNS.md §۳): سرصفحه ← زبانه ←
  * نوار فیلتر (بازه و دامنه) ← خلاصه ← جدول ← خروجی.
@@ -196,12 +197,12 @@ export function Reports() {
     fields: <>
       {/* `inputMode="decimal"`: صفحه‌کلید عددی گوشی «/» ندارد؛ «.» یا هشت رقم پشت‌هم هم پذیرفته است. */}
       <Field label="از تاریخ" hint={<JalaliDateHint iso={read.from} example="مثلاً ۱۴۰۵/۰۶/۰۱" />} error={issue?.field === "from" ? issue.message : null}>
-        <input type="text" inputMode="decimal" autoComplete="off" className="num" value={fromText} placeholder="۱۴۰۵/۰۶/۰۱"
-          onChange={e => typeDate(e.target.value, setFromText, setFrom)} />
+        <JalaliInput className="num" value={fromText} placeholder="۱۴۰۵/۰۶/۰۱"
+          onValue={text => typeDate(text, setFromText, setFrom)} />
       </Field>
       <Field label="تا تاریخ" hint={<JalaliDateHint iso={read.to} example="مثلاً ۱۴۰۵/۰۶/۳۱" />} error={issue?.field === "to" ? issue.message : null}>
-        <input type="text" inputMode="decimal" autoComplete="off" className="num" value={toText} placeholder="۱۴۰۵/۰۶/۳۱"
-          onChange={e => typeDate(e.target.value, setToText, setTo)} />
+        <JalaliInput className="num" value={toText} placeholder="۱۴۰۵/۰۶/۳۱"
+          onValue={text => typeDate(text, setToText, setTo)} />
       </Field>
       {branches.length > 1 ? <Field label="شعبه">
         <select value={branchId} onChange={e => setBranchId(e.target.value)}>

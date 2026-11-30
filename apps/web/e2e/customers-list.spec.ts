@@ -32,14 +32,14 @@ test.describe("فهرست مشتریان (طرح ۱۰)", () => {
     await expect(sara.nth(2)).toContainText("2٬150٬000");
     await expect(sara.nth(3)).toHaveText("—");
     await expect(sara.nth(4)).toContainText("−1٬000٬000");
-    await expect(sara.nth(5)).toContainText("رضایت دارد");
+    await expect(sara.nth(5)).toContainText("روشن");
 
     const ali = cells("علی رضایی");
     await expect(ali.nth(2)).toHaveText("—");
     await expect(ali.nth(3)).toContainText("320٬000");
     await expect(ali.nth(3)).not.toContainText("−");
     await expect(ali.nth(4)).toHaveText("—");
-    await expect(ali.nth(5)).toContainText("بدون رضایت");
+    await expect(ali.nth(5)).toContainText("خاموش");
 
     await expect(cells("مریم توکلی").nth(0)).toContainText("مسدود");
     await expect(cells("مریم توکلی").nth(4)).toContainText("+");

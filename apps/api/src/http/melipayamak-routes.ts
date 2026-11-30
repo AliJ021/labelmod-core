@@ -48,7 +48,7 @@ export function registerMeliPayamakRoutes(app: FastifyInstance, db: Db, master: 
       otp: otpText("123456"), invoice: invoiceText("فروشگاه نمونه", "۱۴۰۵", "۵۰٬۰۰۰", settings.webSiteUrl ? settings.webSiteUrl+"/?labelmod_receipts=1" : (settings.publicUrl||"https://example.com")+"/customer-receipts"),
     }, routing: {
       enabled: settings.smsEnabled, provider: settings.provider, sender: settings.sender,
-      invoiceEnabled: settings.invoiceSms, receiptConsentRequired: settings.invoiceSmsRequiresConsent,
+      invoiceEnabled: settings.invoiceSms, customerReceiptsEnabled: settings.customerReceiptsEnabled,
       hasPublicUrl: Boolean(settings.publicUrl), chequeEnabled: settings.chequeDueSms, healthEnabled:settings.healthAlerts,
     } };
   }

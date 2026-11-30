@@ -1,7 +1,22 @@
+import { isMobileRegister, printFromStation } from "./mobile-receipt.ts";
 /** Load the authenticated receipt with its original CSP; only an explicit button calls this. */
-export function printReceipt(invoiceId: string, signal: AbortSignal, documentKind: "sale" | "proforma" = "sale"): Promise<void> {
+export async function printReceipt(invoiceId: string, signal: AbortSignal, documentKind: "sale" | "proforma" = "sale"): Promise<void> {
   const documentName = documentKind === "proforma" ? "پیش‌فاکتور" : "رسید";
   if (!/^[0-9a-f-]{36}$/i.test(invoiceId)) return Promise.reject(new Error(`شناسهٔ ${documentName} معتبر نیست.`));
+  if (documentKind === "sale" && isMobileRegister()) {
+    const print = async () => {
+      if (await printFromStation(invoiceId,signal)==="phone") await printInBrowser(invoiceId,signal,documentKind,documentName);
+    };
+    if (navigator.locks) return navigator.locks.request("lm-print-"+invoiceId,{ifAvailable:true},async lock=>{
+      if(!lock) throw new Error("چاپ همین رسید در تب دیگری در حال بررسی است.");
+      await print();
+    });
+    return print();
+  }
+  return printInBrowser(invoiceId,signal,documentKind,documentName);
+}
+
+function printInBrowser(invoiceId:string,signal:AbortSignal,documentKind:"sale"|"proforma",documentName:string):Promise<void> {
   return new Promise((resolve, reject) => {
     const frame = document.createElement("iframe");
     const path = `/api/invoices/${invoiceId}/${documentKind === "proforma" ? "proforma-print" : "print"}`;

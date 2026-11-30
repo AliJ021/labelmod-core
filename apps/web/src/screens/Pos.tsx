@@ -1107,14 +1107,14 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
    * `normalizeDigits` فقط رقم فارسی و عربی را لاتین می‌کند چون
    * صفحه‌کلید فارسی «۰۹۱۲…» می‌فرستد.
    */
-  const attachCustomer = (fullName?: string, salutation?: "mr" | "ms", birthDate?: string, consentSms?: boolean, consentMarketing?: boolean) =>
+  const attachCustomer = (fullName?: string, salutation?: "mr" | "ms", birthDate?: string, selectedMobile?: string) =>
     guarded(async () => {
-      const m = fullName === undefined ? normalizeDigits(mobile).trim() : nameForMobile;
+      const m = selectedMobile ?? (fullName === undefined ? normalizeDigits(mobile).trim() : nameForMobile);
       if (m === "") return;
       if (!m) return;
       const inv = await ensureInvoice();
       try {
-        setInvoice(await pos.attachCustomer(inv.id, { mobile: m, requireNameForNew: true, ...(consentSms && { consentSms }), ...(consentMarketing && { consentMarketing }), ...(salutation && { salutation }), ...(birthDate && { birthDate }), ...(fullName === undefined ? {} : { fullName }) }));
+        setInvoice(await pos.attachCustomer(inv.id, { mobile: m, requireNameForNew: true, ...(salutation && { salutation }), ...(birthDate && { birthDate }), ...(fullName === undefined ? {} : { fullName }) }));
       } catch (err) {
         if (err instanceof ApiError && err.code === "customer_name_required") { setNameForMobile(m); return; }
         throw err;
@@ -1479,9 +1479,9 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     : draftActive
       ? `قابل پرداخت ${toman(totals.payable)} تومان؛ ${totals.change > 0n ? `باقی پول ${toman(totals.change)}` : `مانده ${toman(totals.remaining)}`} تومان.${note ? ` ${note}` : ""}`
       : note ?? "";
-  const customerBlock = <CustomerSummary customer={linkedCustomer} loading={customerLoading} error={customerError}
+  const customerBlock = <CustomerSummary branchId={branchId} customer={linkedCustomer} loading={customerLoading} error={customerError}
     required={policyReady && policy.requireCustomer}
-    mobile={mobile} onMobile={(v) => { setMobile(v); setNameForMobile(null); }} onAttach={() => void attachCustomer()}
+    mobile={mobile} onMobile={(v) => { setMobile(v); setNameForMobile(null); }} onAttach={number => void attachCustomer(undefined, undefined, undefined, number)}
     nameForMobile={nameForMobile} onConfirmName={(...details) => void attachCustomer(...details)} onCancelName={() => setNameForMobile(null)}
     canManage={canManageCustomer} onSaveName={(name) => void saveCustomerName(name)}
     busy={busy} inputRef={customerInput} />;

@@ -1,4 +1,7 @@
-import { useState, type RefObject } from "react";
+import { useCallback, useState, type RefObject } from "react";
+import { api } from "../../lib/api.ts";
+import { useLatestQuery } from "../../lib/use-latest-query.ts";
+import { JalaliInput } from "../ui/JalaliInput.tsx";
 import { Ltr } from "../ui/Bidi.tsx";
 import { Button, Field } from "../ui/Controls.tsx";
 import { StatusBadge } from "../ui/Status.tsx";
@@ -18,19 +21,20 @@ import type { InvoiceCustomer } from "../../lib/pos.ts";
  *    کارت هدیهٔ همان مشتری را مصرف کرده، بی او معنا ندارد. برای فروش ناشناس، سبد را
  *    رها کنید یا فروش تازه بزنید. (docs/UI_PATTERNS.md، صندوق)
  */
-export function CustomerSummary({ customer, loading, error, mobile, onMobile, onAttach, busy, inputRef, required = false,
+export function CustomerSummary({ branchId, customer, loading, error, mobile, onMobile, onAttach, busy, inputRef, required = false,
   nameForMobile, onConfirmName, onCancelName, canManage, onSaveName }: {
+  branchId: string;
   customer: InvoiceCustomer | null;
   required?: boolean;
   loading: boolean;
   error: string | null;
   mobile: string;
   onMobile: (v: string) => void;
-  onAttach: () => void;
+  onAttach: (mobile?: string) => void;
   busy: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
   nameForMobile: string | null;
-  onConfirmName: (name: string, title: "mr" | "ms", birthDate?: string, consentSms?: boolean, consentMarketing?: boolean) => void;
+  onConfirmName: (name: string, title: "mr" | "ms", birthDate?: string) => void;
   onCancelName: () => void;
   canManage: boolean;
   onSaveName: (name: string) => void;
@@ -39,12 +43,14 @@ export function CustomerSummary({ customer, loading, error, mobile, onMobile, on
   const [editingName, setEditingName] = useState(false);
   const [fullName, setFullName] = useState("");
   const [title, setTitle] = useState<"mr" | "ms">("mr");
-  const [receiptConsent, setReceiptConsent] = useState(false);
-  const [marketingConsent, setMarketingConsent] = useState(false);
   const [dob, setDob] = useState("");
   const parsed = dob.trim() ? parseJalaliDate(dob) : null;
   const editing = customer === null || changing || (required && !customer.mobile?.trim());
   const empty = normalizeDigits(mobile).trim() === "";
+  const nameQuery = editing && nameForMobile === null && /\p{L}/u.test(mobile) ? mobile.trim() : "";
+  const load = useCallback((signal: AbortSignal) => api.get<{customers:{name:string;mobile:string}[]}>(
+    "/pos/customer-matches?" + new URLSearchParams({name:nameQuery,branchId}), {signal}), [branchId,nameQuery]);
+  const matches = useLatestQuery({key:JSON.stringify([branchId,nameQuery]),load,delay:220,enabled:nameQuery.length >= 2});
   return <section className="pos-customer" aria-label="مشتری">
     {customer ? <div className="pos-customer-card">
       <span className="pos-customer-avatar" aria-hidden="true"><Icon name="user" size="sm" /></span>
@@ -61,7 +67,7 @@ export function CustomerSummary({ customer, loading, error, mobile, onMobile, on
     {error ? <p className="field-error" role="alert">{error}</p> : null}
     {nameForMobile !== null || (editingName && customer && !customer.fullName?.trim()) ? <form className="pos-customer-form" onSubmit={(e) => {
       e.preventDefault(); if (busy || !fullName.trim()) return;
-      if (nameForMobile !== null) { if (parsed && parsed.kind !== "ok") return; onConfirmName(fullName.trim(), title, parsed?.iso, receiptConsent, marketingConsent); } else onSaveName(fullName.trim());
+      if (nameForMobile !== null) { if (parsed && parsed.kind !== "ok") return; onConfirmName(fullName.trim(), title, parsed?.iso); } else onSaveName(fullName.trim());
     }}>
       <div className="customer-name-fields">{nameForMobile !== null && <div className="segmented" role="group" aria-label="عنوان مشتری">
         {(["mr","ms"] as const).map(value => <button key={value} type="button" aria-pressed={title === value}
@@ -70,22 +76,25 @@ export function CustomerSummary({ customer, loading, error, mobile, onMobile, on
       <Field label="نام و نام خانوادگی مشتری"><input value={fullName} maxLength={120} required disabled={busy} autoFocus
         onChange={(e) => setFullName(e.target.value)} autoComplete="off" /></Field></div>
       {nameForMobile !== null && <Field label="تاریخ تولد شمسی" optional error={parsed && parsed.kind !== "ok" ? "تاریخ شمسی معتبر وارد کنید." : null}>
-        <input dir="ltr" inputMode="text" placeholder="۱۳۷۰/۰۱/۲۵" value={dob} disabled={busy} onChange={e => setDob(e.target.value)} />
+        <JalaliInput placeholder="۱۳۷۰/۰۱/۲۵" value={dob} disabled={busy} onValue={setDob} />
       </Field>}
-      {nameForMobile !== null && <fieldset className="stack"><legend>درخواست مشتری برای پیامک</legend>
-        <label><input type="checkbox" checked={receiptConsent} onChange={e => setReceiptConsent(e.target.checked)} /> دریافت رسید خرید با پیامک</label>
-        <label><input type="checkbox" checked={marketingConsent} onChange={e => setMarketingConsent(e.target.checked)} /> دریافت پیشنهادها و پیام‌های بازاریابی</label>
-      </fieldset>}
       <Button type="submit" disabled={busy || !fullName.trim()}>{nameForMobile !== null ? "ثبت نام و افزودن مشتری" : "ذخیره نام مشتری"}</Button>
       <Button variant="quiet" disabled={busy} onClick={() => { onCancelName(); setEditingName(false); setFullName(""); }}>انصراف</Button>
       {nameForMobile !== null ? <p className="muted small">مشتری تازه با شمارهٔ <Ltr>{nameForMobile}</Ltr>؛ پیش از ثبت، نام را وارد کنید.</p> : null}
     </form> : null}
-    {editing && nameForMobile === null ? <form className="pos-customer-form" onSubmit={(e) => { e.preventDefault(); if (!empty && !busy) { setFullName(""); setTitle("mr"); setDob(""); setReceiptConsent(false); setMarketingConsent(false); onAttach(); setChanging(false); } }}>
+    {editing && nameForMobile === null ? <form className="pos-customer-form" onSubmit={(e) => { e.preventDefault(); if (!empty && !nameQuery && !busy) { setFullName(""); setTitle("mr"); setDob(""); onAttach(); setChanging(false); } }}>
       <Field label={customer ? "شمارهٔ مشتری تازه" : required ? "موبایل مشتری (الزامی)" : "موبایل مشتری"} optional={customer === null && !required}>
-        <input ref={inputRef} type="tel" inputMode="tel" autoComplete="off" value={mobile} disabled={busy} required={required}
-          placeholder="۰۹XXXXXXXXX" onChange={(e) => onMobile(e.target.value)} />
+        <input ref={inputRef} type="text" dir="auto" maxLength={64} autoComplete="off" value={mobile} disabled={busy} required={required}
+          placeholder="شماره موبایل یا نام خانوادگی" onChange={(e) => onMobile(e.target.value)} />
       </Field>
-      <Button type="submit" disabled={busy || empty || nameForMobile !== null}>{customer ? "تغییر مشتری" : "افزودن مشتری"}</Button>
+      {nameQuery && <div className="stack" aria-live="polite">
+        {nameQuery.length < 2 ? "دست‌کم دو حرف از نام را بنویسید." : matches.loading ? "در حال جست‌وجو…" :
+          matches.error ? "جست‌وجو انجام نشد؛ شماره را وارد کنید یا دوباره جست‌وجو کنید." :
+          matches.data?.customers.length === 0 ? "مشتری با این نام پیدا نشد." : null}
+        {matches.data?.customers.map(c => <button type="button" className="btn" disabled={busy} key={c.mobile}
+          onClick={() => { onAttach(c.mobile); setChanging(false); }}>{c.name} · <Ltr>{c.mobile}</Ltr></button>)}
+      </div>}
+      <Button type="submit" disabled={busy || !!nameQuery || empty || nameForMobile !== null}>{customer ? "تغییر مشتری" : "افزودن مشتری"}</Button>
       {changing ? <Button variant="quiet" onClick={() => setChanging(false)}>انصراف</Button> : null}
       {!required && customer === null ? <p className="muted small pos-customer-hint">فروش بی‌نام ممکن است؛ شمارهٔ تکراری مشتری دوم نمی‌سازد.</p> : null}
     </form> : null}

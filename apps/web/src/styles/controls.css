@@ -130,3 +130,32 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .subtabs[data-more-end]:not([data-more-start]) { -webkit-mask-image: linear-gradient(var(--toward-start), transparent, black 32px); mask-image: linear-gradient(var(--toward-start), transparent, black 32px); }
 .subtabs[data-more-start][data-more-end] { -webkit-mask-image: linear-gradient(to right, transparent, black 32px, black calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, black 32px, black calc(100% - 32px), transparent); }
 .subtabs [role="tab"] { min-block-size: 44px; flex-shrink: 0; }
+
+.jalali-entry { display:flex; align-items:center; gap:var(--s-2); min-width:0; }
+.jalali-entry > input { min-width:0; flex:1; }
+.jalali-calendar { color:var(--ink); }
+.jalali-month-nav { display:grid; grid-template-columns:auto 1fr auto; gap:var(--s-2); align-items:center; }
+.jalali-month-title, .jalali-today, .jalali-day {
+  appearance:none; border:1px solid transparent; background:transparent; color:inherit; font:inherit; cursor:pointer;
+  border-radius:var(--r-sm);
+}
+.jalali-month-title, .jalali-today { min-height:44px; font-weight:700; }
+.jalali-month-title { display:flex; justify-content:center; align-items:center; gap:var(--s-2); }
+.jalali-month-title .icon { transform:rotate(-90deg); }
+.jalali-month-title[aria-expanded=true] .icon { transform:rotate(90deg); }
+.jalali-jump { display:grid; grid-template-columns:1fr 1fr; gap:var(--s-2); margin-block:var(--s-2); }
+.jalali-jump select { width:100%; min-width:0; }
+.jalali-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:2px; text-align:center; margin-block-start:var(--s-3); }
+.jalali-days abbr { color:var(--ink-3); font-size:.8125rem; text-decoration:none; padding-block:var(--s-2); }
+.jalali-day { min-width:0; min-height:44px; padding:0; font-variant-numeric:tabular-nums; }
+.jalali-day[aria-current=date] { border:1px solid var(--accent); }
+.jalali-day[aria-pressed=true] { background:var(--brand); color:var(--brand-ink); font-weight:800; }
+.jalali-day[aria-current=date][aria-pressed=true] { box-shadow:inset 0 0 0 2px var(--brand-ink); }
+.jalali-footer { margin-block-start:var(--s-2); border-block-start:1px solid var(--rule); }
+.jalali-today { color:var(--accent); padding-inline:var(--s-3); }
+@media (hover:hover) {
+  .jalali-day:not([aria-pressed=true]):hover, .jalali-month-title:hover, .jalali-today:hover { background:var(--rule); }
+}
+@media (forced-colors:active) {
+  .jalali-day[aria-pressed=true] { outline:2px solid Highlight; outline-offset:-3px; }
+}

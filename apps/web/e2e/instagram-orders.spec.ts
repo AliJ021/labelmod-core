@@ -71,7 +71,8 @@ test.describe("سفارش اینستاگرام", () => {
     await form.getByLabel("حساب مقصد").selectOption(ACCOUNT);
     await form.getByLabel("مبلغ واریز (تومان)").fill("۱۰۰٬۰۰۰");
     await form.getByLabel("شمارهٔ پیگیری بانک").fill("778899");
-    await form.getByLabel("زمان واریز").fill("2026-09-01T10:00");
+    await form.getByLabel("تاریخ واریز").fill("14050610");
+    await form.getByLabel("ساعت واریز").fill("10:00");
     await expect(form).toContainText("دقیقاً برابر مبلغ کامل سفارش");
     await expect(trigger).toBeDisabled();
     expect(confirms).toEqual([]);
@@ -111,7 +112,8 @@ test.describe("سفارش اینستاگرام", () => {
     await form.getByLabel("حساب مقصد").selectOption(ACCOUNT);
     await form.getByLabel("مبلغ واریز (تومان)").fill("105000");
     await form.getByLabel("شمارهٔ پیگیری بانک").fill("778899");
-    await form.getByLabel("زمان واریز").fill("2026-09-01T10:00");
+    await form.getByLabel("تاریخ واریز").fill("14050610");
+    await form.getByLabel("ساعت واریز").fill("10:00");
     await form.getByRole("button", { name: "تأیید واریز و نهایی‌سازی" }).click();
     const dialog = page.getByRole("dialog", { name: "تأیید واریز سفارش IG-000123" });
     await dialog.getByRole("button", { name: "تأیید واریز و نهایی‌سازی" }).click();

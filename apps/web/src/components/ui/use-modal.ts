@@ -20,7 +20,7 @@ import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboard
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function focusablesIn(root: HTMLElement): HTMLElement[] {
-  const all = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(el => el.getClientRects().length > 0);
+  const all = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(el => el.tabIndex >= 0 && el.getClientRects().length > 0);
   // گروه رادیویی یک توقف Tab است، مثل رفتار بومی: گزینهٔ انتخاب‌شده، وگرنه نخستین.
   return all.filter(el => {
     if (!(el instanceof HTMLInputElement) || el.type !== "radio" || el.name === "") return true;

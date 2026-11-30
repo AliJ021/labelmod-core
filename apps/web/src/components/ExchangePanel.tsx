@@ -78,6 +78,12 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
     } catch (e) { setError(e instanceof ApiError ? e.message : "پیش‌نمایش خوانده نشد"); }
     finally { setBusy(false); }
   }
+  const submission = currentQuote ? { ...body, token: currentQuote.token, confirmed: true, collectMethod, ...(split ? {splitRefund:split.payload} : refundMethod && {refundMethod}),
+          ...(collectReference.trim() ? { collectReference: collectReference.trim() } : {}),
+          ...(!split && refundReference.trim() && {refundReference:refundReference.trim()}),
+          ...(!split && (refundMethod === "snappay" || refundMethod === "digipay") ? { refundReference: refundReference.trim(), refundPaymentId } : {}) } : null;
+  const missingCollectRef = currentQuote && BigInt(currentQuote.collectAmount)>0n &&
+    methods.some(method=>method.code===collectMethod && method.requiresRef) && !collectReference.trim();
   return <section className="solid pad stack" aria-label="تعویض">
     <h3>تعویض — کالای جایگزین</h3>
     <label className="auth-field">انبار کالای جایگزین<select value={warehouseId} disabled={locked || busy} onChange={e => setWarehouseId(e.target.value)}>
@@ -149,16 +155,13 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
           <label className="auth-field">پیگیری برگشت تأییدشده<input value={refundReference} disabled={locked} onChange={e => setRefundReference(e.target.value)} /></label>
         </> : null}
       </> : null}
-      <SafeAction trigger="۲. بررسی نهایی تعویض" title="تأیید نهایی تعویض" triggerVariant="primary" disabled={locked || (BigInt(currentQuote.refundAmount)>0n &&
+      <SafeAction trigger="۲. بررسی نهایی تعویض" title="تأیید نهایی تعویض" triggerVariant="primary" disabled={locked || !!missingCollectRef || (BigInt(currentQuote.refundAmount)>0n &&
         (split ? !split.ready : !refundMethod || (originalMethods.length>0 && !originalMethods.includes(refundMethod) && !reasonNote.trim()) ||
         (methods.some(m=>m.code===refundMethod && m.requiresRef) && !refundReference.trim())))}
         summary={<><p>دریافت: <Money rial={currentQuote.collectAmount} /></p><p>بازپرداخت: <Money rial={currentQuote.refundAmount} /></p>{split?.summary}</>}
         consequence="برای کالایی که نزد مشتری می‌ماند فقط تغییر تعداد در انبار ثبت می‌شود. وجه اختلاف را طبق پیش‌نمایش تأیید کنید."
         confirmLabel="اقلام و تسویه را تأیید می‌کنم؛ ثبت تعویض" pendingLabel="در حال ثبت تعویض…"
-        run={() => run({ ...body, token: currentQuote.token, confirmed: true, collectMethod, ...(split ? {splitRefund:split.payload} : refundMethod && {refundMethod}),
-          ...(collectReference.trim() ? { collectReference: collectReference.trim() } : {}),
-          ...(!split && refundReference.trim() && {refundReference:refundReference.trim()}),
-          ...(!split && (refundMethod === "snappay" || refundMethod === "digipay") ? { refundReference: refundReference.trim(), refundPaymentId } : {}) })}
+        run={() => run(submission)}
         verify={verify} onDone={() => undefined} />
     </> : null}
   </section>;

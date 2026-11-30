@@ -1,3 +1,4 @@
+import { registerReceiptStationRoutes } from "./receipt-station-routes.ts";
 import { registerDigipayRoutes } from "./digipay-routes.ts";
 import { registerSnappayRoutes } from "./snappay-routes.ts";
 import { registerPaymentProviderRoutes } from "./payment-provider-routes.ts";
@@ -475,6 +476,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     db: deps.db,
     settings: new SettingService(deps.db),
   });
+  registerReceiptStationRoutes(app, deps.db);
   registerWebRefundRoutes(app, deps.db);
   registerWooCredentials(app, deps.db, deps.auth, config.COOKIE_NAME, config.WEB_PUSH_SECRET);
   registerWooDiagnosticsRoutes(app, deps.db, config.WEB_PUSH_SECRET);

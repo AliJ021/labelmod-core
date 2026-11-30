@@ -229,8 +229,8 @@ export class ReturnService {
   }
 
   /** روش بازپرداخت باید یک روش پرداخت فعال باشد. */
-  async assertRefundMethod(code: string): Promise<{ kind: string }> {
-    const row = await this.#db
+  async assertRefundMethod(code: string, ex: Db = this.#db): Promise<{ kind: string }> {
+    const row = await ex
       .selectFrom("treasury.payment_method")
       .select(["kind", "is_active"])
       .where("code", "=", code)
@@ -264,7 +264,7 @@ export class ReturnService {
    * ساعت هم `floor` می‌شود، ولی خطایش حداکثر یک ساعت است نه یک روز.
    */
   async returnWindow(
-    invoiceId: string,
+    invoiceId: string, ex: Db = this.#db,
   ): Promise<{ hoursSince: number; daysSince: number; late: boolean; windowHours: number }> {
     // مهلت همان مقداری است که «دیرهنگام» را تعیین می‌کند — یک بار خوانده می‌شود، پس متن صفحه و تصمیم یکی‌اند.
     const res = await sql<{ hours: number; late: boolean; window_hours: number }>`
@@ -276,7 +276,7 @@ export class ReturnService {
         FROM sales.invoice i
         CROSS JOIN (SELECT platform.setting_int('return.window_hours', 48) AS h) w
        WHERE i.id = ${invoiceId}::uuid
-    `.execute(this.#db);
+    `.execute(ex);
 
     const r = res.rows[0];
     if (!r) throw new ReturnError("invoice_not_found", "فاکتور یافت نشد", 404);
