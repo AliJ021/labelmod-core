@@ -169,3 +169,15 @@ test.describe("سفارش‌های سایت", () => {
     expect(calls(api)).toEqual(["GET /web/orders?page=1"]);
   });
 });
+
+test("a delayed storefront read retries once with the same filters and shows the server support reference", async ({ page, api }) => {
+  let reads = 0;
+  api.handlers.set("GET /web/orders", async route => {
+    await route.fulfill({ json: ++reads === 1 ? { state:"unavailable", code:"rate_limit", message:"سایت درخواست را محدود کرد.",
+      reference:"trace-test-149", retryAfterSeconds:2, fetchedAt:page1.fetchedAt } : page1 });
+  });
+  await page.goto("/?page=site-orders");
+  await expect(list(page)).toContainText("trace-test-149");
+  await expect(list(page).getByRole("row").filter({ hasText:"مشتری سایت" })).toBeVisible();
+  expect(reads).toBe(2);
+});

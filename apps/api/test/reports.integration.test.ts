@@ -541,7 +541,7 @@ describe("گزارش‌ها", { skip }, () => {
   const dailyOf = async (username: string, query = "") => {
     const r = await get(username, `/reports/daily?branchId=${BRANCH}${query}`);
     assert.equal(r.statusCode, 200, r.body);
-    return JSON.parse(r.body) as { businessDate: string; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number; receivedMinusSales: string; receivedEarlier: string };
+    return JSON.parse(r.body) as { businessDate: string; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number; exchangeCount: number; exchangeReturnCount: number; receivedMinusSales: string; receivedEarlier: string };
   };
   const sum = (hours: HourRow[], key: "salesAmount" | "receivedAmount" | "profitAmount") =>
     hours.reduce((t, h) => t + BigInt(h[key] as string), 0n);
@@ -594,7 +594,7 @@ describe("گزارش‌ها", { skip }, () => {
 
   // ── خلاصه روز به تفکیک کانال (مهاجرت ۱۰۸) ─────────────────────────
 
-  type ChannelRow = { channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number };
+  type ChannelRow = { channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number; exchangeCount: number };
   const channelsOf = async (username: string, query = "") => {
     const r = await get(username, `/reports/daily/channels?branchId=${BRANCH}${query}`);
     assert.equal(r.statusCode, 200, r.body);
@@ -609,8 +609,8 @@ describe("گزارش‌ها", { skip }, () => {
     assert.equal(total("salesAmount"), BigInt(daily.salesAmount));
     assert.equal(total("receivedAmount"), BigInt(daily.receivedAmount));
     assert.equal(total("profitAmount"), BigInt(daily.profitAmount as string));
-    assert.equal(ch.channels.reduce((t, c) => t + c.invoiceCount, 0), daily.invoiceCount);
-    assert.equal(ch.channels.reduce((t, c) => t + c.returnCount, 0), daily.returnCount);
+    assert.equal(ch.channels.reduce((t, c) => t + c.invoiceCount, 0), daily.invoiceCount - daily.exchangeCount);
+    assert.equal(ch.channels.reduce((t, c) => t + c.returnCount, 0), daily.returnCount - daily.exchangeReturnCount);
     assert.ok(ch.channels.length > 0 && BigInt(daily.salesAmount) > 0n, "آشتی روی روز خالی نیست");
     const canDraw = ch.channels.every(c => BigInt(c.salesAmount) >= 0n) && total("salesAmount") > 0n;
     for (const c of ch.channels) {
@@ -623,7 +623,7 @@ describe("گزارش‌ها", { skip }, () => {
       assert.equal(own.profitVisible, false);
       assert.ok(own.channels.every(c => c.profitAmount === null), "null، نه \"0\"");
       for (const c of own.channels) assert.deepEqual(Object.keys(c).sort(),
-        ["channel", "invoiceCount", "profitAmount", "receivedAmount", "returnCount", "salesAmount", "salesShare"]);
+        ["channel", "exchangeCount", "invoiceCount", "profitAmount", "receivedAmount", "returnCount", "salesAmount", "salesShare"]);
     }
     const yesterday = (await sql<{ y: string }>`SELECT (platform.business_date()-1)::text AS y`.execute(handle.db)).rows[0]!.y;
     for (const user of [admin, supervisor, cashier, marketing]) for (const v of ["", `&date=${yesterday}`, "&date=2026-02-30"]) {

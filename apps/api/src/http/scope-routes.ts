@@ -230,8 +230,17 @@ export function registerScopeRoutes(app: FastifyInstance, deps: ScopeRouteDeps):
       // `posting-batch.ts` از قبل همین Cast را داشت با همین دلیل.
       received_minus_sales: string;
       received_earlier: string;
+      exchanges: string; exchange_returns: string;
     }>`SELECT business_date::text, sales_amount, received_amount,
               profit_amount, invoice_count, return_count,
+              (SELECT count(*) FROM sales.exchange e JOIN sales.invoice i ON i.id=e.replacement_invoice_id
+               WHERE i.branch_id=${branchId}::uuid AND i.occurred_at >= platform.business_day_start(${date}::date)
+                 AND i.occurred_at < platform.business_day_start(${date}::date + 1)
+                 AND i.status NOT IN ('draft','cancelled')) AS exchanges,
+              (SELECT count(*) FROM sales.exchange e JOIN sales.sale_return r ON r.id=e.return_id
+               WHERE r.branch_id=${branchId}::uuid AND r.occurred_at >= platform.business_day_start(${date}::date)
+                 AND r.occurred_at < platform.business_day_start(${date}::date + 1)
+                 AND r.status='posted') AS exchange_returns,
               -- تفاضل دریافتی و فروش هم پول است و در SQL حساب می‌شود، نه در مرورگر.
               (received_amount - sales_amount)::text AS received_minus_sales,
               -- تصمیم مالک (۱۱۳): همان دریافتی، بخشِ بابت فاکتورهای روزهای قبل.
@@ -249,6 +258,8 @@ export function registerScopeRoutes(app: FastifyInstance, deps: ScopeRouteDeps):
 
     return {
       businessDate: r.business_date,
+      exchangeCount: Number(r.exchanges),
+      exchangeReturnCount: Number(r.exchange_returns),
       salesAmount: serializeMoney(BigInt(r.sales_amount)),
       receivedAmount: serializeMoney(BigInt(r.received_amount)),
       profitAmount: seesCost ? serializeMoney(BigInt(r.profit_amount)) : null,
@@ -431,17 +442,19 @@ export function registerScopeRoutes(app: FastifyInstance, deps: ScopeRouteDeps):
       invoice_count: string;
       return_count: string;
       sales_share: string | null;
-    }>`SELECT channel, sales_amount, received_amount, profit_amount, invoice_count, return_count
+      exchange_count: string;
+    }>`SELECT channel, sales_amount, received_amount, profit_amount, invoice_count, return_count, exchange_count
               , CASE WHEN min(sales_amount) OVER () >= 0 AND sum(sales_amount) OVER () > 0
                      THEN trunc(sales_amount / nullif(sum(sales_amount) OVER (), 0), 4)::text
                      ELSE NULL END AS sales_share
-         FROM sales.daily_summary_by_channel(${branchId}::uuid, ${date}::date)`.execute(db);
+         FROM sales.dashboard_channel_activity(${branchId}::uuid, ${date}::date)`.execute(db);
     return {
       businessDate: date,
       profitVisible: seesCost,
       channels: rows.rows.map((r) => ({
         channel: r.channel,
         salesShare: r.sales_share,
+        exchangeCount: Number(r.exchange_count),
         salesAmount: serializeMoney(BigInt(r.sales_amount)),
         receivedAmount: serializeMoney(BigInt(r.received_amount)),
         profitAmount: seesCost ? serializeMoney(BigInt(r.profit_amount)) : null,

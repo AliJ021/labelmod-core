@@ -64,38 +64,38 @@ export function OverviewCards({ branchId, links }: { branchId: string; links: { 
 interface Row { id: string; number: string | null; status: string; creatorName: string | null; customerName: string | null; occurredAt: string;
   payableAmount: string; paymentMethods: string; channel?: string; remainingAmount?: string }
 const STATUS: Record<string, [StatusState, string]> = {
-  finalized: ["active", "قطعی"], paid: ["completed", "تسویه‌شده"], cancelled: ["cancelled", "لغوشده"],
+  finalized: ["active", "قطعی"], exchanged: ["completed", "تعویض"], paid: ["completed", "تسویه‌شده"], cancelled: ["cancelled", "لغوشده"],
   returned: ["warning", "مرجوع‌شده"], partially_returned: ["warning", "مرجوعی جزئی"],
 };
 const time = (v: string) => new Intl.DateTimeFormat("fa-IR", { timeStyle: "short", timeZone: "Asia/Tehran" }).format(new Date(v));
 
-export function RecentSales({ branchId, today, invoicesHref }: { branchId: string; today: string; invoicesHref: string }) {
+export function RecentSales({ branchId, today, invoicesHref, version }: { branchId: string; today: string; invoicesHref: string; version: number }) {
   const load = useCallback((signal: AbortSignal) => {
-    const q = new URLSearchParams({ status: "all", search: "", page: "1", branchId, from: today, to: today });
-    return api.get<{ rows: Row[] }>(`/invoices?${q}`, { signal });
+    const q = new URLSearchParams({ branchId, date: today });
+    return api.get<{ rows: Row[] }>(`/dashboard/recent-sales?${q}`, { signal });
   }, [branchId, today]);
-  const q = useLatestQuery({ key: `recent:${branchId}:${today}`, load });
+  const q = useLatestQuery({ key: `recent:${branchId}:${today}`, version, load });
   if (q.error instanceof ApiError && q.error.status === 403) return null;
   const rows = (q.data?.rows ?? []).slice(0, 5);
   return <Solid as="section" className="list-card recent-sales" aria-labelledby="recent-sales-title">
-    <SectionHeader id="recent-sales-title" title="آخرین فروش‌ها" description="فاکتورهای نهایی‌شدهٔ امروز در همین شعبه؛ پیش‌نویس فروش نیست."
+    <SectionHeader id="recent-sales-title" title="آخرین فروش‌ها" description="فروش و تعویض امروز شعبه؛ مبلغ تعویض، اختلاف قیمت دو کالاست."
       actions={<Go href={invoicesHref}><span className="btn"><Icon name="receipt" size="sm" />همهٔ فاکتورها</span></Go>} />
     {q.error ? <p className="muted">فاکتورهای امروز خوانده نشد؛ این به معنای «فروشی نیست» نیست.</p>
       : !q.data ? <p className="muted">در حال دریافت…</p>
-      : rows.length === 0 ? <p className="empty">امروز هنوز فاکتوری نهایی نشده است.</p>
+      : rows.length === 0 ? <p className="empty">امروز هنوز فروش یا تعویضی ثبت نشده است.</p>
       : <div className="scroll-x"><table className="grid">
           <caption className="sr-only">آخرین فاکتورهای امروز؛ مبلغ‌ها به تومان</caption>
-          <thead><tr><th>شمارهٔ فاکتور</th><th>مشتری</th><th>کانال</th><th>روش دریافت</th><th className="num">خالص (تومان)</th><th className="num">مانده</th><th>وضعیت</th></tr></thead>
+          <thead><tr><th>شمارهٔ فاکتور</th><th className="num">مبلغ (تومان)</th><th>وضعیت</th><th>کانال</th><th>مشتری</th><th>روش تسویه</th><th className="num">مانده</th></tr></thead>
           <tbody>{rows.map(r => {
             const [state, label] = STATUS[r.status] ?? ["unknown", "نامعلوم"];
             return <tr key={r.id}>
-              <td><span className="num">{r.number ?? "بدون شماره"}</span><small>{time(r.occurredAt)} · {r.creatorName ?? "—"}</small></td>
-              <td>{r.customerName ?? "مشتری عمومی"}</td>
-              <td>{r.channel ? channelLabel(r.channel) : "—"}</td>
-              <td>{r.paymentMethods || "بدون دریافت"}</td>
-              <td className="num">{toman(BigInt(r.payableAmount))}</td>
-              <td className="num">{r.remainingAmount && BigInt(r.remainingAmount) > 0n ? <span className="invoice-due">{toman(BigInt(r.remainingAmount))}</span> : "—"}</td>
+              <td><bdi className="num">{r.number ?? "بدون شماره"}</bdi><small>{time(r.occurredAt)} · {r.creatorName ?? "—"}</small></td>
+              <td className="num"><bdi>{toman(BigInt(r.payableAmount))}</bdi></td>
               <td><StatusBadge state={state} label={label} /></td>
+              <td>{r.channel ? channelLabel(r.channel) : "—"}</td>
+              <td>{r.customerName ?? "مشتری عمومی"}</td>
+              <td>{r.paymentMethods || (r.status === "exchanged" ? "—" : "بدون دریافت")}</td>
+              <td className="num">{r.remainingAmount && BigInt(r.remainingAmount) > 0n ? <span className="invoice-due">{toman(BigInt(r.remainingAmount))}</span> : "—"}</td>
             </tr>;
           })}</tbody>
         </table></div>}

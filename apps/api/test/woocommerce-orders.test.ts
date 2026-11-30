@@ -311,7 +311,7 @@ test("alias keeps installation and scope checks and respects definitive errors",
     const r = await makeWooOrdersReader({ resolve, read: async () => ({ status: 200, body: list(override) }) }).page(shop, q());
     assert.equal(r.state === "unavailable" && r.code, code);
   }
-  for (const status of [400, 401, 403, 404, 429]) {
+  for (const status of [400, 401, 403, 404]) {
     let calls = 0;
     const r = await makeWooOrdersReader({ resolve, read: async () => {
       calls++;
@@ -320,4 +320,45 @@ test("alias keeps installation and scope checks and respects definitive errors",
     assert.equal(r.state, status === 404 ? "not_found" : "unavailable");
     assert.equal(calls, 1);
   }
+});
+
+test("order reads retry only transient failures once and log the HTTP evidence without search or signature", async () => {
+  for (const [status, code, expected] of [[409,"lmc_replay",2],[409,"conflict",1],[422,"rest_invalid_param",1],
+    [403,"lmc_bad_signature",1],[408,"",2],[425,"",2],[502,"",2],[429,"",2]] as const) {
+    const attempts: object[] = [];
+    const nonces = new Set<string>();
+    const reader = makeWooOrdersReader({ resolve, onAttempt: event => attempts.push(event), read: async (_target, _body, headers) => {
+      nonces.add(headers["x-lmc-nonce"]!);
+      return { status, body: { code, message: "private upstream response" } };
+    } });
+    const result = await reader.page(site, q({search:"private search"}));
+    assert.equal(result.state,"unavailable");
+    assert.equal(attempts.length,expected);
+    assert.equal(nonces.size,expected);
+    assert.equal((attempts[0] as {status:number}).status,status);
+    assert.ok(!JSON.stringify(attempts).includes("private"));
+    if (code.startsWith("lmc_")) assert.equal((attempts[0] as {upstreamCode:string}).upstreamCode,code);
+  }
+});
+test("short Retry-After can recover, long Retry-After is respected, including on an alias", async () => {
+  for (const wait of ["0","60"]) {
+    let calls=0;
+    const reader=makeWooOrdersReader({resolve,read:async () => ++calls===1
+      ? {status:429,body:null,retryAfter:wait} : {status:200,body:list({siteUrl:"https://labelmod.com/store"})}});
+    const result=await reader.page({...site,siteUrl:"https://labelmod.com/store"},q());
+    assert.equal(result.state,wait==="0"?"ready":"unavailable");
+    assert.equal(calls,wait==="0"?2:1);
+  }
+});
+
+test("an HTML denial is distinguishable from an invalid WordPress signature", async () => {
+  const attempts: { responseType?: string }[] = [];
+  const reader = makeWooOrdersReader({
+    resolve, onAttempt: event => attempts.push(event),
+    read: async () => ({ status: 403, body: null, responseType: "html" }),
+  });
+  const result = await reader.page(site, q());
+  assert.equal(result.state, "unavailable");
+  assert.match(result.state === "unavailable" ? result.message : "", /HTML/);
+  assert.deepEqual(attempts.map(a => a.responseType), ["html"]);
 });

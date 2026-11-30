@@ -959,6 +959,15 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
 
     assert.equal(preview.json().collectAmount,"400000");
     const payload={...body,confirmed:true,collectMethod:"cash",token:preview.json().token};
+    const day = (await sql<{day:string}>`SELECT platform.business_date()::text AS day`.execute(handle.db)).rows[0]!.day;
+    const reportQuery = `branchId=${BRANCH}&date=${day}`;
+    type ChannelActivity = {channel:string; salesAmount:string; invoiceCount:number; returnCount:number; exchangeCount:number};
+    const readChannels = async () => {
+      const response = await app.inject({method:"GET",url:`/reports/daily/channels?${reportQuery}`,...operator});
+      assert.equal(response.statusCode,200,response.body);
+      return response.json<{channels:ChannelActivity[]}>().channels;
+    };
+    const beforeChannels = await readChannels();
     const key=crypto.randomUUID();
     const post=()=>app.inject({method:"POST",url:"/exchanges",...operator,headers:{...operator.headers,"idempotency-key":key},payload});
     const results=await Promise.all([post(),post()]);
@@ -967,6 +976,30 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     const exchanges=await sql<{number:string;collect:string}>`SELECT sales.invoice_display_number(replacement_invoice_id) AS number,
       collect_amount::text AS collect FROM sales.exchange WHERE receipt_root_id=${invoiceId}::uuid`.execute(handle.db);
     assert.deepEqual(exchanges.rows,[{number,collect:"400000"}]);
+    const draft = await app.inject({method:"POST",url:"/invoices",...operator,payload:{branchId:BRANCH,warehouseId:STORE_WH}});
+    assert.equal(draft.statusCode,201,draft.body);
+    const recent = await app.inject({method:"GET",url:`/dashboard/recent-sales?${reportQuery}`,...operator});
+    assert.equal(recent.statusCode,200,recent.body);
+    const visible = recent.json().rows as { id:string; number:string; channel:string; status:string; payableAmount:string }[];
+    assert.ok(visible.every(row => row.id!==draft.json().id && row.status!=="draft" && row.number));
+    const replacementEvent = visible.filter(row => row.id===results[0]!.json().replacementInvoiceId);
+    assert.equal(replacementEvent.length,1);
+    assert.equal(replacementEvent[0]!.number,number);
+    assert.equal(replacementEvent[0]!.channel,"web");
+    assert.equal(replacementEvent[0]!.status,"exchanged");
+    assert.equal(replacementEvent[0]!.payableAmount,"400000");
+    const channels = await readChannels();
+    const web = channels.find(c => c.channel==="web")!;
+    const originalWeb = beforeChannels.find(c => c.channel==="web")!;
+    assert.equal(web.exchangeCount, originalWeb.exchangeCount + 1);
+    assert.equal(web.invoiceCount, originalWeb.invoiceCount);
+    assert.equal(web.returnCount, originalWeb.returnCount);
+    assert.equal(BigInt(web.salesAmount) - BigInt(originalWeb.salesAmount), 400000n);
+    assert.deepEqual(channels.find(c => c.channel==="pos"),beforeChannels.find(c => c.channel==="pos"));
+    const daily = await app.inject({method:"GET",url:`/reports/daily?${reportQuery}`,...operator});
+    assert.equal(daily.statusCode,200,daily.body);
+    assert.equal(daily.json().exchangeCount,1);
+    assert.equal(channels.reduce((sum,c)=>sum+BigInt(c.salesAmount),0n),BigInt(daily.json().salesAmount));
     const numberedReplacement=await sql`SELECT number FROM sales.invoice_number
       WHERE invoice_id=${results[0]!.json().replacementInvoiceId}::uuid`.execute(handle.db);
     assert.equal(numberedReplacement.rows.length,0);

@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../lib/api.ts";
-import { channelLabel, formatCount } from "../lib/format.ts";
+import { channelLabel, formatCount, salesActivityLabel } from "../lib/format.ts";
 import { pos, type DailyChannels } from "../lib/pos.ts";
 import { channelArcs } from "../lib/channel-share.ts";
 import { Solid } from "../components/Glass.tsx";
@@ -90,12 +90,12 @@ function ChannelBody({ data, salesAmount }: { data: DailyChannels; salesAmount: 
         {arcs.map(a => <circle key={a.channel} cx="50" cy="50" r={R} stroke={swatch(a.channel)}
           strokeDasharray={`${a.length * C} ${C}`} strokeDashoffset={-a.start * C} />)}
       </svg>
-      <figcaption><strong>{formatCount(invoices)}</strong><span>فاکتور امروز</span></figcaption>
+      {invoices > 0 && <figcaption><strong>{formatCount(invoices)}</strong><span>فاکتور امروز</span></figcaption>}
     </figure> : null}
     <dl className="channels-list">
       {data.channels.map(c => <div key={c.channel}>
         <dt><span className="channels-swatch" style={{ background: swatch(c.channel) }} aria-hidden="true" />{channelLabel(c.channel)}
-          <small>{formatCount(c.invoiceCount)} فاکتور{c.returnCount ? ` · ${formatCount(c.returnCount)} مرجوعی` : ""}</small></dt>
+          <small>{salesActivityLabel(c.invoiceCount, c.returnCount, c.exchangeCount)}</small></dt>
         <dd><Money rial={BigInt(c.salesAmount)} /></dd>
       </div>)}
       <div className="channels-total"><dt>جمع</dt><dd><Money rial={BigInt(salesAmount)} /></dd></div>

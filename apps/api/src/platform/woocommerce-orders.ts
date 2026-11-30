@@ -167,7 +167,7 @@ function mapDetail(o: RawDetail): WooOrderDetail {
   };
 }
 
-type Unavailable = { state: "unavailable"; code: string; message: string };
+type Unavailable = { state: "unavailable"; code: string; message: string; retryAfterSeconds?: number };
 export interface WooOrdersQuery {
   page: number; status: string | null; search: string | null; dateFrom: string | null; dateTo: string | null;
   paymentMethod: string | null; shippingMethod: string | null; until: number | null;
@@ -216,7 +216,7 @@ export function makeWooOrdersReader(deps: WooCallDeps = {}): WooOrdersReader {
         ...(q.shippingMethod === null ? {} : { shippingMethod: q.shippingMethod }), ...(q.until === null ? {} : { until: q.until }),
       };
       const r = await signedWooPost(site, "orders", body, deps, LIST_BYTES);
-      if (!r.ok) return unavailable(r.code, r.message);
+      if (!r.ok) return { ...unavailable(r.code, r.message), ...(r.retrySeconds !== undefined && r.retrySeconds > 1 && { retryAfterSeconds: r.retrySeconds }) };
       // ۴۰۰ (مثلاً وضعیتی که دیگر ثبت نیست) در دروازه `bad_query` شده است؛ ۴۰۴ فهرست یعنی مسیر نیست.
       if (r.status === 404) return unavailable("plugin_route", ROUTE_MISSING);
       const parsed = listResponse.safeParse(r.body);
@@ -237,7 +237,7 @@ export function makeWooOrdersReader(deps: WooCallDeps = {}): WooOrdersReader {
       const r = await signedWooPost(site, "orders", {
         orderId, ...(itemsPage === 1 ? {} : { itemsPage }), ...(notesPage === 1 ? {} : { notesPage }),
       }, deps, DETAIL_BYTES);
-      if (!r.ok) return unavailable(r.code, r.message);
+      if (!r.ok) return { ...unavailable(r.code, r.message), ...(r.retrySeconds !== undefined && r.retrySeconds > 1 && { retryAfterSeconds: r.retrySeconds }) };
       if (r.status === 404) {
         // ۴۰۴ دو معنا دارد: «سفارش نیست» از خود افزونه، یا «مسیر نیست» از وردپرس.
         const code = z.object({ code: z.string() }).safeParse(r.body);

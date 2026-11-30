@@ -42,7 +42,7 @@ import { JalaliDateHint, useJalaliDraft } from "../components/ui/JalaliDate.tsx"
 type Load<T> = { state: "loading" } | { state: "done"; data: T } | { state: "error"; message: string; reference: string | null };
 
 /** یک خواندن در هر لحظه؛ قبلی لغو و پاسخ دیررس بی‌اثر. */
-function useLatest<T>(read: (signal: AbortSignal) => Promise<T>, deps: readonly unknown[]): [Load<T>, () => void] {
+function useLatest<T extends OrdersPage | OrderView>(read: (signal: AbortSignal) => Promise<T>, deps: readonly unknown[]): [Load<T>, () => void] {
   const [load, setLoad] = useState<Load<T>>({ state: "loading" });
   const gen = useRef(0);
   const [tick, setTick] = useState(0);
@@ -52,15 +52,24 @@ function useLatest<T>(read: (signal: AbortSignal) => Promise<T>, deps: readonly 
     const controller = new AbortController();
     const mine = ++gen.current;
     setLoad({ state: "loading" });
-    run(controller.signal).then(
-      data => { if (gen.current === mine) setLoad({ state: "done", data }); },
-      (err: unknown) => {
+    let timer: number | undefined;
+    async function loadOnce(mayRetry: boolean) {
+      try {
+        const data = await run(controller.signal);
+        if (gen.current !== mine || controller.signal.aborted) return;
+        setLoad({ state: "done", data });
+        if (mayRetry && data.state === "unavailable" && data.retryAfterSeconds && data.retryAfterSeconds > 1) {
+          timer = window.setTimeout(() => { void loadOnce(false); }, data.retryAfterSeconds * 1000);
+        }
+      } catch (err) {
         if (gen.current !== mine || controller.signal.aborted) return;
         setLoad(err instanceof ApiError
           ? { state: "error", message: err.message, reference: err.correlationId }
           : { state: "error", message: "ارتباط با سرور برقرار نشد.", reference: null });
-      });
-    return () => { controller.abort(); };
+      }
+    }
+    void loadOnce(true);
+    return () => { controller.abort(); window.clearTimeout(timer); };
   }, [run, tick]);
   return [load, () => setTick(t => t + 1)];
 }
@@ -247,7 +256,7 @@ function OrdersList({ load, page, selected, anchored, onPage, onSelect, onRetry 
         ? <ResultState kind="error" title="سفارش‌های سایت خوانده نشد" reference={load.reference}
             description={`${load.message} این به معنای «سفارشی نیست» نیست.`} actionLabel="تلاش دوباره" onAction={onRetry} />
         : load.data.state === "unavailable"
-          ? <Unavailable title="سایت پاسخ قابل‌اعتماد نداد" message={load.data.message} code={load.data.code} onRetry={onRetry} />
+          ? <Unavailable title="سایت پاسخ قابل‌اعتماد نداد" message={load.data.message} code={load.data.reference ?? load.data.code} onRetry={onRetry} />
           : <>
               <DataTable caption="سفارش‌های سایت" columns={columns} rows={load.data.orders} rowKey={r => String(r.id)} stack
                 rowActions={r => <Button variant="quiet" aria-pressed={r.id === selected}
@@ -272,7 +281,7 @@ function OrderPanel({ id, onClose }: { id: number; onClose: () => void }) {
         : load.data.state === "not_found"
           ? <ResultState kind="empty" title="این سفارش در سایت پیدا نشد" description="ممکن است حذف شده یا شناسه اشتباه باشد." />
           : load.data.state === "unavailable"
-            ? <Unavailable title="سفارش از سایت خوانده نشد" message={load.data.message} code={load.data.code} onRetry={reload} />
+            ? <Unavailable title="سفارش از سایت خوانده نشد" message={load.data.message} code={load.data.reference ?? load.data.code} onRetry={reload} />
             : <OrderDetailView order={load.data.order} onItemsPage={setItemsPage} onNotesPage={setNotesPage} />}
   </Solid>;
 }

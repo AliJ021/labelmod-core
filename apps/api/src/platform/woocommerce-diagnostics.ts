@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { request } from "node:https";
+import { setTimeout as delay } from "node:timers/promises";
+import { retryAfterFor } from "../worker/retry-after.ts";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { SmsError } from "../worker/sms.ts";
@@ -63,7 +65,7 @@ export function wooQueueView(raw: unknown): WooQueueView {
 
 /** بدنه محدود، اتصال پین‌شده، بدون دنبال‌کردن تغییر مسیر یا بازتاب خطای مقصد. */
 export function readPinnedJson(target: PinnedTarget, body: string, headers: Record<string, string>, send: HttpRequestFn = request,
-  maxBytes = 32768): Promise<{ status: number; body: unknown }> {
+  maxBytes = 32768): Promise<{ status: number; body: unknown; responseType?: string; retryAfter?: string }> {
   return new Promise((resolve, reject) => {
     const host = target.url.hostname.replace(/^\[|\]$/g, "");
     const req = send({ protocol: "https:", hostname: host,
@@ -76,28 +78,33 @@ export function readPinnedJson(target: PinnedTarget, body: string, headers: Reco
         size += chunk.length;
         if (size > maxBytes) {
           clearTimeout(timer);
-          const error = new Error("پاسخ بیش از حد بزرگ است");
+          const error = Object.assign(new Error("پاسخ بیش از حد بزرگ است"), { code: "RESPONSE_TOO_LARGE" });
           reject(error); req.destroy(error); return;
         }
         chunks.push(chunk);
       });
       res.on("error", err => { clearTimeout(timer); reject(err); });
-      res.on("aborted", () => { clearTimeout(timer); reject(new Error("پاسخ ناتمام بود")); });
+      res.on("aborted", () => { clearTimeout(timer); reject(Object.assign(new Error("پاسخ ناتمام بود"), { code: "ECONNRESET" })); });
       res.on("end", () => {
         clearTimeout(timer);
         let parsed: unknown = null;
         try { parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* پاسخ غیر JSON معتبر نیست. */ }
-        resolve({ status: res.statusCode ?? 0, body: parsed });
+        const retryAfter = res.headers?.["retry-after"];
+        const mime = res.headers?.["content-type"]?.split(";")[0]?.toLowerCase().trim();
+        const responseType = mime && (mime.includes("json") ? "json" : mime === "text/html" ? "html" : "other");
+        resolve({ status: res.statusCode ?? 0, body: parsed, ...(responseType && { responseType }), ...(retryAfter && { retryAfter }) });
       });
     });
-    const timer = setTimeout(() => req.destroy(new Error("مهلت اتصال تمام شد")), 8000);
+    const timer = setTimeout(() => req.destroy(Object.assign(new Error("مهلت اتصال تمام شد"), { code: "ETIMEDOUT" })), 8000);
     timer.unref();
     req.on("error", err => { clearTimeout(timer); reject(err); });
     req.end(body);
   });
 }
 
-export type WooCallDeps = { resolve?: typeof resolveSafeTarget; read?: typeof readPinnedJson };
+type ReadDiagnostic = { attempt: number; host: string; durationMs: number; responseType?: string; status?: number; reason: string; upstreamCode?: string };
+export type WooCallDeps = { resolve?: typeof resolveSafeTarget; read?: typeof readPinnedJson;
+  onAttempt?: (event: ReadDiagnostic) => void };
 export type WooFailure = { ok: false; code: string; message: string; remote: null };
 const wooFailure = (code: string, message: string): WooFailure => ({ ok: false, code, message, remote: null });
 
@@ -107,7 +114,7 @@ const wooFailure = (code: string, message: string): WooFailure => ({ ok: false, 
  * پاسخ ۲۰۰ یا ۴۰۴ به فراخوان برمی‌گردد تا معنای ۴۰۴ (مسیر نیست یا موضوع نیست) را خودش تعیین کند.
  */
 type ReadRoute = "orders" | "diagnostics";
-type WooResponse = WooFailure | { ok: true; status: number; body: unknown };
+type WooResponse = (WooFailure & { status?: number; upstreamCode?: string; responseType?: string; retrySeconds?: number }) | { ok: true; status: number; body: unknown; responseType?: string };
 
 // Only this store has explicitly identified both hosts as the same installation.
 function alternateStoreUrl(raw: string): URL | null {
@@ -123,9 +130,27 @@ export async function signedWooPost(config: { siteUrl: string; secret: string | 
   deps: WooCallDeps = {}, maxBytes?: number): Promise<WooResponse> {
   if (!config.secret) return wooFailure("missing_secret", "در تنظیمات اتصال ووکامرس کلید امضای ارسال لحظه‌ای را بسازید و در افزونه ذخیره کنید.");
   const body = JSON.stringify(payload);
-  const first = await readWooHost(config.siteUrl, config.secret, route, body, deps, maxBytes);
+  async function attempt(url: string, n: number) {
+    const start = performance.now();
+    const result = await readWooHost(url, config.secret!, route, body, deps, maxBytes);
+    deps.onAttempt?.({ attempt: n, durationMs: Math.round(performance.now() - start), ...(result.responseType && { responseType: result.responseType }),
+      host: URL.parse(url)?.hostname ?? "invalid", reason: result.ok ? "response" : result.code,
+      ...(result.status !== undefined && { status: result.status }), ...(!result.ok && result.upstreamCode && { upstreamCode: result.upstreamCode }) });
+    return result;
+  }
+  const first = await attempt(config.siteUrl, 1);
   const alternate = shouldTryAlternate(first) ? alternateStoreUrl(config.siteUrl) : null;
-  return alternate ? readWooHost(alternate.href, config.secret, route, body, deps, maxBytes) : first;
+  if (route === "orders" && !first.ok) {
+    if (first.retrySeconds !== undefined && first.retrySeconds > 1) return first;
+    const transient = first.code === "network" || [408, 421, 425, 500, 502, 503, 504].includes(first.status ?? 0)
+      || (first.status === 409 && first.upstreamCode === "lmc_replay") || first.status === 429;
+    if (transient) {
+      await delay(first.retrySeconds === undefined ? (first.status === 429 ? 1000 : 200) : first.retrySeconds * 1000);
+      return attempt(alternate?.href ?? config.siteUrl, 2);
+    }
+    if (first.code !== "redirect") return first;
+  }
+  return alternate ? attempt(alternate.href, 2) : first;
 }
 
 function shouldTryAlternate(result: WooResponse): boolean {
@@ -156,15 +181,31 @@ async function readWooHost(siteUrl: string, secret: string, route: ReadRoute, bo
     const response = maxBytes === undefined
       ? await (deps.read ?? readPinnedJson)(target, body, headers)
       : await (deps.read ?? readPinnedJson)(target, body, headers, undefined, maxBytes);
-    if (response.status >= 300 && response.status < 400) return wooFailure("redirect", "سایت تغییر مسیر می‌دهد؛ نشانی HTTPS نهایی را وارد کنید. تغییر مسیر دنبال نشد.");
+    const rawCode = z.object({ code: z.enum(["lmc_replay", "lmc_no_secret", "lmc_missing_headers", "lmc_stale",
+      "lmc_bad_signature", "lmc_bad_nonce", "lmc_nonce_unavailable", "lmc_bad_orders_query", "rest_no_route", "rest_forbidden",
+      "rest_invalid_param", "rest_cannot_access", "lmc_order_not_found"]) }).safeParse(response.body);
+    const failed = (code: string, message: string) => {
+      const retrySeconds = retryAfterFor(response.status, response.retryAfter, Date.now());
+      return { ...wooFailure(code, route === "orders" ? `${message} (HTTP ${response.status})` : message), status: response.status, ...(response.responseType && { responseType: response.responseType }),
+        ...(rawCode.success && { upstreamCode: rawCode.data.code }), ...(retrySeconds !== null && { retrySeconds }) };
+    };
+    if (response.status >= 300 && response.status < 400) return failed("redirect", "سایت تغییر مسیر می‌دهد؛ نشانی HTTPS نهایی را وارد کنید. تغییر مسیر دنبال نشد.");
     // ۴۰۰ یعنی افزونه امضا را پذیرفت ولی خودِ درخواست (فیلتر، صفحه، شناسه) را نه؛ «افزونه خاموش است» نیست.
-    if (response.status === 400) return wooFailure("bad_query", "افزونه این درخواست را نپذیرفت؛ فیلتر یا صفحه را تغییر دهید، یا نسخهٔ افزونه را بررسی کنید.");
-    if ([401, 403].includes(response.status)) return wooFailure("authentication", "امضای اتصال پذیرفته نشد؛ یکسان‌بودن کلید امضا و ساعت دو سرور را بررسی کنید.");
-    if (response.status === 429) return wooFailure("rate_limit", "سایت درخواست‌های زیادی دریافت کرده است؛ کمی بعد دوباره تلاش کنید.");
-    if (response.status > 400 && response.status < 500 && response.status !== 404 && response.status !== 408) return wooFailure("request_rejected", "سایت درخواست خواندن سفارش‌ها را نپذیرفت.");
-    if (response.status !== 200 && response.status !== 404) return wooFailure("remote_unavailable", "افزونه پاسخ موفق نداد؛ فعال‌بودن افزونه، کلید امضا و جدول Nonce را بررسی کنید.");
-    return { ok: true, status: response.status, body: response.body };
-  } catch { return wooFailure("network", "اتصال کامل نشد؛ دسترسی شبکه، گواهی TLS و زمان پاسخ سایت را بررسی کنید."); }
+    if (response.status === 400) return failed("bad_query", "افزونه این درخواست را نپذیرفت؛ فیلتر یا صفحه را تغییر دهید، یا نسخهٔ افزونه را بررسی کنید.");
+    if (route === "orders" && response.status === 403 && response.responseType === "html") {
+      return failed("authentication", "سایت دسترسی را رد کرد و یک صفحهٔ HTML برگرداند. پاسخ افزونه دریافت نشد.");
+    }
+    if ([401, 403].includes(response.status)) return failed("authentication", "امضای اتصال پذیرفته نشد؛ یکسان‌بودن کلید امضا و ساعت دو سرور را بررسی کنید.");
+    if (response.status === 429) return failed("rate_limit", "سایت درخواست‌های زیادی دریافت کرده است؛ کمی بعد دوباره تلاش کنید.");
+    if (response.status > 400 && response.status < 500 && response.status !== 404 && response.status !== 408) return failed("request_rejected", "سایت درخواست خواندن سفارش‌ها را نپذیرفت.");
+    if (response.status !== 200 && response.status !== 404) return failed("remote_unavailable", "افزونه پاسخ موفق نداد؛ فعال‌بودن افزونه، کلید امضا و جدول Nonce را بررسی کنید.");
+    return { ok: true, status: response.status, body: response.body, ...(response.responseType && { responseType: response.responseType }) };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const upstreamCode = typeof code === "string" && /^[A-Z][A-Z0-9_]{1,55}$/.test(code) ? code : "TRANSPORT_ERROR";
+    const permanent = upstreamCode === "RESPONSE_TOO_LARGE" || /CERT|TLS|SSL/.test(upstreamCode);
+    return { ...wooFailure(permanent ? "transport_rejected" : "network", "پاسخ کامل دریافت نشد؛ اتصال یا اندازهٔ پاسخ سایت را بررسی کنید."), upstreamCode };
+  }
 }
 
 /** هویت همان فروشگاه و همان مسیر نصب؛ دو نام تأییدشدهٔ لیبل‌مد یک فروشگاه‌اند. */

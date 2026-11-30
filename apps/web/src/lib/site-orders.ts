@@ -94,7 +94,7 @@ export interface OrderDetail extends OrderSummary {
   refundsTruncated: boolean;
   notes: { page: number; perPage: number; hasMore: boolean; rows: OrderNote[] };
 }
-type Unavailable = { state: "unavailable"; code: string; message: string; fetchedAt: string };
+type Unavailable = { reference?: string; retryAfterSeconds?: number; state: "unavailable"; code: string; message: string; fetchedAt: string };
 export type OrdersPage =
   | { state: "ready"; page: number; perPage: number; until: number; total: number; pages: number;
       statuses: { slug: string; label: string }[]; paymentMethods: { id: string; title: string }[];

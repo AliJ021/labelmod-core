@@ -15,6 +15,7 @@
  *   `POST /web/orders/search` است و `GET` با `q` رد می‌شود. POST اینجا فقط‌خواندنی است: چیزی نمی‌نویسد، پس
  *   `Idempotency-Key` لازم ندارد؛ CSRF مثل هر POST نشست اعمال می‌شود.
  */
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Db } from "../db/client.ts";
@@ -31,7 +32,20 @@ import {
 const RATE = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
 
 export function registerWebOrdersRoutes(app: FastifyInstance, db: Db, secret: string | undefined,
-  reader: WooOrdersReader = makeWooOrdersReader()) {
+  reader?: WooOrdersReader) {
+  function forRequest(req: FastifyRequest, reference: string) {
+    return reader ?? makeWooOrdersReader({ onAttempt(event) {
+      const fields = { correlationId: req.id, reference, ...event };
+      if (event.reason !== "response" || event.status !== 200) req.log.warn(fields, "woocommerce.orders.read");
+      else req.log.info(fields, "woocommerce.orders.read");
+    } });
+  }
+
+  function result<T extends { state: string; code?: string }>(req: FastifyRequest, reference: string, data: T, fetchedAt: string) {
+    if (data.state !== "unavailable") return { ...data, fetchedAt };
+    req.log.warn({ correlationId: req.id, reference, reason: data.code }, "woocommerce.orders.unavailable");
+    return { ...data, fetchedAt, reference };
+  }
   /** مجوز، سپس دامنه، سپس سایت — هیچ‌کدام پس از درخواست بیرونی نیست. */
   async function site(req: FastifyRequest): Promise<WooOrdersSite | { state: "unavailable"; code: string; message: string }> {
     if (!req.session) throw new AuthError("no_session", "وارد نشده‌اید");
@@ -62,11 +76,12 @@ export function registerWebOrdersRoutes(app: FastifyInstance, db: Db, secret: st
     const s = await site(req);
     reply.header("cache-control", "no-store");
     const fetchedAt = new Date().toISOString();
-    if ("state" in s) return { ...s, fetchedAt };
-    return { ...(await reader.page(s, {
+    const reference = randomUUID();
+    if ("state" in s) return result(req, reference, s, fetchedAt);
+    return result(req, reference, await forRequest(req, reference).page(s, {
       page: q.page, status: q.status ?? null, search, dateFrom: q.from ?? null, dateTo: q.to ?? null,
       paymentMethod: q.payment ?? null, shippingMethod: q.shipping ?? null, until: q.until ?? null,
-    })), fetchedAt };
+    }), fetchedAt);
   }
 
   app.get("/web/orders", RATE, async (req, reply) => {
@@ -90,7 +105,8 @@ export function registerWebOrdersRoutes(app: FastifyInstance, db: Db, secret: st
     const s = await site(req);
     reply.header("cache-control", "no-store");
     const fetchedAt = new Date().toISOString();
-    if ("state" in s) return { ...s, fetchedAt };
-    return { ...(await reader.order(s, p.orderId, q.items, q.notes)), fetchedAt };
+    const reference = randomUUID();
+    if ("state" in s) return result(req, reference, s, fetchedAt);
+    return result(req, reference, await forRequest(req, reference).order(s, p.orderId, q.items, q.notes), fetchedAt);
   });
 }
