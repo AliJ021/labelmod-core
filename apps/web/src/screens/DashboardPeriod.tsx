@@ -172,7 +172,7 @@ function PeriodBody({ data }: { data: PeriodData }) {
             note="برای دیدن سود، دسترسی بهای تمام‌شده لازم است" />}
     </section>
     <p className="period-note">مرجوعی ارزش کالایی است که برگشت؛ بازپرداخت پولی است که واقعاً پس داده شد. مرجوعیِ فاکتور نسیه بدهی را کم می‌کند و پولی برنمی‌گرداند.
-      تفاوت‌ها مطلق و به تومان‌اند، نه درصد.</p>
+      اختلاف قیمت تعویض در فروش خالصِ کانال خرید می‌آید. میانگین فقط از فاکتورهای جدید حساب می‌شود.</p>
 
     <ChannelTable data={data} />
     <PaymentTable data={data} />
@@ -181,6 +181,12 @@ function PeriodBody({ data }: { data: PeriodData }) {
 
 type ChannelRow = PeriodSales & { channel: string; deltaSales: string };
 
+function PeriodNet({ row }: { row: PeriodSales }) {
+  const exchangeDelta = BigInt(row.salesAmount) - BigInt(row.grossAmount) + BigInt(row.returnAmount);
+  return <><Money rial={row.salesAmount} exact />{exchangeDelta !== 0n &&
+    <small className="cell-sub">از تعویض <Money rial={exchangeDelta} size="sm" exact /></small>}</>;
+}
+
 function ChannelTable({ data }: { data: PeriodData }) {
   const rows: ChannelRow[] = data.current.channels.map(c => ({
     ...c, deltaSales: data.delta.channels.find(x => x.channel === c.channel)?.salesAmount ?? "0",
@@ -188,9 +194,9 @@ function ChannelTable({ data }: { data: PeriodData }) {
   const columns: Column<ChannelRow>[] = [
     { key: "channel", header: "کانال", cell: r => channelLabel(r.channel) },
     { key: "count", header: "فاکتور", numeric: true, cell: r => <span className="num">{formatCount(r.invoiceCount)}</span> },
-    { key: "gross", header: "فروش", numeric: true, cell: r => <Money rial={r.grossAmount} exact /> },
+    { key: "gross", header: "فروش فاکتورهای جدید", numeric: true, cell: r => <Money rial={r.grossAmount} exact /> },
     { key: "returns", header: "مرجوعی", numeric: true, cell: r => <Money rial={r.returnAmount} exact /> },
-    { key: "net", header: "فروش خالص", numeric: true, cell: r => <Money rial={r.salesAmount} exact /> },
+    { key: "net", header: "فروش خالص", numeric: true, cell: r => <PeriodNet row={r} /> },
     { key: "avg", header: "میانگین فاکتور", numeric: true, cell: r => <Money rial={r.averageInvoice} exact unknownLabel="فاکتوری نیست" /> },
     { key: "delta", header: "خالص در برابر دورهٔ قبل", numeric: true, cell: r => <Delta value={r.deltaSales} /> },
   ];
@@ -200,7 +206,7 @@ function ChannelTable({ data }: { data: PeriodData }) {
     <DataTable caption="فروش دوره به تفکیک کانال" columns={columns} rows={rows} rowKey={r => r.channel} stack density="compact"
       foot={{ label: "جمع", cells: {
         count: <span className="num">{formatCount(t.invoiceCount)}</span>, gross: <Money rial={t.grossAmount} exact />,
-        returns: <Money rial={t.returnAmount} exact />, net: <Money rial={t.salesAmount} exact />,
+        returns: <Money rial={t.returnAmount} exact />, net: <PeriodNet row={t} />,
         avg: <Money rial={t.averageInvoice} exact unknownLabel="فاکتوری نیست" />, delta: <Delta value={data.delta.totals.salesAmount} />,
       } }} />
   </section>;

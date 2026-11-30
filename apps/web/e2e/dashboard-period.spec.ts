@@ -13,6 +13,20 @@ const query = (call: string) => Object.fromEntries(new URL(`http://x${call.slice
 const kpi = (page: Page, label: string) => section(page).getByRole("region", { name: label, exact: true });
 
 test.describe("مرور دوره در داشبورد", () => {
+  test("receipt 1548 exchange contributes only the price difference to the site period", async ({ page, api }) => {
+    const body = periodBody();
+    const sales = { invoiceCount: 1, grossAmount: "59500000", returnCount: 0, returnAmount: "0",
+      salesAmount: "82900000", averageInvoice: "59500000", profitAmount: "56900000" };
+    body.current.channels = [{ channel: "web", ...sales }];
+    body.current.totals = sales;
+    api.defaults["GET /reports/dashboard/period"] = body;
+    await page.goto("/?page=dashboard&dashboard.tab=sales");
+    await expect(kpi(page, "فروش خالص")).toContainText("8٬290٬000");
+    await expect(kpi(page, "میانگین فاکتور")).toContainText("5٬950٬000");
+    const web = section(page).getByRole("row").filter({ hasText: "سایت" });
+    await expect(web.getByRole("cell").filter({ hasText: "از تعویض" })).toContainText("2٬340٬000");
+  });
+
   test("7 days by default, bounds from the server's business day; channels, returns ≠ refunds, payment mix, exact deltas", async ({ page, api }) => {
     await page.goto("/?page=dashboard&dashboard.tab=sales");
     await expect(section(page)).toBeVisible();

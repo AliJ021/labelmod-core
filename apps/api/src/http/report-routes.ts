@@ -235,7 +235,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: ReportRouteDeps
    * فروش به تفکیک ساعتِ کاری.
    *
    * پشت `report.view` مثل بقیه، و بها ندارد — پس دروازه دوم لازم
-   * نیست. پرسشش «چه ساعتی شلوغ است؟» است، نه «چقدر سود کردیم؟».
+   * نیست. مبلغ و تعداد خالص شامل اختلاف تعویض و برگشت‌های همان ساعت است.
    */
   app.get("/reports/hourly", async (req, reply) => {
     const s = session(req);

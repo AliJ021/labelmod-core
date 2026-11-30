@@ -967,6 +967,28 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
       assert.equal(response.statusCode,200,response.body);
       return response.json<{channels:ChannelActivity[]}>().channels;
     };
+    async function readExchangeReports() {
+      const current = `from=${day}&to=${day}&branchId=${BRANCH}`;
+      const comparison = `${current}&prevFrom=2020-01-01&prevTo=2020-01-01`;
+      const get = async (path: string) => {
+        const response = await app.inject({ method: "GET", url: path, ...operator });
+        assert.equal(response.statusCode, 200, response.body);
+        return response;
+      };
+      type SalesRow = { channel: string; invoiceCount: number; netAmount: string };
+      const [sales, hourly, compare, period] = await Promise.all([
+        get(`/reports/sales?${current}`), get(`/reports/hourly?${current}`),
+        get(`/reports/compare?${comparison}`), get(`/reports/dashboard/period?${comparison}`),
+      ]);
+      const webTotals = [sales, hourly, compare].map(response => {
+        const web = response.json<{ rows: SalesRow[] }>().rows.filter(row => row.channel === "web");
+        return { count: web.reduce((n, r) => n + r.invoiceCount, 0),
+          net: web.reduce((n, r) => n + BigInt(r.netAmount), 0n) };
+      });
+      const { totals } = period.json<{current: {totals: {salesAmount:string; invoiceCount:number; averageInvoice:string|null}}}>().current;
+      return { webTotals, totals };
+    }
+    const beforeReports = await readExchangeReports();
     const beforeChannels = await readChannels();
     const key=crypto.randomUUID();
     const post=()=>app.inject({method:"POST",url:"/exchanges",...operator,headers:{...operator.headers,"idempotency-key":key},payload});
@@ -988,6 +1010,14 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     assert.equal(replacementEvent[0]!.channel,"web");
     assert.equal(replacementEvent[0]!.status,"exchanged");
     assert.equal(replacementEvent[0]!.payableAmount,"400000");
+    const afterReports = await readExchangeReports();
+    afterReports.webTotals.forEach((value, i) => {
+      assert.equal(value.net - beforeReports.webTotals[i]!.net, 400000n);
+      assert.equal(value.count, beforeReports.webTotals[i]!.count);
+    });
+    assert.equal(BigInt(afterReports.totals.salesAmount) - BigInt(beforeReports.totals.salesAmount), 400000n);
+    assert.equal(afterReports.totals.invoiceCount, beforeReports.totals.invoiceCount);
+    assert.equal(afterReports.totals.averageInvoice, beforeReports.totals.averageInvoice);
     const channels = await readChannels();
     const web = channels.find(c => c.channel==="web")!;
     const originalWeb = beforeChannels.find(c => c.channel==="web")!;
