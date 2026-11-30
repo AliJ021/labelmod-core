@@ -469,8 +469,7 @@ export function Dashboard({ access }: { access: NavAccess }) {
         delta: salesDelta === 0n ? "برابر با همین لحظهٔ دیروز"
           : <><Money rial={salesDelta < 0n ? -salesDelta : salesDelta} size="sm" /> {salesDelta < 0n ? "کمتر" : "بیشتر"} از همین لحظهٔ دیروز</>,
       }),
-      note: salesActivityLabel(report.invoiceCount - (report.exchangeCount ?? 0),
-        report.returnCount - (report.exchangeReturnCount ?? 0), report.exchangeCount) },
+      note: salesActivityLabel(report.invoiceCount, report.returnCount, report.exchangeCount) },
     { key: "received", label: "وجه دریافتی", icon: "card",
       value: <Money rial={received} size="xl" />,
       note: <>{diff === 0n ? "برابر با فروش امروز"

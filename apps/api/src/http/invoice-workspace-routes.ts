@@ -45,7 +45,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
         greatest(0,i.payable_amount-i.paid_amount-coalesce(e.transfer_amount,0)
           -coalesce((SELECT sum(r.receivable_applied) FROM sales.sale_return r WHERE r.invoice_id=i.id AND r.status='posted'),0))::text AS "remainingAmount"
       FROM recent i LEFT JOIN sales.exchange e ON e.replacement_invoice_id=i.id
-      LEFT JOIN sales.invoice root ON root.id=coalesce(e.receipt_root_id,e.original_invoice_id)
+      LEFT JOIN sales.invoice root ON root.id=sales.report_root(coalesce(e.receipt_root_id,e.original_invoice_id))
       LEFT JOIN sales.customer c ON c.id=i.customer_id
       LEFT JOIN identity.app_user actor ON actor.id=coalesce(e.actor_id,i.seller_id,i.created_by)
       LEFT JOIN LATERAL (SELECT string_agg(DISTINCT m.name,'، ' ORDER BY m.name) AS methods

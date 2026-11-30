@@ -230,36 +230,25 @@ export function registerScopeRoutes(app: FastifyInstance, deps: ScopeRouteDeps):
       // `posting-batch.ts` از قبل همین Cast را داشت با همین دلیل.
       received_minus_sales: string;
       received_earlier: string;
-      exchanges: string; exchange_returns: string;
+      exchanges: string;
     }>`SELECT business_date::text, sales_amount, received_amount,
-              profit_amount, invoice_count, return_count,
-              (SELECT count(*) FROM sales.exchange e JOIN sales.invoice i ON i.id=e.replacement_invoice_id
-               WHERE i.branch_id=${branchId}::uuid AND i.occurred_at >= platform.business_day_start(${date}::date)
-                 AND i.occurred_at < platform.business_day_start(${date}::date + 1)
-                 AND i.status NOT IN ('draft','cancelled')) AS exchanges,
-              (SELECT count(*) FROM sales.exchange e JOIN sales.sale_return r ON r.id=e.return_id
-               WHERE r.branch_id=${branchId}::uuid AND r.occurred_at >= platform.business_day_start(${date}::date)
-                 AND r.occurred_at < platform.business_day_start(${date}::date + 1)
-                 AND r.status='posted') AS exchange_returns,
+              profit_amount, invoice_count, return_count, exchanges,
               -- تفاضل دریافتی و فروش هم پول است و در SQL حساب می‌شود، نه در مرورگر.
               (received_amount - sales_amount)::text AS received_minus_sales,
               -- تصمیم مالک (۱۱۳): همان دریافتی، بخشِ بابت فاکتورهای روزهای قبل.
               (SELECT x.earlier_amount::text FROM sales.daily_received_split(${branchId}::uuid, ${date}::date) x) AS received_earlier
-         FROM sales.daily_summary(
-           ${branchId}::uuid,
-           ${date}::date)`.execute(db);
+         FROM (SELECT ${date}::date AS business_date,coalesce(sum(sales_amount),0) AS sales_amount,
+                      coalesce(sum(received_amount),0) AS received_amount,coalesce(sum(profit_amount),0) AS profit_amount,
+                      coalesce(sum(invoice_count),0) AS invoice_count,coalesce(sum(return_count),0) AS return_count,
+                      coalesce(sum(exchange_count),0) AS exchanges
+                 FROM sales.dashboard_channel_activity(${branchId}::uuid,${date}::date)) day`.execute(db);
 
-    // `daily_summary` یک CROSS JOIN از سه CTE تک‌سطری است، پس همیشه
-    // **دقیقاً** یک سطر می‌دهد — حتی برای روزی که هیچ فروشی نداشته
-    // (سه صفر). نبودن سطر یعنی خودِ تابع عوض شده، که یک خطای برنامه
-    // است نه یک حالت کاربر: پیام عمومی ۵۰۰ درست‌ترین پاسخ است.
     const r = row.rows[0];
     if (!r) throw new Error("sales.daily_summary سطری برنگرداند");
 
     return {
       businessDate: r.business_date,
       exchangeCount: Number(r.exchanges),
-      exchangeReturnCount: Number(r.exchange_returns),
       salesAmount: serializeMoney(BigInt(r.sales_amount)),
       receivedAmount: serializeMoney(BigInt(r.received_amount)),
       profitAmount: seesCost ? serializeMoney(BigInt(r.profit_amount)) : null,

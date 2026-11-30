@@ -478,7 +478,7 @@ function BasketReport({ period }: { period: Period }) {
     { key: "known", header: "مشتری شناخته", numeric: true, cell: r => formatCount(r.knownCustomers) },
     { key: "anon", header: "بی‌شماره", numeric: true, cell: r => formatCount(r.anonymousCount) },
     { key: "qty", header: "قلم", numeric: true, cell: r => <Qty value={r.itemQty} /> },
-    { key: "per", header: "میانگین قلم", numeric: true, cell: r => <Qty value={r.qtyPerInvoice} /> },
+    { key: "per", header: "میانگین قلم", numeric: true, cell: r => r.invoiceCount ? <Qty value={r.qtyPerInvoice} /> : "—" },
     { key: "net", header: "فروش خالص", numeric: true, cell: r => <Cell rial={r.netAmount} /> },
   ];
   return <ReportSection title="تحلیل سبد" query={query} csv={periodCsvUrl("/reports/basket", period)}

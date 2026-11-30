@@ -209,20 +209,23 @@ const selectCustomer = (branches: CustomerBranchScope) => sql`
          ${ledgerUnposted(branches)}::text AS ledger_unposted,
          greatest(${ledgerNet(branches)}, 0)::text AS ledger_owed,
          greatest(-${ledgerNet(branches)}, 0)::text AS ledger_credit,
-         (SELECT count(*) FROM sales.invoice i
-           WHERE i.customer_id = c.id
-             AND (${branches === "all"} OR i.branch_id = ANY(${branches === "all" ? [] : branches}::uuid[]))
-             AND i.status IN ('finalized','paid','partially_returned','returned'))::text
-           AS invoice_count,
-         coalesce((SELECT sum(i.net_amount) FROM sales.invoice i
-                    WHERE i.customer_id = c.id
-             AND (${branches === "all"} OR i.branch_id = ANY(${branches === "all" ? [] : branches}::uuid[]))
-                      AND i.status IN ('finalized','paid','partially_returned','returned')), 0)::text
-           AS total_purchased,
+         purchases.invoice_count::text AS invoice_count,
+         purchases.net::text AS total_purchased,
          -- یک تعریف با ستون‌های طلب/اعتبار و کارت داشبورد: فقط سند confirmed/final. تا این اصلاح، سند
          -- draft/temporary هم در «مانده» می‌نشست و پرونده عددی متفاوت با تراز آزمایشی نشان می‌داد.
          ${ledgerNet(branches)}::text AS balance
     FROM sales.customer c
+    CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE e.id IS NULL) AS invoice_count,
+             coalesce(sum(i.net_amount - coalesce(refunds.net, 0)), 0) AS net
+        FROM sales.invoice i
+        LEFT JOIN sales.exchange e ON e.replacement_invoice_id = i.id
+        LEFT JOIN LATERAL (SELECT sum(r.net_amount) AS net FROM sales.sale_return r
+                            WHERE r.invoice_id = i.id AND r.status = 'posted') refunds ON true
+       WHERE i.customer_id = c.id
+         AND (${branches === "all"} OR i.branch_id = ANY(${branches === "all" ? [] : branches}::uuid[]))
+         AND i.status IN ('finalized','paid','partially_returned','returned')
+    ) purchases
 `;
 
 function customerSearchPredicate(term: string, branches: CustomerBranchScope) {

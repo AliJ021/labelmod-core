@@ -512,20 +512,17 @@ export function registerReportRoutes(app: FastifyInstance, deps: ReportRouteDeps
     const p = await period(s.userId, q);
     const actor = q.basis === "creator" ? sql`coalesce(i.seller_id,i.created_by)` : sql`i.finalized_by`;
     const rows = await sql`
-      WITH events AS (
-        SELECT ${actor} AS actor,1::bigint AS count,i.gross_amount AS gross,i.discount_amount AS discount,0::numeric AS returned
-        FROM sales.invoice i WHERE i.finalized_at IS NOT NULL AND i.status IN ('finalized','paid','partially_returned','returned')
-          AND platform.business_date(i.occurred_at) BETWEEN ${p.from}::date AND ${p.to}::date
-          AND (${p.branchId ?? null}::uuid IS NULL OR i.branch_id=${p.branchId ?? null}::uuid)
-        UNION ALL
-        SELECT ${actor},0,0,0,r.net_amount FROM sales.sale_return r JOIN sales.invoice i ON i.id=r.invoice_id
-        WHERE r.status='posted' AND platform.business_date(r.occurred_at) BETWEEN ${p.from}::date AND ${p.to}::date
-          AND (${p.branchId ?? null}::uuid IS NULL OR r.branch_id=${p.branchId ?? null}::uuid)
-      ) SELECT e.actor AS "userId",u.full_name AS "userName",sum(e.count)::text AS "invoiceCount",
-        sum(e.gross)::text AS "grossAmount",sum(e.discount)::text AS "discountAmount",sum(e.returned)::text AS "returnedAmount",
-        (sum(e.gross)-sum(e.discount)-sum(e.returned))::text AS "netSalesAmount"
-      FROM events e LEFT JOIN identity.app_user u ON u.id=e.actor GROUP BY e.actor,u.full_name
-      ORDER BY sum(e.gross)-sum(e.discount)-sum(e.returned) DESC,e.actor NULLS LAST`.execute(db);
+      SELECT ${actor} AS "userId", u.full_name AS "userName",
+             (count(*) FILTER (WHERE a.kind='sale'))::text AS "invoiceCount",
+             sum(a.gross)::text AS "grossAmount", sum(a.discount)::text AS "discountAmount",
+             coalesce(-sum(a.net) FILTER (WHERE a.kind='return'),0)::text AS "returnedAmount",
+             sum(a.net)::text AS "netSalesAmount"
+        FROM sales.report_events(${p.from}::date,${p.to}::date,${p.branchId ?? null}::uuid) a
+        LEFT JOIN sales.sale_return r ON r.id=a.return_id
+        JOIN sales.invoice i ON i.id=coalesce(a.invoice_id,r.invoice_id)
+        LEFT JOIN identity.app_user u ON u.id=${actor}
+       WHERE a.kind='return' OR (i.finalized_at IS NOT NULL AND i.status IN ('finalized','paid','partially_returned','returned'))
+       GROUP BY 1,2 ORDER BY sum(a.net) DESC,1 NULLS LAST`.execute(db);
     return { rows: rows.rows, basis: q.basis };
   });
 

@@ -2,7 +2,7 @@ import { test, expect, dailyBody, fontsReady } from "./fixtures";
 
 test("1548 shows one exchange under the original receipt and only the difference @self-viewport", async ({ page, api }, testInfo) => {
   api.defaults["GET /reports/daily"] = dailyBody({ businessDate: "2026-11-30", salesAmount: "23400000",
-    receivedAmount: "23400000", profitAmount: "22400000", invoiceCount: 1, returnCount: 1, exchangeCount: 1, exchangeReturnCount: 1 });
+    receivedAmount: "23400000", profitAmount: "22400000", invoiceCount: 0, returnCount: 0, exchangeCount: 1 });
   api.defaults["GET /reports/daily/channels"] = { businessDate: "2026-11-30", channels: [
     { channel: "web", salesShare: "1", salesAmount: "23400000", invoiceCount: 0, returnCount: 0, exchangeCount: 1 },
   ] };

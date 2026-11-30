@@ -944,6 +944,9 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     assert.equal(configured.statusCode,200,configured.body);
     const opened=await app.inject({method:"POST",url:"/shifts",...operator,payload:{branchId:BRANCH,openingCash:"0"}});
     assert.equal(opened.statusCode,201,opened.body);
+    const customer = await app.inject({method:"POST",url:"/customers",...operator,
+      payload:{mobile:"09120007799",fullName:"Exchange fixture"}});
+    assert.equal(customer.statusCode,201,customer.body);
     const sale=await order({branchId:BRANCH,warehouseId:STORE_WH,externalId:"exchange-"+suffix,
       customerMobile:"09120007799",customerName:"Exchange fixture",
       lines:[{sku,qty:"1",unitPrice:"1600000"}],shippingAmount:"0",paymentMethod:"gateway",
@@ -967,6 +970,8 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
       assert.equal(response.statusCode,200,response.body);
       return response.json<{channels:ChannelActivity[]}>().channels;
     };
+    const buyer = await handle.db.selectFrom("sales.invoice").select("customer_id")
+      .where("id", "=", invoiceId).executeTakeFirstOrThrow();
     async function readExchangeReports() {
       const current = `from=${day}&to=${day}&branchId=${BRANCH}`;
       const comparison = `${current}&prevFrom=2020-01-01&prevTo=2020-01-01`;
@@ -976,17 +981,30 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
         return response;
       };
       type SalesRow = { channel: string; invoiceCount: number; netAmount: string };
-      const [sales, hourly, compare, period] = await Promise.all([
+      const [sales, hourly, compare, basket, period, customerBasket, profile, creators, finalizers] = await Promise.all([
         get(`/reports/sales?${current}`), get(`/reports/hourly?${current}`),
-        get(`/reports/compare?${comparison}`), get(`/reports/dashboard/period?${comparison}`),
+        get(`/reports/compare?${comparison}`), get(`/reports/basket?${current}`),
+        get(`/reports/dashboard/period?${comparison}`), get(`/reports/customer-basket?${current}&limit=500`),
+        get(`/customers/${buyer.customer_id}`), get(`/reports/staff-sales?${current}&basis=creator`),
+        get(`/reports/staff-sales?${current}&basis=finalizer`),
       ]);
-      const webTotals = [sales, hourly, compare].map(response => {
+      const webTotals = [sales, hourly, compare, basket].map(response => {
         const web = response.json<{ rows: SalesRow[] }>().rows.filter(row => row.channel === "web");
         return { count: web.reduce((n, r) => n + r.invoiceCount, 0),
           net: web.reduce((n, r) => n + BigInt(r.netAmount), 0n) };
       });
       const { totals } = period.json<{current: {totals: {salesAmount:string; invoiceCount:number; averageInvoice:string|null}}}>().current;
-      return { webTotals, totals };
+      const customer = customerBasket.json().rows.find((row: { customerId: string }) => row.customerId === buyer.customer_id);
+      assert.ok(customer);
+      const staffTotals = [creators, finalizers].map(response => {
+        const rows: { invoiceCount: string; returnedAmount: string; netSalesAmount: string }[] = response.json().rows;
+        return {
+          count: rows.reduce((n,r) => n + Number(r.invoiceCount), 0),
+          net: rows.reduce((n,r) => n + BigInt(r.netSalesAmount), 0n),
+          returned: rows.reduce((n,r) => n + BigInt(r.returnedAmount), 0n),
+        };
+      });
+      return { webTotals, totals, customer, profile: profile.json().customer, staffTotals };
     }
     const beforeReports = await readExchangeReports();
     const beforeChannels = await readChannels();
@@ -1018,6 +1036,17 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     assert.equal(BigInt(afterReports.totals.salesAmount) - BigInt(beforeReports.totals.salesAmount), 400000n);
     assert.equal(afterReports.totals.invoiceCount, beforeReports.totals.invoiceCount);
     assert.equal(afterReports.totals.averageInvoice, beforeReports.totals.averageInvoice);
+    assert.equal(afterReports.customer.invoiceCount, beforeReports.customer.invoiceCount);
+    assert.equal(afterReports.customer.itemQty, beforeReports.customer.itemQty);
+    assert.equal(BigInt(afterReports.customer.netAmount) - BigInt(beforeReports.customer.netAmount), 400000n);
+    assert.equal(afterReports.profile.invoiceCount, beforeReports.profile.invoiceCount);
+    assert.equal(BigInt(afterReports.profile.totalPurchased) - BigInt(beforeReports.profile.totalPurchased), 400000n);
+    for (const [index, staff] of afterReports.staffTotals.entries()) {
+      const before = beforeReports.staffTotals[index]!;
+      assert.equal(staff.count, before.count);
+      assert.equal(staff.returned, before.returned);
+      assert.equal(staff.net - before.net, 400000n);
+    }
     const channels = await readChannels();
     const web = channels.find(c => c.channel==="web")!;
     const originalWeb = beforeChannels.find(c => c.channel==="web")!;

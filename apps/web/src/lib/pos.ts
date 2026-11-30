@@ -225,7 +225,6 @@ export interface SaleReturn {
 
 export interface DailyReport {
   exchangeCount?: number;
-  exchangeReturnCount?: number;
   businessDate: string;
   salesAmount: string;
   receivedAmount: string;
