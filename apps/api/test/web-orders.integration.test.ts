@@ -156,6 +156,7 @@ describe("سفارش‌های سایت — مسیر Core", { skip }, () => {
     r = await get(users.admin, "/web/orders/7");
     assert.equal(r.json().state, "unavailable");
     assert.equal(r.json().code, "network");
+    assert.match(r.json().reference, /^[0-9a-f-]{36}$/);
     r = await get(users.admin, "/web/orders/7?items=3&notes=2");
     assert.equal(r.json().code, "network");
     assert.deepEqual(calls.map(c => c.arg), [{ orderId: 404, itemsPage: 1, notesPage: 1 }, { orderId: 7, itemsPage: 1, notesPage: 1 },

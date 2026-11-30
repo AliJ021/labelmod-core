@@ -248,18 +248,10 @@ PERFORM pg_temp.assert_reconciles('روز کامل', BR, D);
 PERFORM pg_temp.assert_reconciles('فردا', BR, D + 1);
 
 -- ═══════════════════════════════════════════════════════════════════
-RAISE NOTICE E'\n═══ ۸. کنترل حساسیت: `report_hourly` قدیمی آشتی نمی‌داد ═══';
--- ═══════════════════════════════════════════════════════════════════
--- همان روز با تابع روند قبلی داشبورد: مرجوعی کم نمی‌شود، پس جمعش
--- ۱٬۰۰۰٬۰۰۰ بیشتر از کارت «فروش» است. آزمونِ برابری‌ای که این نابرابری را
--- نبیند، سبزِ بی‌معناست — و این دقیقاً شکافی است که ۰۸۳ برای بستنش آمد.
 SELECT sum(net_amount) INTO n FROM sales.report_hourly(D, D, BR);
-PERFORM pg_temp.assert_eq('report_hourly: فروش ناخالص، بی مرجوعی', n, 4900000);
 SELECT sales_amount INTO s FROM sales.daily_summary(BR, D);
-IF n = s.sales_amount THEN
-  RAISE EXCEPTION 'کنترل حساسیت شکست: report_hourly و daily_summary برابر شدند';
-END IF;
-RAISE NOTICE '  ✓ report_hourly (%) ≠ فروش روز (%) — شکاف دیده می‌شود', n, s.sales_amount;
+PERFORM pg_temp.assert_eq('hourly sales after the posted return', n, 3900000);
+PERFORM pg_temp.assert_eq('hourly net reconciles to the dashboard', n, s.sales_amount);
 
 -- شعبهٔ دیگر هیچ‌چیز این شعبه را نمی‌بیند.
 PERFORM pg_temp.assert_reconciles('شعبهٔ دیگر', gen_random_uuid(), D);

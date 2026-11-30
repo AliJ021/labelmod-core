@@ -36,7 +36,7 @@ import { accessOf, quickActionView, routeUrl, zoneOps, type DashboardTab, type N
 import { OverviewCards, RecentSales } from "./DashboardOverviewExtras.tsx";
 import { ApiError } from "../lib/api.ts";
 import { parseRial } from "../lib/money.ts";
-import { channelLabel, formatCount, formatJalali } from "../lib/format.ts";
+import { salesActivityLabel, channelLabel, formatCount, formatJalali } from "../lib/format.ts";
 import {
   pos,
   type Branch,
@@ -469,9 +469,7 @@ export function Dashboard({ access }: { access: NavAccess }) {
         delta: salesDelta === 0n ? "برابر با همین لحظهٔ دیروز"
           : <><Money rial={salesDelta < 0n ? -salesDelta : salesDelta} size="sm" /> {salesDelta < 0n ? "کمتر" : "بیشتر"} از همین لحظهٔ دیروز</>,
       }),
-      note: report.returnCount > 0
-        ? `${formatCount(report.invoiceCount)} فاکتور · ${formatCount(report.returnCount)} مرجوعی`
-        : `${formatCount(report.invoiceCount)} فاکتور` },
+      note: salesActivityLabel(report.invoiceCount, report.returnCount, report.exchangeCount) },
     { key: "received", label: "وجه دریافتی", icon: "card",
       value: <Money rial={received} size="xl" />,
       note: <>{diff === 0n ? "برابر با فروش امروز"
@@ -544,7 +542,7 @@ export function Dashboard({ access }: { access: NavAccess }) {
       {branch && accessOf(["report.view"], access.verdicts) === "allow"
         ? <OverviewCards branchId={branch.id} links={{ reports: true, treasury: accessOf(["treasury.manage"], access.verdicts) === "allow" }} /> : null}
       {branch && accessOf(zoneOps("invoices"), access.verdicts) === "allow"
-        ? <RecentSales branchId={branch.id} today={report.businessDate} invoicesHref={routeUrl("invoices")} /> : null}
+        ? <RecentSales version={lastOk ?? 0} branchId={branch.id} today={report.businessDate} invoicesHref={routeUrl("invoices")} /> : null}
 
       {/*
         پیگیری ثبت حسابداری فروش — پس از شاخص‌ها و روند، بسته به‌طور پیش‌فرض. خلاصه

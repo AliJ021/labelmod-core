@@ -152,3 +152,11 @@ export function formatHour(hour: number): string {
 export function channelLabel(code: string): string {
   return CHANNEL_LABEL[code] ?? "کانال دیگر";
 }
+
+export function salesActivityLabel(invoices: number, returns: number, exchanges = 0): string {
+  return [
+    invoices || (!returns && !exchanges) ? `${formatCount(invoices)} فاکتور` : "",
+    exchanges ? `${formatCount(exchanges)} تعویض` : "",
+    returns ? `${formatCount(returns)} مرجوعی` : "",
+  ].filter(Boolean).join(" · ");
+}

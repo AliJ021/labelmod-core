@@ -224,6 +224,7 @@ export interface SaleReturn {
 }
 
 export interface DailyReport {
+  exchangeCount?: number;
   businessDate: string;
   salesAmount: string;
   receivedAmount: string;
@@ -282,7 +283,7 @@ export interface DailyComparison {
 }
 
 /** خلاصه روز به تفکیک کانال فاکتور (مهاجرت ۱۰۸). جمع کانال‌ها همان خلاصه روز است؛ روز خالی آرایهٔ خالی. */
-export interface DailyChannel { channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number }
+export interface DailyChannel { exchangeCount?: number; channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number }
 export interface DailyChannels { businessDate: string; profitVisible: boolean; channels: DailyChannel[] }
 
 /**

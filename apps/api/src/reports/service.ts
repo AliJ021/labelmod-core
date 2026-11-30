@@ -230,7 +230,7 @@ export class ReportService {
       cogs_amount: string;
       profit_amount: string;
     }>`SELECT business_date::text, channel, invoice_count, gross_amount::text,
-              discount_amount::text, net_amount::text, return_count,
+              discount_amount::text, (net_amount - return_amount)::text AS net_amount, return_count,
               return_amount::text, cogs_amount::text, profit_amount::text
          FROM sales.report_summary(${p.from}::date, ${p.to}::date,
                                    ${p.branchId ?? null}::uuid)`

@@ -452,10 +452,10 @@ function HourlyReport({ period }: { period: Period }) {
         { key: "hour", header: "ساعت", cell: r => <bdi className="num">{`${String(r.hourOfDay).padStart(2, "0")}:00`}</bdi> },
         { key: "channel", header: "کانال", cell: r => channelLabel(r.channel) },
         { key: "invoices", header: "فاکتور", numeric: true, cell: r => formatCount(r.invoiceCount) },
-        { key: "qty", header: "قلم", numeric: true, cell: r => <Qty value={r.itemQty} /> },
+        { key: "qty", header: "خالص تعداد", numeric: true, cell: r => <Qty value={r.itemQty} /> },
         { key: "net", header: "فروش خالص", numeric: true, cell: r => <Cell rial={r.netAmount} /> },
         { key: "ratio", header: "نسبت به بیشینه", cell: r => <span className="hbar" aria-hidden="true"
-          style={{ width: max === 0n ? "0%" : `${Number((parseRial(r.netAmount) * 100n) / max)}%` }} /> },
+          style={{ width: max === 0n ? "0%" : `${Math.max(0, Number((parseRial(r.netAmount) * 100n) / max))}%` }} /> },
       ];
       return <>
         <ValueLineChart title="فروش خالص هر ساعت در کل بازه (تومان)" labelHeader="ساعت" valueHeader="فروش خالص" points={points}
@@ -478,7 +478,7 @@ function BasketReport({ period }: { period: Period }) {
     { key: "known", header: "مشتری شناخته", numeric: true, cell: r => formatCount(r.knownCustomers) },
     { key: "anon", header: "بی‌شماره", numeric: true, cell: r => formatCount(r.anonymousCount) },
     { key: "qty", header: "قلم", numeric: true, cell: r => <Qty value={r.itemQty} /> },
-    { key: "per", header: "میانگین قلم", numeric: true, cell: r => <Qty value={r.qtyPerInvoice} /> },
+    { key: "per", header: "میانگین قلم", numeric: true, cell: r => r.invoiceCount ? <Qty value={r.qtyPerInvoice} /> : "—" },
     { key: "net", header: "فروش خالص", numeric: true, cell: r => <Cell rial={r.netAmount} /> },
   ];
   return <ReportSection title="تحلیل سبد" query={query} csv={periodCsvUrl("/reports/basket", period)}

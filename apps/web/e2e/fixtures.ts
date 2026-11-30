@@ -182,6 +182,7 @@ export class MockApi {
     "GET /treasury/accounts": { accounts: [] }, "GET /treasury/balances": { balances: [] }, "GET /products/summary": { activeProducts: 8, activeVariations: 28, inventoryValue: "1220800000", pricesLast30Days: 0 }, "GET /treasury/transactions": { transactions: [] }, "GET /treasury/drawers": { businessDate: "2026-09-16", shiftsVisible: true, shifts: [], moves: [] },
     "GET /purchasing/expense-accounts": [], "GET /purchasing/pay-accounts": [], "GET /suppliers": [],
     "GET /receipts": [], "GET /purchase-returns": { returns: [] }, "GET /returns/today": { businessDate: "2026-09-16", returns: [] }, "GET /stock-counts": [], "GET /cheques/due": { due: [] },
+    "GET /dashboard/recent-sales": { rows: [] },
     "GET /invoices": { rows: [], total: 0, pageSize: 50 },
     "GET /reports/daily/trend": { businessDate: "2026-09-16", profitVisible: true, buckets: [] },
     "GET /users": { users: [staff, { ...staff, id: me.id, username: "synthetic_admin", fullName: me.fullName }] }, "GET /roles": { roles: [{ code: "cashier", name: "صندوق‌دار" }] },

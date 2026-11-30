@@ -230,25 +230,25 @@ export function registerScopeRoutes(app: FastifyInstance, deps: ScopeRouteDeps):
       // `posting-batch.ts` از قبل همین Cast را داشت با همین دلیل.
       received_minus_sales: string;
       received_earlier: string;
+      exchanges: string;
     }>`SELECT business_date::text, sales_amount, received_amount,
-              profit_amount, invoice_count, return_count,
+              profit_amount, invoice_count, return_count, exchanges,
               -- تفاضل دریافتی و فروش هم پول است و در SQL حساب می‌شود، نه در مرورگر.
               (received_amount - sales_amount)::text AS received_minus_sales,
               -- تصمیم مالک (۱۱۳): همان دریافتی، بخشِ بابت فاکتورهای روزهای قبل.
               (SELECT x.earlier_amount::text FROM sales.daily_received_split(${branchId}::uuid, ${date}::date) x) AS received_earlier
-         FROM sales.daily_summary(
-           ${branchId}::uuid,
-           ${date}::date)`.execute(db);
+         FROM (SELECT ${date}::date AS business_date,coalesce(sum(sales_amount),0) AS sales_amount,
+                      coalesce(sum(received_amount),0) AS received_amount,coalesce(sum(profit_amount),0) AS profit_amount,
+                      coalesce(sum(invoice_count),0) AS invoice_count,coalesce(sum(return_count),0) AS return_count,
+                      coalesce(sum(exchange_count),0) AS exchanges
+                 FROM sales.dashboard_channel_activity(${branchId}::uuid,${date}::date)) day`.execute(db);
 
-    // `daily_summary` یک CROSS JOIN از سه CTE تک‌سطری است، پس همیشه
-    // **دقیقاً** یک سطر می‌دهد — حتی برای روزی که هیچ فروشی نداشته
-    // (سه صفر). نبودن سطر یعنی خودِ تابع عوض شده، که یک خطای برنامه
-    // است نه یک حالت کاربر: پیام عمومی ۵۰۰ درست‌ترین پاسخ است.
     const r = row.rows[0];
     if (!r) throw new Error("sales.daily_summary سطری برنگرداند");
 
     return {
       businessDate: r.business_date,
+      exchangeCount: Number(r.exchanges),
       salesAmount: serializeMoney(BigInt(r.sales_amount)),
       receivedAmount: serializeMoney(BigInt(r.received_amount)),
       profitAmount: seesCost ? serializeMoney(BigInt(r.profit_amount)) : null,
@@ -431,17 +431,19 @@ export function registerScopeRoutes(app: FastifyInstance, deps: ScopeRouteDeps):
       invoice_count: string;
       return_count: string;
       sales_share: string | null;
-    }>`SELECT channel, sales_amount, received_amount, profit_amount, invoice_count, return_count
+      exchange_count: string;
+    }>`SELECT channel, sales_amount, received_amount, profit_amount, invoice_count, return_count, exchange_count
               , CASE WHEN min(sales_amount) OVER () >= 0 AND sum(sales_amount) OVER () > 0
                      THEN trunc(sales_amount / nullif(sum(sales_amount) OVER (), 0), 4)::text
                      ELSE NULL END AS sales_share
-         FROM sales.daily_summary_by_channel(${branchId}::uuid, ${date}::date)`.execute(db);
+         FROM sales.dashboard_channel_activity(${branchId}::uuid, ${date}::date)`.execute(db);
     return {
       businessDate: date,
       profitVisible: seesCost,
       channels: rows.rows.map((r) => ({
         channel: r.channel,
         salesShare: r.sales_share,
+        exchangeCount: Number(r.exchange_count),
         salesAmount: serializeMoney(BigInt(r.sales_amount)),
         receivedAmount: serializeMoney(BigInt(r.received_amount)),
         profitAmount: seesCost ? serializeMoney(BigInt(r.profit_amount)) : null,

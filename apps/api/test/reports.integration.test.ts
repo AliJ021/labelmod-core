@@ -541,7 +541,7 @@ describe("گزارش‌ها", { skip }, () => {
   const dailyOf = async (username: string, query = "") => {
     const r = await get(username, `/reports/daily?branchId=${BRANCH}${query}`);
     assert.equal(r.statusCode, 200, r.body);
-    return JSON.parse(r.body) as { businessDate: string; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number; receivedMinusSales: string; receivedEarlier: string };
+    return JSON.parse(r.body) as { businessDate: string; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number; exchangeCount: number; receivedMinusSales: string; receivedEarlier: string };
   };
   const sum = (hours: HourRow[], key: "salesAmount" | "receivedAmount" | "profitAmount") =>
     hours.reduce((t, h) => t + BigInt(h[key] as string), 0n);
@@ -594,7 +594,7 @@ describe("گزارش‌ها", { skip }, () => {
 
   // ── خلاصه روز به تفکیک کانال (مهاجرت ۱۰۸) ─────────────────────────
 
-  type ChannelRow = { channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number };
+  type ChannelRow = { channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number; exchangeCount: number };
   const channelsOf = async (username: string, query = "") => {
     const r = await get(username, `/reports/daily/channels?branchId=${BRANCH}${query}`);
     assert.equal(r.statusCode, 200, r.body);
@@ -623,7 +623,7 @@ describe("گزارش‌ها", { skip }, () => {
       assert.equal(own.profitVisible, false);
       assert.ok(own.channels.every(c => c.profitAmount === null), "null، نه \"0\"");
       for (const c of own.channels) assert.deepEqual(Object.keys(c).sort(),
-        ["channel", "invoiceCount", "profitAmount", "receivedAmount", "returnCount", "salesAmount", "salesShare"]);
+        ["channel", "exchangeCount", "invoiceCount", "profitAmount", "receivedAmount", "returnCount", "salesAmount", "salesShare"]);
     }
     const yesterday = (await sql<{ y: string }>`SELECT (platform.business_date()-1)::text AS y`.execute(handle.db)).rows[0]!.y;
     for (const user of [admin, supervisor, cashier, marketing]) for (const v of ["", `&date=${yesterday}`, "&date=2026-02-30"]) {

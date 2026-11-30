@@ -20,6 +20,42 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     if (!s) throw new AuthError("no_session", "وارد نشده‌اید");
     return s;
   }
+  app.get("/dashboard/recent-sales", async (req, reply) => {
+    const s = session(req.session);
+    await requireInvoiceRead(db, s);
+    const { branchId, date } = z.object({ branchId: z.uuid(), date: z.iso.date() }).parse(req.query);
+    await assertBranch(db, s.userId, branchId);
+    const all = (await can(db, { userId: s.userId, operation: "report.view", viaPin: s.pinUnlocked })).verdict === "allow";
+    const result = await sql`
+      WITH recent AS (
+        SELECT i.* FROM sales.invoice i
+        WHERE i.branch_id=${branchId}::uuid AND i.status IN ('finalized','paid','partially_returned','returned')
+          AND i.occurred_at >= platform.business_day_start(${date}::date)
+          AND i.occurred_at < platform.business_day_start(${date}::date + 1)
+          AND (${all} OR coalesce(i.seller_id,i.created_by)=${s.userId}::uuid)
+          AND NOT EXISTS (SELECT FROM sales.invoice_archive a WHERE a.invoice_id=i.id)
+        ORDER BY i.occurred_at DESC,i.id DESC LIMIT 5
+      )
+      SELECT i.id, sales.invoice_display_number(coalesce(root.id,i.id)) AS number,
+        CASE WHEN e.id IS NULL THEN i.status ELSE 'exchanged' END AS status,
+        coalesce(root.channel,i.channel) AS channel, i.occurred_at AS "occurredAt",
+        actor.full_name AS "creatorName", c.full_name AS "customerName",
+        coalesce(e.replacement_value-e.returned_value,i.payable_amount)::text AS "payableAmount",
+        coalesce(pay.methods,'') AS "paymentMethods",
+        greatest(0,i.payable_amount-i.paid_amount-coalesce(e.transfer_amount,0)
+          -coalesce((SELECT sum(r.receivable_applied) FROM sales.sale_return r WHERE r.invoice_id=i.id AND r.status='posted'),0))::text AS "remainingAmount"
+      FROM recent i LEFT JOIN sales.exchange e ON e.replacement_invoice_id=i.id
+      LEFT JOIN sales.invoice root ON root.id=sales.report_root(coalesce(e.receipt_root_id,e.original_invoice_id))
+      LEFT JOIN sales.customer c ON c.id=i.customer_id
+      LEFT JOIN identity.app_user actor ON actor.id=coalesce(e.actor_id,i.seller_id,i.created_by)
+      LEFT JOIN LATERAL (SELECT string_agg(DISTINCT m.name,'، ' ORDER BY m.name) AS methods
+        FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
+        WHERE (p.invoice_id=i.id OR p.return_id=e.return_id) AND p.status IN ('succeeded','settled','reconciled')) pay ON true
+      ORDER BY i.occurred_at DESC,i.id DESC`.execute(db);
+    reply.header("cache-control", "no-store");
+    return { rows: result.rows };
+  });
+
   app.get("/invoices", async req => {
     const s = session(req.session);
     await requireInvoiceRead(db, s);
