@@ -83,7 +83,7 @@ export interface SessionTable {
 }
 
 export interface AuthAttemptTable {
-  id: Generated<number>;
+  id: Generated<string>;
   at: Generated<Date>;
   kind: "password" | "pin" | "totp" | "otp" | "webauthn";
   username: string | null;
@@ -282,7 +282,7 @@ export interface StockBalanceTable {
   on_hand: string;
   reserved: string;
   total_value: string;
-  row_version: number;
+  row_version: string;
   updated_at: Generated<Date>;
 }
 
@@ -439,7 +439,7 @@ export interface UnpostedRevenueView {
   cogs_amount: string;
   batch_id: string | null;
   batch_kind: string | null;
-  business_date: Date | null;
+  business_date: string | null;
 }
 
 /**
@@ -515,10 +515,10 @@ export interface PendingLoginTable {
 
 export interface CustomerTable {
   id: Generated<string>;
-  mobile_normalized: string;
+  mobile_normalized: string | null;
   full_name: string | null;
   email: string | null;
-  birth_date: Date | null;
+  birth_date: string | null;
   salutation: "mr" | "ms" | null;
   status: Generated<string>;
   merged_into: string | null;
@@ -528,7 +528,7 @@ export interface CustomerTable {
   marketing_preference: boolean | null;
   consent_sms: Generated<boolean>;
   consent_marketing: Generated<boolean>;
-  tags: string[] | null;
+  tags: Generated<string[]>;
   internal_note: string | null;
   created_at: Generated<Date>;
   tafsili_no: Generated<number>;
@@ -586,8 +586,8 @@ export interface InboxMessageTable {
  */
 export interface FiscalYearTable {
   id: number;
-  starts_on: Date;
-  ends_on: Date;
+  starts_on: string;
+  ends_on: string;
   /** پیش‌فرض `'open'` در دیتابیس. */
   status: Generated<string>;
 }
@@ -813,7 +813,7 @@ export interface ChequeEventTable {
   cheque_id: string;
   seq: number;
   action: string;
-  from_status: string | null;
+  from_status: string;
   to_status: string;
   occurred_on: string;
   amount: string;

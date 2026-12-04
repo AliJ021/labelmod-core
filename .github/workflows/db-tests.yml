@@ -76,6 +76,9 @@ jobs:
       - name: اجرای مهاجرت‌ها و بارگذاری داده مرجع
         run: ./ops/db.sh migrate && ./ops/db.sh seed
 
+      - name: تطبیق ساختار نهایی پایگاه با مهاجرت‌ها
+        run: python3 ops/schema-snapshot.py
+
       # db.sh test خودش یک دیتابیس یک‌بارمصرف می‌سازد و در پایان پاک می‌کند
       - name: تست‌های مالی — سناریوی طلایی، حالت لبه‌ای، همزمانی
         run: ./ops/db.sh test
