@@ -27,8 +27,8 @@ export function FullReturnApprovals({branchId}:{branchId:string}) {
   return <section className="solid pad stack"><h3>تأیید ابطال فاکتور فروشگاه</h3>
     <button type="button" className="btn" disabled={!branchId||busy} onClick={()=>void load()}>نمایش درخواست‌ها</button>
     <p role="status">{message}</p>
-    {items.map(r=><button type="button" className="btn" disabled={busy} key={r.id} onClick={()=>{select(r);setReason("");}}>فاکتور {r.number} · {r.actor} · {toman(BigInt(r.details.amount))} تومان</button>)}
-    {selected&&<section className="stack"><h4>فاکتور {selected.number}</h4>
+    {items.map(r=><div className="stack" key={r.id}><button aria-expanded={selected?.id === r.id} type="button" className="btn" disabled={busy} onClick={()=>{select(r);setReason("");}}>فاکتور {r.number} · {r.actor} · {toman(BigInt(r.details.amount))} تومان</button>
+    {selected && selected.id === r.id&&<section className="stack"><h4>فاکتور {selected.number}</h4>
       <ul>{selected.details.lines.map(l=><li key={l.line}>{l.product} · {l.sku} · {l.qty} عدد · {l.restock?(l.condition==="defective"?"بازگشت به موجودی معیوب":"بازگشت به موجودی"):"بدون بازگشت به موجودی"}</li>)}</ul>
       <p>مقصد بازپرداخت · {selected.details.split?.legs.map(l=>l.method+" "+toman(BigInt(l.amount))+" تومان").join("، ")??selected.details.method??"بدون روش ثبت‌شده"}</p>
       {selected.details.note&&<p>{selected.details.note}</p>}
@@ -36,5 +36,6 @@ export function FullReturnApprovals({branchId}:{branchId:string}) {
       <div className="row"><button type="button" className="btn btn--primary" disabled={busy||reason.trim().length<3} onClick={()=>void decide("approved")}>تأیید این ترکیب</button>
       <button type="button" className="btn" disabled={busy||reason.trim().length<3} onClick={()=>void decide("rejected")}>رد درخواست</button></div>
     </section>}
+    </div>)}
   </section>;
 }

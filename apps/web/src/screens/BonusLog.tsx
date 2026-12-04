@@ -5,6 +5,7 @@ import { ResultState } from "../components/ResultState.tsx";
 import { BonusStatus, BonusTimeline } from "../components/BonusParts.tsx";
 import { Pager } from "../components/WithdrawalHistory.tsx";
 import { Button, Field, Segmented } from "../components/ui/Controls.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Money } from "../components/ui/Money.tsx";
 import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
@@ -38,6 +39,7 @@ import { checkText, PAGE_SIZE, REASON_MAX, tomanDraft } from "../lib/withdrawals
 export function BonusLog({ currentUserId, write, writeState }: { currentUserId: string; write: Verdict; writeState: "loading" | "ready" | "degraded" }) {
   const [pageText, setPage] = useUrlState("personnel.bnlPage", "1");
   const [selected, setSelected] = useUrlState("personnel.bnl");
+  const inline = useInlineDetail(selected);
   const [ownerId, setOwnerId] = useUrlState("personnel.bnlOwner", "");
   const [filter, setFilter] = useUrlState("personnel.bnlStatus", "all");
   const page = Math.max(1, Math.floor(Number(pageText)) || 1);
@@ -151,7 +153,7 @@ export function BonusLog({ currentUserId, write, writeState }: { currentUserId: 
         : list.error ? <ResultState kind="error" title={list.error instanceof ApiError ? list.error.message : "دریافت دفتر پاداش ممکن نشد."}
             reference={list.error instanceof ApiError ? list.error.correlationId : null} actionLabel="تلاش دوباره" onAction={() => setReload(v => v + 1)} />
         : list.data ? <>
-          <DataTable caption="دفتر پاداش پرسنل" columns={columns} rows={list.data.items} rowKey={r => r.id} stack
+          <DataTable expandedRow={inline.expandedRow} caption="دفتر پاداش پرسنل" columns={columns} rows={list.data.items} rowKey={r => r.id} stack
             empty={page > 1 ? { title: "این صفحه خالی است." } : { title: "هنوز پاداشی ثبت نشده است." }}
             rowActions={r => <button type="button" className="link" aria-pressed={selected === r.id}
               aria-label={`جزئیات و بررسی پاداش ${r.owner.name}، ${formatJalaliMoment(r.createdAt)}`}
@@ -159,8 +161,8 @@ export function BonusLog({ currentUserId, write, writeState }: { currentUserId: 
           <Pager page={page} total={list.data.total} label="صفحه‌بندی دفتر پاداش" onPage={p => setPage(String(p))} />
         </> : null}
     </Solid>
-    {selected ? <BonusInspector key={selected} currentUserId={currentUserId} id={selected} write={write} writeState={writeState}
-      onClose={() => setSelected("")} onDecided={() => setReload(v => v + 1)} /> : null}
+    {inline.render(selected ? <BonusInspector key={selected} currentUserId={currentUserId} id={selected} write={write} writeState={writeState}
+      onClose={() => setSelected("")} onDecided={() => setReload(v => v + 1)} /> : null)}
   </div>;
 }
 

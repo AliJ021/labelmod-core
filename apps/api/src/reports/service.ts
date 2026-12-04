@@ -464,7 +464,7 @@ export class ReportService {
     };
   }
 
-  async valuation(warehouseId?: string | undefined): Promise<ValuationRow[]> {
+  async valuation(warehouseId?: string, branchId?: string): Promise<ValuationRow[]> {
     // رزرو فقط ظرفیت فروش را کم می‌کند؛ بهای واحد و ارزش همچنان از موجودی فیزیکی‌اند.
     // برخلاف گزارش قدیمی، ردیفِ صرفاً رزروشده هم باید برای رسیدگی دیده شود.
     const r = await sql<{
@@ -483,7 +483,7 @@ export class ReportService {
     }>`SELECT w.id AS warehouse_id, w.name AS warehouse_name, v.id AS variation_id,
               v.sku, p.name_internal AS product_name, v.color, v.size,
               b.on_hand::text, b.reserved::text,
-              (CASE WHEN w.is_active AND w.kind IN ('store','stock','outlet')
+              (CASE WHEN p.status='active' AND v.status='active' AND w.is_active AND w.kind IN ('store','stock','outlet')
                 THEN greatest(b.on_hand-b.reserved,0) ELSE 0 END)::platform.qty::text AS available,
               b.total_value::text,
               (CASE WHEN b.on_hand>0 THEN round(b.total_value/b.on_hand) ELSE NULL END)::text AS unit_cost
@@ -492,6 +492,7 @@ export class ReportService {
          JOIN catalog.variation v ON v.id=b.variation_id
          JOIN catalog.product p ON p.id=v.product_id
         WHERE (${warehouseId ?? null}::uuid IS NULL OR b.warehouse_id=${warehouseId ?? null}::uuid)
+          AND (${branchId ?? null}::uuid IS NULL OR w.branch_id=${branchId ?? null}::uuid)
           AND (b.on_hand<>0 OR b.total_value<>0 OR b.reserved<>0)
         ORDER BY w.name,p.name_internal,v.color,v.size`
       .execute(this.#db);

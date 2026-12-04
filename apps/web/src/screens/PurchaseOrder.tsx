@@ -27,6 +27,7 @@ import { SectionHeader } from "../components/ui/PageHeader.tsx";
 import { StatusBadge } from "../components/ui/Status.tsx";
 import { Money } from "../components/ui/Money.tsx";
 import { formatQty } from "../lib/format.ts";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { ApiError } from "../lib/api.ts";
 import { ActionKeys, actionFor } from "../lib/action-key.ts";
@@ -92,6 +93,7 @@ export function PurchaseOrder() {
 
   const [list, setList] = useState<OrderSummary[]>([]);
   const [order, setOrder] = useState<Order | null>(null);
+  const inline = useInlineDetail(order?.id);
 
   const [barcode, setBarcode] = useState("");
   const [qty, setQty] = useState("1");
@@ -282,7 +284,7 @@ export function PurchaseOrder() {
         {list.length === 0 ? (
           <p className="empty">هنوز سفارشی ثبت نشده.</p>
         ) : (
-          <div className="po-table"><DataTable<OrderSummary>
+          <div className="po-table"><DataTable<OrderSummary> expandedRow={inline.expandedRow}
             caption="سفارش‌های خرید"
             stack
             rows={list}
@@ -294,7 +296,7 @@ export function PurchaseOrder() {
                 className="icon-button invoice-icon"
                 aria-label={`باز کن ${o.number ?? "پیش‌نویس"}`}
                 title="باز کن"
-                onClick={() => void load(o.id)}
+                aria-expanded={order?.id === o.id} onClick={() => order?.id === o.id ? setOrder(null) : void load(o.id)}
                 disabled={busy}
               >
                 <Icon name="chevron" size="sm" />
@@ -316,7 +318,7 @@ export function PurchaseOrder() {
         </p>
       ) : null}
 
-      {order ? (
+      {inline.render(order ? (
         <Solid as="section" className="pad stack" style={{ gap: "var(--s-3)" }}>
           <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
             <h3 style={{ margin: 0, flex: "1 1 auto" }}>
@@ -489,7 +491,7 @@ export function PurchaseOrder() {
             </div>
           ) : null}
         </Solid>
-      ) : null}
+      ) : null)}
 
     </div>
   );

@@ -84,9 +84,7 @@ export function Backups() {
           {permissions.has("download")&&<a className="btn" href={`/api/backups/${b.id}/download`}>دانلود بکاپ</a>}
           {status.restoreEnabled !== false && permissions.has("restore")&&<button className="btn" type="button" disabled={busy||active||unavailable||!!status?.needsRecovery} onClick={()=>{setSelected(b.manifest);setConfirmed(false);setPassword("");setCode("");operation.current=null;}}>بررسی برای بازیابی</button>}
         </div></>:<><StatusBadge state="failed" label="غیرقابل استفاده" /><p role="alert">این بکاپ امضای معتبر ندارد و قابل استفاده نیست.</p></>}
-      </li>)}</ul>}
-      </section>
-      {selected&&<form className="solid pad operations-section backup-confirm" aria-labelledby="backup-confirm-title" onSubmit={e=>{e.preventDefault();void restore();}}>
+      {selected && selected.id === b.manifest?.id && b.valid &&<form className="solid pad operations-section backup-confirm" aria-labelledby="backup-confirm-title" onSubmit={e=>{e.preventDefault();void restore();}}>
         <h2 id="backup-confirm-title" className="section-title" ref={confirmation} tabIndex={-1}>تأیید بازیابی همین بکاپ</h2><p>زمان انتخاب‌شده: <strong>{date(selected.createdAt)}</strong></p>
         <p>فاکتورها، دریافت‌ها، موجودی، مشتریان و تنظیمات ثبت‌شده پس از این زمان در نسخهٔ بازیابی‌شده وجود نخواهند داشت. قبل از جایگزینی، نسخهٔ بازگشت تازه گرفته می‌شود؛ نشست‌ها باطل می‌شوند و اتصال‌های بیرونی تا بررسی مدیر متوقف می‌مانند.</p>
         <p>رمزها، عوامل دوم و مجوزهای جاریِ کاربران موجود حفظ می‌شوند؛ رمز یا دسترسی لغوشده دوباره فعال نمی‌شود. دستگاه‌های صندوق نیازمند تأیید دوباره خواهند بود.</p>
@@ -98,6 +96,9 @@ export function Backups() {
         </div>
         <div className="operations-actions"><Button variant="danger" type="submit" disabled={!confirmed||!password||!code||busy||active||unavailable||!!status.needsRecovery}>تأیید و شروع بازیابی</Button><Button disabled={busy} onClick={()=>{setSelected(null);setPassword("");setCode("");}}>انصراف</Button></div>
       </form>}
+      </li>)}</ul>}
+      </section>
+
       <section className="solid pad operations-section"><SectionHeader title="تاریخچهٔ بازیابی" description="وضعیت هر درخواست و شناسهٔ پیگیری آن؛ وجود بکاپ به‌تنهایی به معنای آزموده‌شدن بازیابی نیست." />
       {status.jobs.length?<ul className="operations-list">{status.jobs.map(j=><li key={j.id} className="operations-entry"><div className="operations-entry-head"><StatusBadge state={phaseState(j.phase)} label={phases[j.phase]??"وضعیت ناشناخته؛ با مدیر سامانه بررسی کنید"}/><span className="muted small">{date(j.updatedAt)}</span></div><small className="muted break-anywhere">شناسهٔ پیگیری: <Ltr>{j.id}</Ltr></small>{j.error&&<p className="operations-error" role="alert">{j.error}</p>}{j.safetyBackupId&&<p>بکاپ بازگشت جداگانه ثبت شده است.</p>}</li>)}</ul>:<ResultState title="عملیات بازیابی ثبت نشده است."/>}</section>
     </>}

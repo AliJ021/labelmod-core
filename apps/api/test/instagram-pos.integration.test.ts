@@ -158,6 +158,26 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
     disposable?.drop();
   });
 
+  test("Instagram POS attribution keeps the actor, branch and channel permissions", async () => {
+    const roster = await call("GET", "/pos/sellers?branchId=" + BRANCH + "&channel=instagram", u.op);
+    assert.equal(roster.statusCode, 200, roster.body);
+    assert.ok(roster.json().sellers.some((s: {id:string}) => s.id === ids[u.c1]));
+    assert.ok(!roster.json().sellers.some((s: {id:string}) => s.id === ids[u.far]));
+    assert.equal((await call("GET", "/pos/sellers?branchId=" + BRANCH, u.op)).statusCode, 403);
+    const created = await call("POST", "/invoices", u.op, {branchId: BRANCH, warehouseId: STORE_WH, channel: "instagram", sellerId: ids[u.c1]}, key());
+    assert.equal(created.statusCode, 201, created.body);
+    const {id} = created.json();
+    const update = (who: string, seller: string) => call("PATCH", "/invoices/" + id + "/seller", who, {sellerId: ids[seller]});
+    assert.ok((await update(u.op2, u.admin)).statusCode >= 400);
+    assert.ok((await update(u.op, u.far)).statusCode >= 400);
+    const changed = await update(u.op, u.admin);
+    assert.equal(changed.statusCode, 200, changed.body);
+    assert.equal(changed.json().sellerId, ids[u.admin]);
+    assert.equal(changed.json().createdBy, ids[u.op]);
+    assert.equal(changed.json().shiftId, null);
+    assert.equal((await call("GET", "/pos/sellers?branchId=" + BRANCH, u.op)).statusCode, 403);
+  });
+
   test("اپراتور: کانال را سرور می‌گذارد، بی شیفت؛ نقد و کارت‌خوان رد؛ مانده نهایی نمی‌شود؛ ترکیبی کامل نهایی می‌شود", async () => {
     const v = await variation(5);
     // اپراتور «pos» هم بفرستد، سرور «instagram» می‌گذارد: کانال تصمیم کلاینت نیست.

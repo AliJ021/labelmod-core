@@ -233,7 +233,8 @@ export const catalog = {
   setVariationStatus: (
     id: string,
     status: "active" | "paused" | "preorder" | "archived",
-  ) => api.patch<{ ok: boolean }>(`/variations/${id}/status`, { status }),
+    expectedStatus?: "active" | "paused",
+  ) => api.patch<{ ok: boolean }>(`/variations/${id}/status`, { status, expectedStatus }),
 
   amendVariation: (id: string, input: { color?: string; size?: string }) =>
     api.patch<{ ok: boolean }>(`/variations/${id}`, input),

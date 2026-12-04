@@ -45,7 +45,7 @@ import { clampCount, queueAddMessage, queueItemsForProduct, type QueueItem } fro
 import { normalizeDigits } from "../lib/settings-value.ts";
 import { ResultState } from "../components/ResultState.tsx";
 import { useLatestQuery } from "../lib/use-latest-query.ts";
-import { ApiError } from "../lib/api.ts";
+import { api, ApiError } from "../lib/api.ts";
 import { ActionKeys, actionFor } from "../lib/action-key.ts";
 import { rialFromTomanInput, toman } from "../lib/money.ts";
 import { pos } from "../lib/pos.ts";
@@ -563,6 +563,9 @@ function ProductDetail({
   initialNote?: string | null;
 }) {
   const [statusBusy, setStatusBusy] = useState(false);
+  const loadManage = useCallback((signal: AbortSignal) =>
+    api.get<{verdict: string}>("/auth/can?operation=catalog.manage", {signal}), []);
+  const canManage = useLatestQuery({key: "catalog.manage", load: loadManage}).data?.verdict === "allow";
   const [editingName, setEditingName] = useState(false);
   const [product, setProduct] = useState<Product | null>(null);
   const tabsId = useTabsId();
@@ -596,6 +599,25 @@ function ProductDetail({
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function toggleSale(variation: Variation) {
+    if (!canManage || statusBusy || product?.status !== "active" ||
+        (variation.status !== "active" && variation.status !== "paused")) return;
+    const target = variation.status === "active" ? "paused" : "active";
+    setStatusBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      await catalog.setVariationStatus(variation.id, target, variation.status);
+      setVariations(rows => rows.map(row => row.id === variation.id ? {...row, status: target} : row));
+      setNote(`فروش ${variation.sku} ${target === "active" ? "فعال" : "متوقف"} شد.`);
+    } catch (err) {
+      await load();
+      setError(message(err));
+    } finally {
+      setStatusBusy(false);
+    }
+  }
 
   function toggle(id: string) {
     setPicked((prev) => {
@@ -719,7 +741,12 @@ function ProductDetail({
                         </>
                       )}
                     </td>
-                    <td>{VARIATION_STATUS[v.status] ?? v.status}</td>
+                    <td>{VARIATION_STATUS[v.status] ?? v.status}
+                      {canManage && product.status === "active" && (v.status === "active" || v.status === "paused") &&
+                        <button type="button" className="btn btn--quiet btn--small" disabled={statusBusy}
+                          aria-label={`${v.status === "active" ? "توقف فروش" : "فعال‌کردن فروش"} ${v.sku}`}
+                          onClick={() => void toggleSale(v)}>{v.status === "active" ? "توقف فروش" : "فعال‌کردن فروش"}</button>}
+                    </td>
                     <td>
                       <button
                         type="button"
@@ -831,26 +858,92 @@ function ProductNameEditor({ product, onCancel, onSaved }: {
   </Solid>;
 }
 
-function AttributeInput({kind,value,suggested,onChange,onSaved,onError}:{
-  kind:"color"|"size";value:string;suggested:string[];onChange:(v:string)=>void;onSaved:()=>void;onError:(msg:string)=>void
-}) {
-  const [saving,setSaving]=useState(false);
-  const label=kind==="color"?"رنگ":"سایز";
-  const parts=value.split(/[,،;؛\n]/);
-  const last=parts.pop()?.trim()??"";
-  const prefix=parts.map(s=>s.trim()).filter(Boolean);
-  const canon=(s:string)=>s.toLowerCase().replaceAll("ي","ی").replaceAll("ك","ک");
-  const list=suggested.filter(s=>!prefix.some(p=>canon(p)===canon(s)) && canon(s).startsWith(canon(last))).slice(0,12);
-  const add=(s:string)=>onChange([...new Set([...prefix,s])].join("، ")+"، ");
-  async function save() {
-    if(saving || !last)return;
-    setSaving(true);
-    try {await catalog.saveAttribute(kind,last);add(last);onSaved();}catch(e){onError(message(e));}finally{setSaving(false);}
+const LETTER_SIZES = ["S", "M", "L", "XL", "XXL", "XXXL", "XXXXL", "XXXXXL"];
+const NUMBER_SIZES = Array.from({ length: 31 }, (_, i) => String(i + 30));
+
+function termKey(value: string) {
+  return value.trim().toLowerCase().replaceAll("ي", "ی").replaceAll("ك", "ک")
+    .replace(/[۰-۹]/g, c => String(c.charCodeAt(0) - 0x6f0))
+    .replace(/[٠-٩]/g, c => String(c.charCodeAt(0) - 0x660));
+}
+
+function uniqueTerms(values: string[]) {
+  const terms = new Map<string, string>();
+  for (const value of values) {
+    const key = termKey(value);
+    if (key && !terms.has(key)) terms.set(key, value.trim());
   }
-  return <div><label>{label}‌ها<input value={value} onChange={e=>onChange(e.target.value)} placeholder={kind==="color"?"مثلاً استخوانی":"مثلاً XL"}/></label>
-    <div className="row wrap" aria-label={"پیشنهادهای "+label}>{list.map(term=><button key={term} type="button" className="btn btn--small" onClick={()=>add(term)}>{term}</button>)}
-      {last && !suggested.some(s=>canon(s)===canon(last)) && <button type="button" className="btn btn--small" disabled={saving||last.length>64} onClick={()=>void save()}>ذخیرهٔ «{last}» برای کالاهای بعد</button>}
-    </div></div>;
+  return [...terms.values()];
+}
+
+type AttributeKind = "color" | "size";
+type SizeGroup = "letter" | "number";
+const sizeGroups: ReadonlyArray<{id: SizeGroup; label: string}> = [
+  {id: "letter", label: "S تا XXXXXL"},
+  {id: "number", label: "۳۰ تا ۶۰"},
+];
+
+function catalogSpelling(value: string, suggestions: string[]) {
+  const key = termKey(value);
+  return suggestions.find(term => termKey(term) === key) ?? value.trim();
+}
+
+function AttributeInput({kind, value, suggested, onChange, onSave, disabled}: {
+  kind: AttributeKind;
+  value: string;
+  suggested: string[];
+  onChange: (value: string) => void;
+  onSave: (kind: AttributeKind, term: string) => Promise<boolean>;
+  disabled: boolean;
+}) {
+  const [group, setGroup] = useState<SizeGroup>("letter");
+  const label = kind === "color" ? "رنگ" : "سایز";
+  const parts = value.split(/[,،;؛\n]/);
+  const query = parts.pop() ?? "";
+  const selected = uniqueTerms(parts);
+  const chosen = new Set(selected.map(termKey));
+  const saved = new Map(suggested.map(term => [termKey(term), term]));
+  const standard = new Set([...LETTER_SIZES, ...NUMBER_SIZES].map(termKey));
+  const custom = suggested.filter(term => !standard.has(termKey(term)));
+  const groups = {letter: LETTER_SIZES, number: NUMBER_SIZES};
+  const pool = kind === "color" ? suggested : [
+    ...groups[group].map(term => saved.get(termKey(term)) ?? term),
+    ...(query.trim() ? custom : []),
+  ];
+  const matches = uniqueTerms(pool).filter(term => !chosen.has(termKey(term)) && termKey(term).startsWith(termKey(query)));
+  const update = (terms: string[], pending = "") => onChange([...uniqueTerms(terms), pending].join("،"));
+  const add = (term: string) => update([...selected, catalogSpelling(term, [...suggested, ...pool])]);
+  async function save() {
+    if (await onSave(kind, query.trim())) add(query);
+  }
+
+  return <fieldset className="attr-picker" disabled={disabled}>
+    <legend>{label}‌ها</legend>
+    {kind === "size" && <div className="row wrap" role="group" aria-label="گروه سایز">
+      {sizeGroups.map(g =>
+        <button key={g.id} type="button" className="btn btn--small" aria-pressed={group === g.id}
+          onClick={() => { setGroup(g.id); update(selected); }}>{g.label}</button>)}
+    </div>}
+    {selected.length > 0 && <div className="row wrap" aria-label={label + "‌های انتخاب‌شده"}>
+      {selected.map(term => <button key={termKey(term)} type="button" className="attr-chip" aria-label={`حذف ${label} ${term}`}
+        onClick={() => update(selected.filter(value => termKey(value) !== termKey(term)), query)}>
+        <bdi>{term}</bdi><span aria-hidden="true">×</span>
+      </button>)}
+    </div>}
+    <input aria-label={label + "‌ها"} value={query} onChange={e => update(selected, e.target.value)}
+      placeholder={kind === "color" ? "مثلاً استخوانی" : "مثلاً XL"} onKeyDown={e => {
+        if (e.key === "Enter" && !e.nativeEvent.isComposing && query.trim()) {
+          e.preventDefault();
+          add(query);
+        }
+      }}/>
+    <div className="row wrap" role="group" aria-label={"پیشنهادهای " + label}>
+      {(kind === "color" ? matches.slice(0, 12) : matches).map(term =>
+        <button key={termKey(term)} type="button" className="btn btn--small" onClick={() => add(term)}>{term}</button>)}
+      {query.trim() && !saved.has(termKey(query)) && !chosen.has(termKey(query)) &&
+        <button type="button" className="btn btn--small" disabled={query.trim().length > 64} onClick={() => void save()}>ذخیرهٔ «{query.trim()}» برای کالاهای بعد</button>}
+    </div>
+  </fieldset>;
 }
 
 function VariationBuilder({
@@ -869,14 +962,31 @@ function VariationBuilder({
   const terms=useLatestQuery({key:"catalog-attribute-terms",version,load:loadTerms});
   const [busy, setBusy] = useState(false);
 
+  async function saveTerm(kind: AttributeKind, term: string) {
+    if (busy) return false;
+    setBusy(true);
+    try {
+      await catalog.saveAttribute(kind, term);
+      refreshTerms(n => n + 1);
+      return true;
+    } catch (error) {
+      onError(message(error));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
     try {
+      const colorTerms = (terms.data ?? []).filter(term => term.kind === "color").map(term => term.label);
+      const sizeTerms = [...(terms.data ?? []).filter(term => term.kind === "size").map(term => term.label), ...LETTER_SIZES, ...NUMBER_SIZES];
       const r = await catalog.generateVariations(productId, {
-        colors: splitList(colors),
-        sizes: splitList(sizes),
+        colors: uniqueTerms(splitList(colors).map(value => catalogSpelling(value, colorTerms))),
+        sizes: uniqueTerms(splitList(sizes).map(value => catalogSpelling(value, sizeTerms))),
       });
       onDone(
         `${r.createdCount} تنوع ساخته شد` +
@@ -899,10 +1009,10 @@ function VariationBuilder({
         برای هر ترکیب رنگ و سایز یک بارکد ساخته می‌شود. می‌توانید چند مقدار را با ویرگول جدا کنید.
       </p>
       <form onSubmit={submit} className="stack">
-        {(["color","size"] as const).map(kind=><AttributeInput key={kind} kind={kind}
+        {(["color","size"] as const).map(kind=><AttributeInput key={kind} kind={kind} disabled={busy}
           suggested={(terms.data??[]).filter(t=>t.kind===kind).map(t=>t.label)}
           value={kind==="color"?colors:sizes} onChange={kind==="color"?setColors:setSizes}
-          onSaved={()=>refreshTerms(n=>n+1)} onError={onError}/>)}
+          onSave={saveTerm}/>)}
         {!!terms.error&&<p role="status">پیشنهادها دریافت نشدند. رنگ و سایز را می‌توانید بنویسید.</p>}
         <button type="submit" className="btn btn--primary" disabled={busy}>
           {busy ? "در حال ساخت…" : "ساخت ترکیب‌ها"}

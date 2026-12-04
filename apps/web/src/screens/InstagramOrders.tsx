@@ -36,6 +36,7 @@ import { Solid } from "../components/Glass.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
 import { StatusBadge } from "../components/ui/Status.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Button, Field } from "../components/ui/Controls.tsx";
 import { FilterBar } from "../components/ui/FilterBar.tsx";
@@ -173,6 +174,7 @@ export function InstagramOrders({ actorId, access }: { actorId: string; access: 
   const status = STATUSES.includes(statusParam as OrderStatus) ? statusParam as OrderStatus : null;
   const attention = attentionParam === "1";
   const orderId = UUID.test(orderParam) ? orderParam : null;
+  const inline = useInlineDetail(orderId);
   const page = /^[1-9]\d{0,3}$/.test(pageParam) ? Number(pageParam) : 1;
 
   const [searchDraft, setSearchDraft] = useState("");
@@ -234,14 +236,15 @@ export function InstagramOrders({ actorId, access }: { actorId: string; access: 
     {manage === "allow" && ((createParam === "1" && legacyCreate) || createOp.pending || createOp.storageError) ? <CreateOrder op={createOp}
       onCancel={() => setParams({ create: "" })}
       onCreated={id => { setParams({ create: "", order: id }); reload(); }} /> : null}
-    <OrdersList load={list} page={page} selected={orderId} searching={search !== null}
+    <OrdersList expandedRow={inline.expandedRow} load={list} page={page} selected={orderId} searching={search !== null}
       onSelect={id => setParams({ order: id ?? "", create: "" })} onPage={p => setParams({ page: p === 1 ? "" : String(p) })} onRetry={reload} />
-    {orderId ? <OrderPanel key={orderId} id={orderId} actorId={actorId} manage={manage} verify={verify} onRetryAccess={access.retry}
-      onClose={() => setParams({ order: "" })} onChanged={reload} /> : null}
+    {inline.render(orderId ? <OrderPanel key={orderId} id={orderId} actorId={actorId} manage={manage} verify={verify} onRetryAccess={access.retry}
+      onClose={() => setParams({ order: "" })} onChanged={reload} /> : null)}
   </div>;
 }
 
-function OrdersList({ load, page, selected, searching, onSelect, onPage, onRetry }: {
+function OrdersList({ expandedRow, load, page, selected, searching, onSelect, onPage, onRetry }: {
+  expandedRow: ReturnType<typeof useInlineDetail>["expandedRow"];
   load: Load<OrdersPage>; page: number; selected: string | null; searching: boolean;
   onSelect: (id: string | null) => void; onPage: (p: number) => void; onRetry: () => void;
 }) {
@@ -265,7 +268,7 @@ function OrdersList({ load, page, selected, searching, onSelect, onPage, onRetry
         ? <ResultState kind="error" title="سفارش‌ها خوانده نشد" reference={load.reference}
             description={`${load.message} این به معنای «سفارشی نیست» نیست.`} actionLabel="تلاش دوباره" onAction={onRetry} />
         : <>
-            <DataTable caption="سفارش‌های اینستاگرام" columns={columns} rows={load.data.orders} rowKey={r => r.id} stack
+            <DataTable expandedRow={expandedRow} caption="سفارش‌های اینستاگرام" columns={columns} rows={load.data.orders} rowKey={r => r.id} stack
               rowActions={r => <Button variant="quiet" aria-pressed={r.id === selected} aria-label={`جزئیات ${r.orderNo}`}
                 onClick={() => onSelect(r.id === selected ? null : r.id)}>جزئیات</Button>}
               empty={{ title: "سفارشی نیست.", description: searching ? "عبارت دیگری را جست‌وجو کنید." : "سفارش قدیمی‌ای در این فهرست نیست؛ فروش تازه از صندوق ثبت می‌شود." }} />

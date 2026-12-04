@@ -265,12 +265,13 @@ export function registerProductRoutes(
     const body = z
       .object({
         status: z.enum(["active", "paused", "preorder", "archived"]),
+        expectedStatus: z.enum(["active", "paused"]).optional(),
         reason: optionalText(200),
       })
       .parse(req.body);
     await requireForSession(db, s, "catalog.manage");
 
-    await products.setVariationStatus(id, body.status, body.reason ?? null, s.userId);
+    await products.setVariationStatus(id, body.status, body.reason ?? null, s.userId, body.expectedStatus);
     return { ok: true };
   });
 

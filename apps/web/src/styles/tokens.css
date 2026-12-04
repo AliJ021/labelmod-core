@@ -80,7 +80,7 @@
   /* ════ لایهٔ مستقل از تم ════════════════════════════════════════ */
 
   /* ── خانوادهٔ قلم ─────────────────────────────────────────────── */
-  --font-sans: Vazirmatn, "Segoe UI", system-ui, sans-serif;
+  --font-sans: var(--panel-typeface, Vazirmatn), Vazirmatn, "Segoe UI", system-ui, sans-serif;
   /* عدد مالی و شناسه: مونو اول تا ستون نرقصد. */
   --font-num: "IBM Plex Mono", Vazirmatn, ui-monospace, monospace;
 

@@ -633,9 +633,9 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
    */
   const [staff, setStaff] = useState<{key:string; names:{id:string;name:string}[]; selected:string} | null>(null);
   useEffect(() => {
-    if (instagram || !shift) return;
+    if (!shift) return;
     const abort = new AbortController();
-    void api.get<{ sellers:{id:string;name:string}[]; sessionId:string }>(`/pos/sellers?branchId=${shift.branchId}`, {signal:abort.signal})
+    void api.get<{ sellers:{id:string;name:string}[]; sessionId:string }>(`/pos/sellers?branchId=${shift.branchId}${instagram ? "&channel=instagram" : ""}`, {signal:abort.signal})
       .then(({sellers, sessionId}) => {
         if (abort.signal.aborted) return;
         const key = `pos-seller:${sessionId}:${shift.id}`;
@@ -649,12 +649,12 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const invoiceSellerName = invoice?.sellerName ?? (!invoice?.sellerId || invoice.sellerId === invoice.createdBy ? invoice?.createdByName : null);
   const sellerInRoster = currentStaff?.names.some(person => person.id === displayedSellerId);
   const sellerForDraft = useCallback(() => {
-    if (instagram || !shift) return undefined;
+    if (!shift) return undefined;
     if (currentStaff) return currentStaff.selected === actorId ? undefined : currentStaff.selected;
     if (Object.keys(sessionStorage).some(k => k.startsWith("pos-seller:") && k.endsWith(`:${shift.id}`)))
       throw new Error("انتخاب ثبت‌کنندهٔ این شیفت در حال بازیابی است. پس از نمایش نام دوباره تلاش کنید.");
     return undefined;
-  }, [instagram, shift, currentStaff, actorId]);
+  }, [shift, currentStaff, actorId]);
   async function changeSeller(id: string) {
     if (!currentStaff || busy) return;
     const remember = () => {

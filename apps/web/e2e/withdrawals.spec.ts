@@ -295,10 +295,10 @@ test.describe("دفتر برداشت پرسنل (مدیر کل)", () => {
     await expect(dialog.locator(".settings-facts > div").filter({ hasText: "مبلغ اصلاح‌شده" }).locator(".money-digits")).toHaveText("101٫1");
     await dialog.getByRole("button", { name: "ثبت اصلاح" }).click();
     await expect(page.getByRole("status").filter({ hasText: "اصلاح ثبت شد" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "دفتر برداشت پرسنل", exact: true }).getByText("101٫1", { exact: true })).toBeVisible();
+    await expect(page.getByRole("table", { name: "دفتر برداشت پرسنل", exact: true }).locator(":scope > tbody > tr:not(.ui-table-detail)").getByText("101٫1", { exact: true })).toBeVisible();
     await expect(page.getByRole("region", { name: `تاریخچهٔ برداشت ${GM.name}`, exact: true }).getByText("101٫1", { exact: true })).toBeVisible();
     await page.goto(`/?page=personnel&personnel.tab=withdrawals&personnel.wd=${W1}`);
-    await expect(page.getByRole("region", { name: "برداشت‌های من", exact: true }).getByText("101٫1", { exact: true })).toBeVisible();
+    await expect(page.getByRole("table", { name: "برداشت‌های من", exact: true }).locator(":scope > tbody > tr:not(.ui-table-detail)").getByText("101٫1", { exact: true })).toBeVisible();
     await expect(page.getByRole("region", { name: "تاریخچهٔ نسخه‌های این برداشت", exact: true }).getByText("101٫1", { exact: true })).toBeVisible();
     await expect(page.getByRole("region", { name: "تاریخچهٔ برداشت", exact: true }).locator(".section-description .money-digits")).toHaveText("101٫1");
   });

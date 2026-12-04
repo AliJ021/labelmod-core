@@ -1,8 +1,14 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
+  resolve: { alias: {
+    "panel-type.css": fileURLToPath(new URL(existsSync(new URL("./src/assets/fonts/Digikala-variable.woff2", import.meta.url))
+      ? "./src/styles/panel-type.css" : "./src/styles/fonts.css", import.meta.url)),
+  } },
   server: {
     port: 5173,
     // در توسعه، API روی ۳۰۰۰ است. Proxy یعنی مرورگر همه‌چیز را هم‌مبدأ

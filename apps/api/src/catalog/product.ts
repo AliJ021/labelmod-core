@@ -533,8 +533,15 @@ export class ProductService {
     status: "active" | "paused" | "preorder" | "archived",
     reason: string | null,
     actorId: string,
+    expectedStatus?: string,
   ): Promise<void> {
     await this.#db.transaction().execute(async (trx) => {
+      if (expectedStatus !== undefined) {
+        const variation = await trx.selectFrom("catalog.variation").select("status")
+          .where("id", "=", id).forUpdate().executeTakeFirst();
+        if (!variation) throw new CatalogError("variation_not_found", "تنوع یافت نشد.", 404);
+        if (variation.status !== expectedStatus) throw new CatalogError("variation_status_changed", "وضعیت این سایز تغییر کرده است. وضعیت تازه را بررسی کنید.", 409);
+      }
       await setActor(trx, actorId);
       await sql`SELECT catalog.set_variation_status(${id}::uuid, ${status}, ${reason})`.execute(
         trx,

@@ -270,9 +270,9 @@ export const reports = {
   profitByProduct: (p: Period, opts?: RequestOptions, limit = 50) =>
     api.get<{ rows: ProfitRow[] }>(`/reports/profit-by-product?${qs(p, { limit })}`, opts),
 
-  valuation: (warehouseId?: string, opts?: RequestOptions) =>
+  valuation: (scopeQuery: string, opts?: RequestOptions) =>
     api.get<{ rows: ValuationRow[] }>(
-      `/reports/inventory-valuation${warehouseId ? `?warehouseId=${encodeURIComponent(warehouseId)}` : ""}`, opts,
+      `/reports/inventory-valuation${scopeQuery ? `?${scopeQuery}` : ""}`, opts,
     ),
 
   lowStock: (scope: { branchId?: string | undefined; warehouseId?: string | undefined; page?: number | undefined }, opts?: RequestOptions) => {

@@ -46,6 +46,19 @@ test.describe("فهرست رسیدهای خرید (طرح ۱۰)", () => {
       supplierPayable: "0", thirdPartyPayable: "0", lines: [], charges: [] };
     await table.getByRole("button", { name: "باز کن پیش‌نویس" }).click();
     await expect.poll(() => api.calls).toContain("GET /receipts/r3");
+    const toggle = table.getByRole("button", { name: "باز کن پیش‌نویس" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const detail = toggle.locator("xpath=ancestor::tr[1]/following-sibling::tr[1]");
+    await expect(detail).toHaveClass("ui-table-detail");
+    await expect(detail.locator("section").first()).toBeVisible();
+    api.defaults["GET /receipts/r1"] = { ...api.defaults["GET /receipts/r3"] as object, ...ROWS[0], lines: [], charges: [] };
+    const firstToggle = table.getByRole("button", { name: "باز کن RC-1405-0112" });
+    await firstToggle.click();
+    await expect(firstToggle.locator("xpath=ancestor::tr[1]/following-sibling::tr[1]")).toHaveClass("ui-table-detail");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(table.locator(".ui-table-detail")).toHaveCount(1);
+    await firstToggle.click();
+    await expect(table.locator(".ui-table-detail")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   });
 

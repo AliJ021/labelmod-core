@@ -23,6 +23,7 @@ import { PasswordDialog } from "../components/PasswordDialog.tsx";
 import { ResultState } from "../components/ResultState.tsx";
 import { Ltr } from "../components/ui/Bidi.tsx";
 import { Button, Field } from "../components/ui/Controls.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
 import { SafeAction } from "../components/ui/SafeAction.tsx";
@@ -74,6 +75,7 @@ export function Staff({ currentUserId, onOwnPassword }: { currentUserId: string;
   const [newBranch, setNewBranch] = useState("");
 
   const [editing, setEditing] = useState<AppUser | null>(null);
+  const inline = useInlineDetail(editing?.id);
   const [passwordUser, setPasswordUser] = useState<AppUser | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -310,7 +312,7 @@ export function Staff({ currentUserId, onOwnPassword }: { currentUserId: string;
 
       <Solid as="section" className="settings-section" aria-label="فهرست پرسنل">
         {users === null ? <Skeleton variant="row" lines={4} label="در حال دریافت فهرست پرسنل…" />
-          : <DataTable caption="فهرست پرسنل" columns={columns} rows={users} rowKey={(u) => u.id} stack
+          : <DataTable expandedRow={inline.expandedRow} caption="فهرست پرسنل" columns={columns} rows={users} rowKey={(u) => u.id} stack
             empty={{ title: includeInactive ? "هنوز کاربری ساخته نشده است." : "کاربر فعالی نیست.", description: "با «کاربر تازه» اولین کاربر را بسازید." }}
             rowActions={(u) => <div className="row" style={{ gap: "var(--s-2)", flexWrap: "wrap" }}>
               <button type="button" className="link" aria-expanded={editing?.id === u.id}
@@ -330,7 +332,7 @@ export function Staff({ currentUserId, onOwnPassword }: { currentUserId: string;
             </div>} />}
       </Solid>
 
-      {editing ? (
+      {inline.render(editing ? (
         <RoleEditor
           user={editing}
           roles={roles}
@@ -339,7 +341,7 @@ export function Staff({ currentUserId, onOwnPassword }: { currentUserId: string;
           onSave={(next) => void saveRoles(editing, next)}
           onCancel={() => setEditing(null)}
         />
-      ) : null}
+      ) : null)}
     </div>
   );
 }

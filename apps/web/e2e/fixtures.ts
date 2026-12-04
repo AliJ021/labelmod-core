@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { test as base, expect, type Page, type Route } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { freemem } from "node:os";
@@ -321,3 +322,5 @@ export async function accountScope(page: Page) {
   return sheet;
 }
 const MOBILE_PRIMARY: readonly string[] = ZONES.filter(z => z.mobilePrimary).map(z => z.label);
+
+export const panelFont = existsSync(new URL("../src/assets/fonts/Digikala-variable.woff2", import.meta.url)) ? "Digikala" : "Vazirmatn";

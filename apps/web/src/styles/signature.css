@@ -424,13 +424,10 @@
   .pos-tools .tool:hover:not(:disabled) { color: var(--ink); }
 }
 
-/* ── رقم فارسی برای مبلغ و عدد ستون (طرح ۱۰، تصمیم مالک ۲۰۲۶/۱۰/۳۱) ─────────────
-   متن همان رقم لاتین است (CSV، چاپ، آزمون، کپی و ورودی دست‌نخورده)؛ فقط شکل عوض می‌شود:
-   «ss01» در Vazirmatn رقم لاتین را با رقم فارسی می‌کشد و «tnum» آن را هم‌عرض می‌کند تا ستون
-   نرقصد. ورودی‌ها عمداً بیرون‌اند: آنچه تایپ می‌شود همان است که دیده می‌شود. */
+/* Digikala ss02 selects Persian glyphs for ASCII digits; tnum aligns columns. */
 .money-digits, .num:not(input):not(textarea), .kpi-count, .line-chart-y, .line-chart-x {
-  font-family: Vazirmatn, var(--font-num);
-  font-feature-settings: "ss01" 1, "tnum" 1;
+  font-family: var(--font-sans);
+  font-feature-settings: var(--panel-digit-style, "ss01" 1), "tnum" 1;
   font-variant-numeric: tabular-nums;
 }
 /* ظرف اسکرول جدول، بستر موقعیت هم هست: برچسب پنهان صفحه‌خوان (sr-only، absolute) داخل سلولِ
@@ -487,7 +484,7 @@
 /* رقم فارسی در کل متن رابط (طرح ۱۰): خلاصهٔ نمودار، شمارش‌ها و جمله‌هایی که عدد لاتین دارند همان
    شکل فارسی کارت‌ها را می‌گیرند. متن DOM لاتین می‌ماند. شناسه‌ها (برگ LTR: کد کالا، موبایل، مرجع)،
    ورودی‌ها و کد عمداً لاتین‌اند: آنچه تایپ یا اسکن می‌شود باید همان شکلی باشد که دیده می‌شود. */
-body { font-feature-settings: "ss01" 1; }
+body { font-feature-settings: var(--panel-digit-style, "ss01" 1); }
 .ltr, input, textarea, select, code, kbd, pre, .feature-search-kbd { font-feature-settings: normal; }
 /* عنوان روند و انتخاب بازه در یک ردیف (پیش‌نمایش)؛ توضیح زیر عنوان می‌شکند، نه دکمه‌ها. */
 .dashboard .today-trend .section-header { flex-wrap: nowrap; }
