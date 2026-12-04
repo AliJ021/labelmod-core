@@ -563,7 +563,7 @@ export class CustomerService {
         .updateTable("sales.customer")
         .set({
           ...(input.salutation === undefined ? {} : {salutation:input.salutation}),
-          ...(input.birthDate === undefined ? {} : {birth_date:sql<Date | null>`${input.birthDate}::date`}),
+          ...(input.birthDate === undefined ? {} : {birth_date:sql<string | null>`${input.birthDate}::date`}),
           ...(input.fullName === undefined ? {} : { full_name: input.fullName }),
           ...(input.email === undefined ? {} : { email: input.email }),
           ...(input.status === undefined ? {} : { status: input.status }),

@@ -761,6 +761,7 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     await soldInvoice({ who: supervisor, qty: "1", paid: "1000000", withCustomer: true });
     const customer = await handle.db.selectFrom("sales.customer").select("mobile_normalized").where("id", "=", customerId).executeTakeFirstOrThrow();
     const s = await loginAs(supervisor);
+    assert.ok(customer.mobile_normalized);
     const uri = `/invoices/by-phone?branchId=${BRANCH}&phone=${encodeURIComponent(customer.mobile_normalized)}&limit=1`;
     const first = await app.inject({ method: "GET", url: uri, ...s });
     assert.equal(first.statusCode, 200, first.body); assert.equal(first.json().invoices.length, 1);
