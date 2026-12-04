@@ -530,32 +530,41 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     return () => { active = false; };
   }, [branchId, instagram, actorId, shiftReadVersion]);
 
-  // Re-read the server at its cutoff; a tab left open overnight may still show yesterday's cart.
+  // Another device can close the drawer while this page is in the background.
   useEffect(() => {
-    if (instagram || !shift?.saleCutoffAt || working || proformaPrinting || scanStorageError || paymentStoreError || payPhase.kind !== "idle" || completed) return;
-    const deadline = Date.parse(shift.saleCutoffAt);
-    if (!Number.isFinite(deadline)) return;
+    if (instagram || shiftRead?.branchId !== branchId || shiftRead.failed || working || proformaPrinting ||
+        scanStorageError || paymentStoreError || payPhase.kind !== "idle" || completed) return;
+    const deadline = shift?.saleCutoffAt ? Date.parse(shift.saleCutoffAt) : NaN;
     let active = true;
     let checking = false;
-    let timer: number;
+    let timer: number | undefined;
     const check = async () => {
-      if (checking || Date.now() < deadline) return;
+      if (checking || mutationRunning.current || scanRunning.current) return;
       checking = true;
       try {
         const current = await pos.currentShift(branchId);
-        if (active && current?.id !== shift.id) {
+        if (active && !mutationRunning.current && !scanRunning.current && current?.id !== shift?.id) {
           setInvoice(null); setReceived(0n); setMobile(""); setNameForMobile(null);
-          setClosing(false); setShift(current); setError(null);
-          return;
+          setClosing(false); setOpeningMismatch(false); setNote(null); setShift(current); setError(null);
         }
-      } catch { /* Retry after sleep, clock skew or a temporary network outage. */ }
-      finally { checking = false; }
-      if (active) { window.clearTimeout(timer); timer = window.setTimeout(check, 60_000); }
+      } catch { /* A failed read cannot establish that the drawer closed. */ }
+      finally {
+        checking = false;
+        if (active && Date.now() >= deadline) {
+          window.clearTimeout(timer); timer = window.setTimeout(check, 60_000);
+        }
+      }
     };
-    timer = window.setTimeout(check, Math.max(0, deadline - Date.now() + 100));
-    document.addEventListener("visibilitychange", check);
-    return () => { active = false; window.clearTimeout(timer); document.removeEventListener("visibilitychange", check); };
-  }, [instagram, shift, branchId, working, proformaPrinting, scanStorageError, paymentStoreError, payPhase.kind, completed]);
+    const resume = () => { if (!document.hidden) void check(); };
+    if (Number.isFinite(deadline)) timer = window.setTimeout(check, Math.max(0, deadline - Date.now() + 100));
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    return () => {
+      active = false; window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+    };
+  }, [instagram, shift, shiftRead, branchId, working, proformaPrinting, scanStorageError, paymentStoreError, payPhase.kind, completed]);
 
   /**
    * سبدی که به همین زمینه تعلق دارد: در صندوق فروشگاه همان شیفت؛ در حالت اینستاگرام
@@ -594,11 +603,14 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
      *    منتظر همین وعده است و اگر پیش‌نویس برگشت، همان را می‌گیرد.
      */
     let settle: (inv: Invoice | null) => void = () => undefined;
-    restoring.current = new Promise<Invoice | null>((resolve) => { settle = resolve; });
+    let active = true;
+    const pendingRestore = new Promise<Invoice | null>((resolve) => { settle = resolve; });
+    restoring.current = pendingRestore;
     void (async () => {
       let restored: Invoice | null = null;
       try {
         const inv = await pos.invoice(target);
+        if (!active) return;
         if (inv.status === "draft" && inv.createdBy === actorId && belongs(inv, shift) && inv.branchId === shift.branchId && shift.userId === actorId && shift.status === "open") {
           restored = inv;
           setInvoice(inv);
@@ -614,19 +626,26 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         } else {
           forgetCart();
           // فاکتوری که دیگر پیش‌نویس نیست، اثبات نهایی سرور را دارد؛ همان را می‌پرسیم.
-          if (held) await settleIntent(intentFromPending(held), await pos.paymentIntent(held.invoiceId, held.key), "ambiguous");
+          if (held) {
+            const status = await pos.paymentIntent(held.invoiceId, held.key);
+            if (active) await settleIntent(intentFromPending(held), status, "ambiguous");
+          }
         }
       } catch (e) {
-        setError(message(e));
+        if (active) setError(message(e));
       } finally {
-        settle(restored);
+        settle(active ? restored : null);
         // ⚠️ بازیابی موفق، وعدهٔ حل‌شده را نگه می‌دارد تا سبد **عمداً** کنار گذاشته شود (`dropCart`).
         //    پاک‌کردن پس از حل یا حتی پس از commit کافی نبود: اسکنی که با بستار پیش از commit می‌رسید
         //    `openDraft` تهی می‌دید و وعده را هم پاک‌شده (CI، chromium-light-1920؛ با لاگ زمان‌دار و
         //    کندسازی ۴ برابر CPU بازتولید شد).
-        if (restored === null) restoring.current = null;
+        if (restored === null && restoring.current === pendingRestore) restoring.current = null;
       }
     })();
+    return () => {
+      active = false;
+      if (restoring.current === pendingRestore) restoring.current = null;
+    };
     // فقط هنگام تغییر شیفت — نه با هر تغییر سبد.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shift]);

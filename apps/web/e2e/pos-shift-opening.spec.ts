@@ -138,3 +138,27 @@ test("failed shift lookup offers a read-only retry before opening", async ({page
   await expect(page.getByRole("button",{name:"باز کردن شیفت",exact:true})).toBeEnabled();
   expect(api.calls.filter(c=>c === "POST /shifts")).toHaveLength(0);
 });
+
+test.describe("touch checkout", () => {
+  test.use({ hasTouch: true });
+  test("resume after another device closes the shift before midnight", async ({page, api}) => {
+    api.defaults["GET /gift-options"] = { options:[] };
+    api.defaults["GET /payment-methods"] = { methods:[] };
+    let current: typeof newShift | null = {...newShift, id:shift};
+    api.handlers.set("GET /shifts/current", route => route.fulfill({ json:current }));
+    api.handlers.set("POST /shifts", async route => {
+      current = newShift;
+      await route.fulfill({status:201, json:current});
+    });
+    await page.goto(pageUrl);
+    const cart = page.getByRole("region", {name:"سبد خرید",exact:true});
+    await expect(cart).toBeVisible();
+    current = null;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const open = page.getByRole("button", {name:"باز کردن شیفت",exact:true});
+    await expect(open).toBeEnabled();
+    await open.tap();
+    await expect(cart).toBeVisible();
+    expect(api.calls.filter(c=>c === "POST /shifts")).toHaveLength(1);
+  });
+});
