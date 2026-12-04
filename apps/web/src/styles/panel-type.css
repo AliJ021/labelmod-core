@@ -1,0 +1,2 @@
+@font-face { font-family: Digikala; font-style: normal; font-weight: 100 1000; font-display: swap; src: url("../assets/fonts/Digikala-variable.woff2") format("woff2"); }
+:root { --panel-typeface: Digikala; --panel-digit-style: "ss02" 1; }

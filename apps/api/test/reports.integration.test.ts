@@ -999,6 +999,35 @@ describe("گزارش‌ها", { skip }, () => {
       for (const label of ["موجودی فیزیکی", "رزروشده", "قابل‌فروش"]) assert.ok(csv.body.includes(label));
       const line = csv.body.split("\r\n").find((r: string) => r.includes("RES-REPORT-"+suffix));
       assert.ok(line?.includes("5.125") && line.includes("1.125") && line.includes("4.000"), csv.body);
+      const status = async (target: string, expected: string) => app.inject({
+        method: "PATCH", url: `/variations/${id}/status`, ...(await loginAs(owner)),
+        payload: { status: target, expectedStatus: expected },
+      });
+      const posRows = async () => {
+        const response = await get(cashier, `/pos/products/${p.rows[0]!.id}/variations?warehouseId=${STORE_WH}`);
+        assert.equal(response.statusCode, 200, response.body);
+        return response.json().variations.map((v: { id: string }) => v.id);
+      };
+      assert.ok((await posRows()).includes(id));
+      const denied = await app.inject({ method: "PATCH", url: `/variations/${id}/status`, ...(await loginAs(cashier)),
+        payload: { status: "paused", expectedStatus: "active" } });
+      assert.equal(denied.statusCode, 403, denied.body);
+      const pause = await status("paused", "active");
+      assert.equal(pause.statusCode, 200, pause.body);
+      assert.ok(!(await posRows()).includes(id));
+      const scoped = url + "&branchId=" + BRANCH;
+      const paused = (await get(admin, scoped)).json().rows.find((r: { variationId: string }) => r.variationId === id);
+      assert.deepEqual(paused, { ...row, available: "0.000" });
+      const pausedCsv = (await get(admin, scoped + "&format=csv")).body.split("\r\n").find(r => r.includes("RES-REPORT-" + suffix));
+      assert.ok(pausedCsv?.includes("0.000"));
+      assert.equal((await status("active", "active")).statusCode, 409);
+      const resumed = await status("active", "paused");
+      assert.equal(resumed.statusCode, 200, resumed.body);
+      assert.ok((await posRows()).includes(id));
+      const branchOnly = (await get(admin, "/reports/inventory-valuation?branchId=" + BRANCH)).json();
+      assert.deepEqual(branchOnly.rows.find((r: { variationId: string }) => r.variationId === id), row);
+      const other = "00000000-0000-7000-8000-00000000dead";
+      assert.equal((await get(admin, url + "&branchId=" + other)).statusCode, 403);
     } finally { await reserve("release"); }
     const released = (await get(admin, url)).json().rows.find((r: { variationId: string }) => r.variationId === id);
     assert.equal(released.reserved, "0.000");

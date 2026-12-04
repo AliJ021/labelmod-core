@@ -2525,6 +2525,11 @@ describe("آمادگی API صندوق", { skip }, () => {
     const shiftId = mine.json().id as string;
 
     const sup = await loginAs(supervisor);
+    const statusUrl = `/shifts/${shiftId}/sale-status?branchId=${BRANCH}`;
+    const before = await app.inject({method:"GET", url:statusUrl, ...c});
+    assert.equal(before.statusCode, 200, before.body);
+    assert.deepEqual(before.json(), {salesEnded:false});
+    assert.equal((await app.inject({method:"GET", url:statusUrl, ...sup})).statusCode, 404);
     const r = await app.inject({
       method: "POST",
       url: `/shifts/${shiftId}/close`,
@@ -2533,6 +2538,10 @@ describe("آمادگی API صندوق", { skip }, () => {
     });
     assert.equal(r.statusCode, 200, r.body);
     assert.equal(r.json().status, "closed");
+    const after = await app.inject({method:"GET", url:statusUrl, ...c});
+    assert.equal(after.statusCode, 200);
+    assert.deepEqual(after.json(), {salesEnded:true});
+    assert.equal(after.headers["cache-control"], "no-store");
     const saved = await handle.db.selectFrom("sales.invoice").select(["status","shift_id"]).where("id","=",invoiceId).executeTakeFirstOrThrow();
     assert.deepEqual(saved,{status:"draft",shift_id:shiftId});
   });

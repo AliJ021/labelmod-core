@@ -5,7 +5,7 @@ import { Field, Segmented } from "../components/ui/Controls.tsx";
 import { SectionHeader } from "../components/ui/PageHeader.tsx";
 import { Note } from "../components/ui/Note.tsx";
 import { useUrlState, navigate } from "../lib/use-url-state.ts";
-import { readPendingScan, appendScans, bindScanCart, clearPendingScan, type PendingScan } from "../lib/pending-scan.ts";
+import { readPendingScan, retainClosedShiftScans, appendScans, bindScanCart, clearPendingScan, type PendingScan } from "../lib/pending-scan.ts";
 /**
  * صندوق فروشگاهی — ناحیه مات.
  *
@@ -382,18 +382,23 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const proformaJob = useRef<AbortController | null>(null);
   useEffect(() => () => proformaJob.current?.abort(), [invoice?.id]);
   const busy = working || proformaPrinting || pendingScan !== null || scanStorageError !== null || paymentStoreError !== null;
-  useEffect(() => {
-    const sync = () => {
-      try { const p = readPendingScan(actorId); pendingScanRef.current = p; setPendingScan(p); }
-      catch (e) { setScanStorageError(e instanceof Error ? e.message : "ذخیرهٔ اسکن در دسترس نیست."); }
-    };
-    sync(); window.addEventListener("storage", sync);
-    return () => window.removeEventListener("storage", sync);
+  const syncScan = useCallback(() => {
+    try {
+      const p = readPendingScan(actorId);
+      pendingScanRef.current = p; setPendingScan(p); setScanStorageError(null);
+    } catch { setScanStorageError("اطلاعات اسکن قبلی روی این دستگاه خوانده نشد. اگر مشکل ادامه داشت، با پشتیبانی تماس بگیرید."); }
   }, [actorId]);
+  useEffect(() => {
+    syncScan(); window.addEventListener("storage", syncScan);
+    return () => window.removeEventListener("storage", syncScan);
+  }, [syncScan]);
   const [lineErrors, setLineErrors] = useState<Record<string,string>>({});
   const [error, setError] = useState<string | null>(null);
   /** موجودی اول با شمارش پایان شیفت قبل نخواند؛ فرم باز کردن، دلیل می‌خواهد. */
   const [openingMismatch, setOpeningMismatch] = useState(false);
+  const [shiftRead, setShiftRead] = useState<{branchId: string; failed: boolean} | null>(null);
+  const [shiftReadVersion, refreshShift] = useState(0);
+  const [reviewingScans, setReviewingScans] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -515,41 +520,51 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   useEffect(() => {
     if (branchId === "") return;
     if (instagram) { setShift(instagramContext(branchId, actorId)); return; }
-    void (async () => {
-      try {
-        setShift(await pos.currentShift(branchId));
-      } catch (err) {
-        setError(message(err));
-      }
-    })();
-  }, [branchId, instagram, actorId]);
+    let active = true;
+    setShiftRead(null);
+    void pos.currentShift(branchId).then(current => {
+      if (active) { setShift(current); setShiftRead({branchId, failed: false}); }
+    }).catch(() => {
+      if (active) setShiftRead({branchId, failed: true});
+    });
+    return () => { active = false; };
+  }, [branchId, instagram, actorId, shiftReadVersion]);
 
-  // Re-read the server at its cutoff; a tab left open overnight may still show yesterday's cart.
+  // Another device can close the drawer while this page is in the background.
   useEffect(() => {
-    if (instagram || !shift?.saleCutoffAt || busy || pendingScan || payPhase.kind !== "idle" || completed) return;
-    const deadline = Date.parse(shift.saleCutoffAt);
-    if (!Number.isFinite(deadline)) return;
+    if (instagram || shiftRead?.branchId !== branchId || shiftRead.failed || working || proformaPrinting ||
+        scanStorageError || paymentStoreError || payPhase.kind !== "idle" || completed) return;
+    const deadline = shift?.saleCutoffAt ? Date.parse(shift.saleCutoffAt) : NaN;
     let active = true;
     let checking = false;
-    let timer: number;
+    let timer: number | undefined;
     const check = async () => {
-      if (checking || Date.now() < deadline) return;
+      if (checking || mutationRunning.current || scanRunning.current) return;
       checking = true;
       try {
         const current = await pos.currentShift(branchId);
-        if (active && current?.id !== shift.id) {
+        if (active && !mutationRunning.current && !scanRunning.current && current?.id !== shift?.id) {
           setInvoice(null); setReceived(0n); setMobile(""); setNameForMobile(null);
-          setClosing(false); setShift(current); setError(null);
-          return;
+          setClosing(false); setOpeningMismatch(false); setNote(null); setShift(current); setError(null);
         }
-      } catch { /* Retry after sleep, clock skew or a temporary network outage. */ }
-      finally { checking = false; }
-      if (active) { window.clearTimeout(timer); timer = window.setTimeout(check, 60_000); }
+      } catch { /* A failed read cannot establish that the drawer closed. */ }
+      finally {
+        checking = false;
+        if (active && Date.now() >= deadline) {
+          window.clearTimeout(timer); timer = window.setTimeout(check, 60_000);
+        }
+      }
     };
-    timer = window.setTimeout(check, Math.max(0, deadline - Date.now() + 100));
-    document.addEventListener("visibilitychange", check);
-    return () => { active = false; window.clearTimeout(timer); document.removeEventListener("visibilitychange", check); };
-  }, [instagram, shift, branchId, busy, pendingScan, payPhase.kind, completed]);
+    const resume = () => { if (!document.hidden) void check(); };
+    if (Number.isFinite(deadline)) timer = window.setTimeout(check, Math.max(0, deadline - Date.now() + 100));
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    return () => {
+      active = false; window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+    };
+  }, [instagram, shift, shiftRead, branchId, working, proformaPrinting, scanStorageError, paymentStoreError, payPhase.kind, completed]);
 
   /**
    * سبدی که به همین زمینه تعلق دارد: در صندوق فروشگاه همان شیفت؛ در حالت اینستاگرام
@@ -588,11 +603,14 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
      *    منتظر همین وعده است و اگر پیش‌نویس برگشت، همان را می‌گیرد.
      */
     let settle: (inv: Invoice | null) => void = () => undefined;
-    restoring.current = new Promise<Invoice | null>((resolve) => { settle = resolve; });
+    let active = true;
+    const pendingRestore = new Promise<Invoice | null>((resolve) => { settle = resolve; });
+    restoring.current = pendingRestore;
     void (async () => {
       let restored: Invoice | null = null;
       try {
         const inv = await pos.invoice(target);
+        if (!active) return;
         if (inv.status === "draft" && inv.createdBy === actorId && belongs(inv, shift) && inv.branchId === shift.branchId && shift.userId === actorId && shift.status === "open") {
           restored = inv;
           setInvoice(inv);
@@ -608,19 +626,26 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         } else {
           forgetCart();
           // فاکتوری که دیگر پیش‌نویس نیست، اثبات نهایی سرور را دارد؛ همان را می‌پرسیم.
-          if (held) await settleIntent(intentFromPending(held), await pos.paymentIntent(held.invoiceId, held.key), "ambiguous");
+          if (held) {
+            const status = await pos.paymentIntent(held.invoiceId, held.key);
+            if (active) await settleIntent(intentFromPending(held), status, "ambiguous");
+          }
         }
       } catch (e) {
-        setError(message(e));
+        if (active) setError(message(e));
       } finally {
-        settle(restored);
+        settle(active ? restored : null);
         // ⚠️ بازیابی موفق، وعدهٔ حل‌شده را نگه می‌دارد تا سبد **عمداً** کنار گذاشته شود (`dropCart`).
         //    پاک‌کردن پس از حل یا حتی پس از commit کافی نبود: اسکنی که با بستار پیش از commit می‌رسید
         //    `openDraft` تهی می‌دید و وعده را هم پاک‌شده (CI، chromium-light-1920؛ با لاگ زمان‌دار و
         //    کندسازی ۴ برابر CPU بازتولید شد).
-        if (restored === null) restoring.current = null;
+        if (restored === null && restoring.current === pendingRestore) restoring.current = null;
       }
     })();
+    return () => {
+      active = false;
+      if (restoring.current === pendingRestore) restoring.current = null;
+    };
     // فقط هنگام تغییر شیفت — نه با هر تغییر سبد.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shift]);
@@ -633,9 +658,9 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
    */
   const [staff, setStaff] = useState<{key:string; names:{id:string;name:string}[]; selected:string} | null>(null);
   useEffect(() => {
-    if (instagram || !shift) return;
+    if (!shift) return;
     const abort = new AbortController();
-    void api.get<{ sellers:{id:string;name:string}[]; sessionId:string }>(`/pos/sellers?branchId=${shift.branchId}`, {signal:abort.signal})
+    void api.get<{ sellers:{id:string;name:string}[]; sessionId:string }>(`/pos/sellers?branchId=${shift.branchId}${instagram ? "&channel=instagram" : ""}`, {signal:abort.signal})
       .then(({sellers, sessionId}) => {
         if (abort.signal.aborted) return;
         const key = `pos-seller:${sessionId}:${shift.id}`;
@@ -649,12 +674,12 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const invoiceSellerName = invoice?.sellerName ?? (!invoice?.sellerId || invoice.sellerId === invoice.createdBy ? invoice?.createdByName : null);
   const sellerInRoster = currentStaff?.names.some(person => person.id === displayedSellerId);
   const sellerForDraft = useCallback(() => {
-    if (instagram || !shift) return undefined;
+    if (!shift) return undefined;
     if (currentStaff) return currentStaff.selected === actorId ? undefined : currentStaff.selected;
     if (Object.keys(sessionStorage).some(k => k.startsWith("pos-seller:") && k.endsWith(`:${shift.id}`)))
       throw new Error("انتخاب ثبت‌کنندهٔ این شیفت در حال بازیابی است. پس از نمایش نام دوباره تلاش کنید.");
     return undefined;
-  }, [instagram, shift, currentStaff, actorId]);
+  }, [shift, currentStaff, actorId]);
   async function changeSeller(id: string) {
     if (!currentStaff || busy) return;
     const remember = () => {
@@ -960,8 +985,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const openShift = (openingCash: string) =>
     guarded(async () => {
       try {
-        setShift(await pos.openShift({ branchId, openingCash }));
-        setOpeningMismatch(false);
+        shiftOpened(await pos.openShift({ branchId, openingCash }));
       } catch (err) {
         // موجودی اول با شمارش پایان شیفت قبل نمی‌خواند (مهاجرت ۱۲۰). این یک
         // حالت فرم است، نه خطا: کادر دلیل و یادداشت هشدار باز می‌شوند. سرور
@@ -978,14 +1002,15 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         //
         // پس وضعیت واقعی خوانده می‌شود. اگر شیفت باز شده باشد، همان
         // نشان داده می‌شود و کار ادامه پیدا می‌کند.
+        if (err instanceof ApiError && err.status < 500 && err.code !== "shift_already_open") throw err;
         try {
           const actual = await pos.currentShift(branchId);
           if (actual) {
-            setShift(actual);
+            shiftOpened(actual);
             return;
           }
         } catch {
-          /* شبکه هنوز قطع است — همان خطای اصلی گفته می‌شود */
+          setShiftRead({branchId, failed: true});
         }
         throw err;
       }
@@ -999,7 +1024,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const openShiftWithReason = (openingCash: string, openingNote: string) =>
     exclusive(() => pos.openShift({ branchId, openingCash, openingNote }));
   const openedShift = async (): Promise<Shift | null> => pos.currentShift(branchId);
-  const shiftOpened = (opened: Shift) => { setShift(opened); setOpeningMismatch(false); };
+  function shiftOpened(opened: Shift) { setShift(opened); setOpeningMismatch(false); setNote(null); }
 
   const changeQty = (lineId: string, current: string, delta: number) =>
     guarded(async () => {
@@ -1408,6 +1433,39 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     setNote("برگشت پرداخت پیش‌نویس ثبت و سبد لغو شد.");
   });
 
+  async function reviewOldScan() {
+    if (!pendingScan || reviewingScans || working || mutationRunning.current) return;
+    if (!navigator.locks) { setError("برای بررسی اسکن، اتصال امن و مرورگر به‌روز لازم است."); return; }
+    setReviewingScans(true); setError(null);
+    try {
+      await navigator.locks.request(`labelmod-pos:${actorId}`, {ifAvailable:true}, async lock => {
+        if (!lock) throw new Error("صندوق در تب دیگری مشغول است؛ دوباره بررسی کنید.");
+        const head = readPendingScan(actorId);
+        if (!head || head.key !== pendingScan.key) return;
+        if (head.draft?.channel === "instagram" || head.shiftId === branchId)
+          throw new Error("این اسکن به فروش اینستاگرام تعلق دارد. آن را در همان صندوق بررسی کنید.");
+        const status = await pos.shiftSaleStatus(head.shiftId, branchId);
+        if (status.salesEnded !== true) {
+          const current = await pos.currentShift(branchId);
+          if (current?.id === head.shiftId) { setShift(current); return; }
+          throw new Error("پایان شیفت قبلی تأیید نشد. اسکن قبلی حفظ شد.");
+        }
+        retainClosedShiftScans(actorId, head);
+        setNote("اسکن‌های معلق شیفت بسته روی همین دستگاه نگهداری شدند. اقلام پیش‌نویس قبلی را در فاکتورها بررسی کنید.");
+      });
+    } catch (e) { setError(message(e)); }
+    finally { syncScan(); setReviewingScans(false); }
+  }
+  const storageProblem = scanStorageError || paymentStoreError;
+  const recovery = <>
+    {storageProblem && <div role="alert"><p>{storageProblem}</p><button type="button" className="btn" onClick={() => window.location.reload()}>بررسی دوبارهٔ حافظهٔ دستگاه</button></div>}
+    {!storageProblem && pendingScan && (!shift || shift.id !== pendingScan.shiftId) && <div role="status">
+      <p>یک اسکن از شیفت قبلی روی این دستگاه مانده است. ابتدا وضعیت همان شیفت را بررسی کنید.</p>
+      <button type="button" className="btn" disabled={reviewingScans || working} onClick={() => void reviewOldScan()}>
+        {reviewingScans ? "در حال بررسی شیفت قبلی…" : "بررسی اسکن شیفت قبلی"}</button>
+    </div>}
+  </>;
+
   // ── نماها ─────────────────────────────────────────────────────────
 
   if (!ready) return <Solid className="pad">در حال بارگذاری…</Solid>;
@@ -1435,10 +1493,13 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     );
   }
 
+  if (!instagram && shiftRead?.branchId !== branchId) return <Solid className="pad"><p role="status">در حال بررسی شیفت فعلی…</p></Solid>;
+  if (!instagram && shiftRead?.failed) return <Solid className="pad"><p role="alert">وضعیت شیفت از سرور دریافت نشد. اتصال را بررسی کنید.</p>
+    <button type="button" className="btn" onClick={() => refreshShift(v => v + 1)}>بررسی وضعیت شیفت</button></Solid>;
   if (!shift) {
     // حالت اینستاگرام شیفت باز نمی‌کند؛ زمینه‌اش در همان رندر بعدی ساخته می‌شود.
     if (instagram) return <Solid className="pad">در حال آماده‌سازی فروش اینستاگرام…</Solid>;
-    return <OpenShiftPanel busy={busy} error={error} onOpen={openShift} branch={branch} needsReason={openingMismatch}
+    return <OpenShiftPanel busy={busy} working={working} recovery={recovery} note={note} error={error} onOpen={openShift} branch={branch} needsReason={openingMismatch}
       onOpenWithReason={openShiftWithReason} openedShift={openedShift} onOpened={shiftOpened} />;
   }
 
@@ -1566,9 +1627,8 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         </div>
       </header>
 
-      {scanStorageError && <p className="solid pos-alert" role="alert">{scanStorageError}</p>}
-      {paymentStoreError && <p className="solid pos-alert" role="alert">{paymentStoreError}</p>}
-      {pendingScan && !working && <div className="solid pad" role="status">
+      {recovery}
+      {pendingScan && pendingScan.shiftId === shift.id && !working && <div className="solid pad" role="status">
         <p>نتیجهٔ اسکن هنوز قطعی نیست. برای جلوگیری از ثبت دوباره، ابتدا همین اسکن را تعیین تکلیف کنید.</p>
         <button type="button" className="btn" disabled={!shift || !branchId || !warehouseId || !payIdle || !!scanStorageError || !!paymentStoreError} onClick={() => void addByBarcode("", undefined, true)}>بررسی و تلاش دوبارهٔ همان اسکن</button>
       </div>}
@@ -2078,6 +2138,9 @@ function SetupPanel({
 function OpenShiftPanel({
   branch,
   busy,
+  working,
+  recovery,
+  note,
   error,
   onOpen,
   needsReason,
@@ -2088,6 +2151,9 @@ function OpenShiftPanel({
   branch: Branch | null;
   busy: boolean;
   error: string | null;
+  working: boolean;
+  recovery: React.ReactNode;
+  note: string | null;
   onOpen: (openingCash: string) => void;
   /** سرور گفت موجودی با شمارش پایان شیفت قبل نمی‌خواند؛ دلیل اجباری است (مهاجرت ۱۲۰). */
   needsReason: boolean;
@@ -2126,6 +2192,8 @@ function OpenShiftPanel({
             </Field>
           </>
         ) : null}
+        {recovery}
+        {note ? <p role="status">{note}</p> : null}
         {error ? <p role="alert">{error}</p> : null}
         <div className="settings-actions">
           {needsReason ? (
@@ -2143,7 +2211,7 @@ function OpenShiftPanel({
           ) : (
             <button type="button" className="btn btn--primary" disabled={busy || rial === null}
               onClick={() => rial !== null && onOpen(rial.toString())}>
-              {busy ? "…" : "باز کردن شیفت"}
+              {working ? "در حال باز کردن شیفت…" : "باز کردن شیفت"}
             </button>
           )}
         </div>

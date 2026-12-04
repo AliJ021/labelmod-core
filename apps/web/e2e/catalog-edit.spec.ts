@@ -1,4 +1,4 @@
-import { test, expect, product } from "./fixtures";
+import { panelFont, test, expect, product } from "./fixtures";
 import type { Variation } from "../src/lib/catalog";
 
 const variations: Variation[] = ["S", "M", "L"].map((size, i) => ({
@@ -113,4 +113,89 @@ test("product with 30 variations keeps price drafts and scrolls inside the table
   await expect(field).toHaveValue(/1.*2.*5/);
   await expect(checkbox).toBeChecked();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+});
+
+test("size groups, removable terms and the panel font", async ({ page, api }, testInfo) => {
+  api.defaults["GET /catalog/attribute-terms"] = [{ kind: "color", label: "استخوانی" }, { kind: "size", label: "آزاد" }];
+  let sent: unknown;
+  api.handlers.set("POST /products/" + product.id + "/variations/generate", async route => {
+    sent = route.request().postDataJSON();
+    await route.fulfill({ json: { createdCount: 2, skippedCount: 0 } });
+  });
+  await page.goto("/?page=catalog&catalog.product=" + product.id);
+  await page.getByRole("tab", {name: "مدیریت کالا"}).click();
+  await expect(page.getByRole("group", {name: "گروه سایز"}).getByRole("button")).toHaveCount(2);
+  const options = page.getByRole("group", {name: "پیشنهادهای سایز", exact: true});
+  const option = (name: string) => options.getByRole("button", { name, exact: true });
+  await expect(options.getByRole("button")).toHaveCount(8);
+  await option("M").click();
+  await expect(option("M")).toHaveCount(0);
+  await page.getByRole("button", {name: "۳۰ تا ۶۰", exact: true}).click();
+  await expect(options.getByRole("button")).toHaveCount(31);
+  await expect(option("XL")).toHaveCount(0);
+  await option("60").click();
+  await page.getByRole("button", {name: "S تا XXXXXL", exact:true}).click();
+  await page.getByRole("button", {name:"حذف سایز M",exact:true}).click();
+  await option("M").click();
+  const sizeInput = page.getByRole("textbox", {name: "سایز‌ها", exact: true});
+  await sizeInput.fill("m");
+  await sizeInput.press("Enter");
+  await expect(page.getByRole("button", {name:"حذف سایز M",exact:true})).toHaveCount(1);
+  const color = page.getByRole("button", {name:"استخوانی",exact:true});
+  await color.click();
+  await expect(color).toHaveCount(0);
+  await page.getByRole("button", {name:"حذف رنگ استخوانی",exact:true}).click();
+  await color.click();
+  await expect.poll(() => page.evaluate(async font => {
+    await document.fonts.ready;
+    return [...document.fonts].some(f => f.family === font && f.status === "loaded")
+      && getComputedStyle(document.body).fontFamily.startsWith(font);
+  }, panelFont)).toBe(true);
+  const builder = page.locator("section").filter({has: page.getByRole("heading", {name:/ساخت تنوع/})}).last();
+  await builder.screenshot({path: testInfo.outputPath("variant-picker.png"), animations: "disabled"});
+  await page.getByRole("button", {name:"ساخت ترکیب‌ها",exact:true}).click();
+  await expect.poll(() => sent).toEqual({colors:["استخوانی"], sizes:["60", "M"]});
+});
+
+test("saved color can be selected again after reopening the product", async ({ page, api }) => {
+  const terms: {kind: string; label: string}[] = [];
+  api.handlers.set("GET /catalog/attribute-terms", route => route.fulfill({ json: terms }));
+  api.handlers.set("POST /catalog/attribute-terms", async route => {
+    const term = route.request().postDataJSON();
+    expect(term).toEqual({kind: "color", label: "navy"});
+    terms.push(term);
+    await route.fulfill({json: {ok: true}});
+  });
+  const manage = page.getByRole("tab", {name:"مدیریت کالا"});
+  await page.goto("/?page=catalog&catalog.product=" + product.id);
+  await manage.click();
+  await page.getByRole("textbox", {name:"رنگ‌ها", exact:true}).fill("navy");
+  await page.getByRole("button", {name:"ذخیرهٔ «navy» برای کالاهای بعد"}).click();
+  await expect(page.getByRole("button", {name:"حذف رنگ navy"})).toBeVisible();
+  await page.reload();
+  await manage.click();
+  await page.getByRole("button", {name:"navy", exact:true}).click();
+  await expect(page.getByRole("button", {name:"حذف رنگ navy"})).toBeVisible();
+  expect(terms).toHaveLength(1);
+});
+
+test("pause and resume one size without changing its siblings", async ({ page, api }) => {
+  const rows = variations.map(v => ({ ...v }));
+  api.handlers.set(`GET /products/${product.id}`, route => route.fulfill({ json: { product, variations: rows } }));
+  api.handlers.set("PATCH /variations/v2/status", async route => {
+    const body = route.request().postDataJSON();
+    expect(body.expectedStatus).toBe(rows[1]!.status);
+    rows[1]!.status = body.status;
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.goto(`/?page=catalog&catalog.product=${product.id}`);
+  const control = (label: string) => page.getByRole("button", { name: label, exact: true });
+  await control("توقف فروش TR-M").click();
+  await expect(control("فعال‌کردن فروش TR-M")).toBeVisible();
+  await page.reload();
+  await expect(control("توقف فروش TR-S")).toBeVisible();
+  await expect(control("توقف فروش TR-L")).toBeVisible();
+  await control("فعال‌کردن فروش TR-M").click();
+  await expect(control("توقف فروش TR-M")).toBeVisible();
+  expect(api.calls.filter(c => c.startsWith("PATCH /variations/"))).toHaveLength(2);
 });

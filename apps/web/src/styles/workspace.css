@@ -501,7 +501,7 @@ a[role="tab"] { display: inline-flex; align-items: center; text-decoration: none
   .invoice-table tbody { display:grid; gap:12px; }
   .invoice-table tr { display:block; padding:12px; border:1px solid var(--rule); border-radius:14px; }
   .invoice-table td { display:block; border:0; padding:6px 0; white-space:normal; text-align:start; }
-  .invoice-table td::before { content:attr(data-label) " · "; color:var(--ink-2); font-family:Vazirmatn,sans-serif; font-weight:500; }
+  .invoice-table td::before { content:attr(data-label) " · "; color:var(--ink-2); font-family:var(--font-sans); font-weight:500; }
 }
 
 /* Saved desktop preference; mobile bottom navigation remains unchanged. */

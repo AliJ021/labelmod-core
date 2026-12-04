@@ -164,6 +164,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: ReportRouteDeps
   async function resolveWarehouse(
     userId: string,
     asked: string | undefined,
+    branchId?: string,
   ): Promise<string | undefined> {
     if (asked !== undefined) {
       const warehouse = await db
@@ -173,6 +174,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: ReportRouteDeps
         .executeTakeFirst();
       if (!warehouse) throw new ScopeError("انبار یافت نشد");
       await assertBranch(db, userId, warehouse.branch_id);
+      if (branchId && branchId !== warehouse.branch_id) throw new ScopeError("انبار در این شعبه نیست");
       return asked;
     }
 
@@ -562,10 +564,11 @@ export function registerReportRoutes(app: FastifyInstance, deps: ReportRouteDeps
     const s = session(req);
     await requireForSession(db, s, "report.view");
     await requireForSession(db, s, "cost.view");
-    const q = z.object({ warehouseId: uuid.optional() }).parse(req.query);
-    const warehouseId = await resolveWarehouse(s.userId, q.warehouseId);
+    const q = z.object({ warehouseId: uuid.optional(), branchId: uuid.optional() }).parse(req.query);
+    if (q.branchId) await assertBranch(db, s.userId, q.branchId);
+    const warehouseId = q.branchId && !q.warehouseId ? undefined : await resolveWarehouse(s.userId, q.warehouseId, q.branchId);
     const { format } = formatQuery.parse(req.query);
-    const rows = await reports.valuation(warehouseId);
+    const rows = await reports.valuation(warehouseId, q.branchId);
     return respond(
       reply,
       format,

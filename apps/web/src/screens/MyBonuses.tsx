@@ -5,6 +5,7 @@ import { ResultState } from "../components/ResultState.tsx";
 import { BonusStatus, BonusTimeline } from "../components/BonusParts.tsx";
 import { Pager } from "../components/WithdrawalHistory.tsx";
 import { Button, Field } from "../components/ui/Controls.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Money } from "../components/ui/Money.tsx";
 import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
@@ -32,6 +33,7 @@ import { checkText, PAGE_SIZE, REASON_MAX, tomanDraft } from "../lib/withdrawals
 export function MyBonuses({ currentUserId }: { currentUserId: string }) {
   const [pageText, setPage] = useUrlState("personnel.bnPage", "1");
   const [selected, setSelected] = useUrlState("personnel.bn");
+  const inline = useInlineDetail(selected);
   const page = Math.max(1, Math.floor(Number(pageText)) || 1);
   const [reload, setReload] = useState(0);
   const loadList = useCallback((signal: AbortSignal) =>
@@ -119,7 +121,7 @@ export function MyBonuses({ currentUserId }: { currentUserId: string }) {
         : list.error ? <ResultState kind="error" title={list.error instanceof ApiError ? list.error.message : "دریافت پاداش‌ها ممکن نشد."}
             reference={list.error instanceof ApiError ? list.error.correlationId : null} actionLabel="تلاش دوباره" onAction={() => setReload(v => v + 1)} />
         : list.data ? <>
-          <DataTable caption="پاداش‌های من" columns={columns} rows={list.data.items} rowKey={r => r.id} stack
+          <DataTable expandedRow={inline.expandedRow} caption="پاداش‌های من" columns={columns} rows={list.data.items} rowKey={r => r.id} stack
             empty={page > 1 ? { title: "این صفحه خالی است." } : { title: "هنوز پاداشی ندارید.", description: "درخواست تازه را از فرم بالا ثبت کنید." }}
             rowActions={r => <button type="button" className="link" aria-pressed={selected === r.id}
               aria-label={`جزئیات پاداش ${formatJalaliMoment(r.createdAt)}`} onClick={() => setSelected(selected === r.id ? "" : r.id)}>جزئیات</button>} />
@@ -127,7 +129,7 @@ export function MyBonuses({ currentUserId }: { currentUserId: string }) {
         </> : null}
     </Solid>
 
-    {selected ? <MyBonusDetail id={selected} version={reload} onClose={() => setSelected("")} /> : null}
+    {inline.render(selected ? <MyBonusDetail id={selected} version={reload} onClose={() => setSelected("")} /> : null)}
   </div>;
 }
 

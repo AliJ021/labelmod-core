@@ -4,6 +4,7 @@ import { Solid } from "../components/Glass.tsx";
 import { ResultState } from "../components/ResultState.tsx";
 import { Pager, WithdrawalHistory, WithdrawalStatus } from "../components/WithdrawalHistory.tsx";
 import { Button, Field } from "../components/ui/Controls.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Money } from "../components/ui/Money.tsx";
 import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
@@ -36,6 +37,7 @@ import {
 export function WithdrawalLog({ currentUserId, write, writeState }: { currentUserId: string; write: Verdict; writeState: "loading" | "ready" | "degraded" }) {
   const [pageText, setPage] = useUrlState("personnel.wdlPage", "1");
   const [selected, setSelected] = useUrlState("personnel.wdl");
+  const inline = useInlineDetail(selected);
   const [ownerId, setOwnerId] = useUrlState("personnel.wdlOwner", "");
   const [filter, setFilter] = useUrlState("personnel.wdlStatus", "all");
   const page = Math.max(1, Math.floor(Number(pageText)) || 1);
@@ -157,7 +159,7 @@ export function WithdrawalLog({ currentUserId, write, writeState }: { currentUse
         : list.error ? <ResultState kind="error" title={list.error instanceof ApiError ? list.error.message : "دریافت دفتر برداشت ممکن نشد."}
             reference={list.error instanceof ApiError ? list.error.correlationId : null} actionLabel="تلاش دوباره" onAction={() => setReload(v => v + 1)} />
         : list.data ? <>
-          <DataTable caption="دفتر برداشت پرسنل" columns={columns} rows={list.data.items} rowKey={r => r.id} stack
+          <DataTable expandedRow={inline.expandedRow} caption="دفتر برداشت پرسنل" columns={columns} rows={list.data.items} rowKey={r => r.id} stack
             empty={page > 1 ? { title: "این صفحه خالی است." } : { title: "هنوز هیچ برداشتی ثبت نشده است." }}
             rowActions={r => <button type="button" className="link" aria-pressed={selected === r.id}
               aria-label={`تاریخچه و اصلاح برداشت ${r.owner.name}، ${formatJalaliMoment(r.createdAt)}`}
@@ -165,8 +167,8 @@ export function WithdrawalLog({ currentUserId, write, writeState }: { currentUse
           <Pager page={page} total={list.data.total} label="صفحه‌بندی دفتر برداشت" onPage={p => setPage(String(p))} />
         </> : null}
     </Solid>
-    {selected ? <WithdrawalInspector key={selected} currentUserId={currentUserId} id={selected} write={write} writeState={writeState}
-      onClose={() => setSelected("")} onCorrected={() => setReload(v => v + 1)} /> : null}
+    {inline.render(selected ? <WithdrawalInspector key={selected} currentUserId={currentUserId} id={selected} write={write} writeState={writeState}
+      onClose={() => setSelected("")} onCorrected={() => setReload(v => v + 1)} /> : null)}
   </div>;
 }
 

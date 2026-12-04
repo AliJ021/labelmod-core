@@ -15,7 +15,7 @@ body {
   margin: 0;
   background: var(--bg-deep);
   color: var(--ink);
-  font-family: Vazirmatn, "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: var(--text-md);
   line-height: 1.75;
   -webkit-font-smoothing: antialiased;

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode, type RefCallback } from "react";
 import { ResultState } from "../ResultState.tsx";
 
 /**
@@ -26,7 +26,9 @@ export interface Column<T> {
   sortable?: boolean;
 }
 
-export function DataTable<T>({ caption, columns, rows, rowKey, sort, onSort, selected, onSelect, density = "comfortable", loading = false, empty, stack = false, rowActions, foot, bounded = false }: {
+export interface ExpandedRow { key: string; attach: RefCallback<HTMLDivElement> }
+
+export function DataTable<T>({ caption, columns, rows, rowKey, sort, onSort, selected, onSelect, density = "comfortable", loading = false, empty, stack = false, expandedRow, rowActions, foot, bounded = false }: {
   caption: string;
   columns: readonly Column<T>[];
   rows: readonly T[];
@@ -39,6 +41,7 @@ export function DataTable<T>({ caption, columns, rows, rowKey, sort, onSort, sel
   loading?: boolean;
   empty?: { title: string; description?: string };
   stack?: boolean;
+  expandedRow?: ExpandedRow | undefined;
   rowActions?: (row: T) => ReactNode;
   /**
    * سطر جمع: برچسب در ستون‌های آغازین تا نخستین ستونی که مقدار دارد؛ هر
@@ -77,11 +80,13 @@ export function DataTable<T>({ caption, columns, rows, rowKey, sort, onSort, sel
         </td></tr> : rows.map(row => {
           const key = rowKey(row);
           const isSelected = selected?.has(key) ?? false;
-          return <tr key={key} role={stack ? "row" : undefined} aria-selected={selectable ? isSelected : undefined}>
+          return <Fragment key={key}><tr role={stack ? "row" : undefined} aria-selected={selectable ? isSelected : undefined}>
             {selectable ? <td className="ui-table-select"><input type="checkbox" checked={isSelected} aria-label="انتخاب سطر" onChange={e => onSelect(key, e.target.checked)} /></td> : null}
             {columns.map(c => <td key={c.key} role={stack ? "cell" : undefined} data-label={c.header} className={c.numeric ? "is-numeric" : undefined}>{c.cell(row)}</td>)}
             {rowActions ? <td className="ui-table-actions" role={stack ? "cell" : undefined} data-label="کنش‌ها">{rowActions(row)}</td> : null}
-          </tr>;
+          </tr>{expandedRow?.key === key && <tr className="ui-table-detail" role={stack ? "row" : undefined} data-export-skip="">
+            <td colSpan={span} role={stack ? "cell" : undefined}><div ref={expandedRow.attach} /></td>
+          </tr>}</Fragment>;
         })}
       </tbody>
       {foot && !loading && rows.length > 0 ? <tfoot role={stack ? "rowgroup" : undefined}>

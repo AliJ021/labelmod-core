@@ -422,11 +422,14 @@ export const pos = {
     api.get<Array<{ id: string; userName: string; openedAt: string }>>(`/shifts/open?branchId=${encodeURIComponent(branchId)}`),
 
   currentShift: (branchId: string) =>
-    api.get<Shift | null>(`/shifts/current?branchId=${encodeURIComponent(branchId)}`),
+    api.get<Shift | null>(`/shifts/current?branchId=${encodeURIComponent(branchId)}`, {signal: AbortSignal.timeout(15000)}),
 
   /** `openingNote`: دلیل اختلاف با شمارش پایان شیفت قبل (مهاجرت ۱۲۰). */
   openShift: (input: { branchId: string; openingCash: string; openingNote?: string }) =>
-    api.post<Shift>("/shifts", input),
+    api.post<Shift>("/shifts", input, {signal: AbortSignal.timeout(15000)}),
+
+  shiftSaleStatus: (id: string, branchId: string) => api.get<{salesEnded: boolean}>(
+    `/shifts/${id}/sale-status?branchId=${encodeURIComponent(branchId)}`, {signal: AbortSignal.timeout(15000)}),
 
   closeShift: (
     shiftId: string,

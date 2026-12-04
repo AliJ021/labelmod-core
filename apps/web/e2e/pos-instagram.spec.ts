@@ -131,6 +131,7 @@ test("مدیر: پیش‌فرض صندوق فروشگاه؛ دکمهٔ «فرو�
   api.defaults["GET /shifts/current"] = { id: SHIFT, userId: ME, branchId: BR, status: "open", openingCash: "0", openedAt: "2026-10-26T07:00:00Z" };
   api.defaults["GET /pos/products"] = { products: [{ id: "p1", name: "شلوار کتان", code: "P1", variationCount: 1 }] };
   api.defaults["GET /pos/products/p1/variations"] = { variations: [{ id: VAR, sku: "NAVY-M", barcode: null, color: "سرمه‌ای", size: "M", price: "100000", available: "4" }] };
+  api.defaults["GET /pos/sellers"] = { sessionId: "register", sellers: [{id: ME, name: "علی"}, {id: VAR, name: "شروین"}] };
   const created: Array<Record<string, unknown>> = [];
   let channel = "pos";
   api.handlers.set("POST /invoices", async (route) => {
@@ -163,8 +164,9 @@ test("مدیر: پیش‌فرض صندوق فروشگاه؛ دکمهٔ «فرو�
   await page.goto(`/?page=pos&pos.branch=${BR}&pos.warehouse=77777777-7777-4777-8777-777777777777&pos.mode=instagram`);
   await expect(bar(page)).toContainText("فروش اینستاگرام");
   await expect(page.locator(".lines li"), "سبد حضوری به حالت اینستاگرام نمی‌چسبد").toHaveCount(0);
+  await page.getByLabel("ثبت‌کننده", {exact:true}).selectOption(VAR);
   await add();
-  expect(created.at(-1)).toMatchObject({ channel: "instagram", branchId: BR });
+  expect(created.at(-1)).toMatchObject({ channel: "instagram", branchId: BR, sellerId: VAR });
   await expect(selector(page).locator(".pay-tile").nth(0)).toHaveAttribute("data-key", "transfer");
 });
 

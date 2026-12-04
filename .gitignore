@@ -36,3 +36,5 @@ apps/web/public/downloads/
 .tools/
 
 /private/bale/
+
+/apps/web/src/assets/fonts/Digikala-variable.woff2

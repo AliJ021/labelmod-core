@@ -22,7 +22,7 @@ function eligibleTables(root: HTMLElement) {
 function exportTable(table: HTMLTableElement, fallback: string): ExportTable {
   const headers = Array.from(table.tHead!.rows[table.tHead!.rows.length-1]!.cells, cell => cell.innerText.trim());
   const indices = headers.map((name,i) => name && !/^(عملیات|انتخاب|چاپ|ویرایش)$/.test(name) ? i : -1).filter(i=>i>=0);
-  const rows = [...table.tBodies].flatMap(b => [...b.rows].filter(r => r.getClientRects().length && r.cells.length === headers.length)
+  const rows = [...table.tBodies].flatMap(b => [...b.rows].filter(r => !r.hasAttribute("data-export-skip") && r.getClientRects().length && r.cells.length === headers.length)
     .map(r => indices.map(i => {
       const cell = r.cells[i]!;
       return cell.innerText.trim();

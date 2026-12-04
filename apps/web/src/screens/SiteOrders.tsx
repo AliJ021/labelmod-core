@@ -30,6 +30,7 @@ import {
 import { Solid } from "../components/Glass.tsx";
 import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
 import { StatusBadge } from "../components/ui/Status.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Button, Field } from "../components/ui/Controls.tsx";
 import { FilterBar } from "../components/ui/FilterBar.tsx";
@@ -117,6 +118,7 @@ export function SiteOrders() {
   const page = pageRaw <= ORDERS_PAGE_MAX ? pageRaw : 1;
   const until = /^[1-9]\d{0,9}$/.test(untilParam) ? Number(untilParam) : null;
   const orderId = /^[1-9]\d{0,15}$/.test(orderParam) ? Number(orderParam) : null;
+  const inline = useInlineDetail(orderId === null ? null : String(orderId));
 
   // جست‌وجو فقط در حافظهٔ صفحه؛ با «جست‌وجو» یا Enter اعمال می‌شود، نه با هر نویسه.
   const [searchDraft, setSearchDraft] = useState("");
@@ -198,10 +200,10 @@ export function SiteOrders() {
           onValue={text => typeDate(text, setToText, "to", toParam)} />
       </Field>
     </FilterBar>
-    <OrdersList load={list} page={page} selected={orderId} anchored={until !== null}
+    <OrdersList expandedRow={inline.expandedRow} load={list} page={page} selected={orderId} anchored={until !== null}
       onPage={p => setParams({ page: p === 1 ? "" : String(p), until: ready ? String(ready.until) : "", order: "" })}
       onSelect={id => setParams({ order: id === null ? "" : String(id) })} onRetry={reload} />
-    {orderId !== null ? <OrderPanel key={orderId} id={orderId} onClose={() => setParams({ order: "" })} /> : null}
+    {inline.render(orderId !== null ? <OrderPanel key={orderId} id={orderId} onClose={() => setParams({ order: "" })} /> : null)}
   </div>;
 }
 
@@ -228,7 +230,8 @@ function Pager({ page, pages, onPage }: { page: number; pages: number; onPage: (
   </nav>;
 }
 
-function OrdersList({ load, page, selected, anchored, onPage, onSelect, onRetry }: {
+function OrdersList({ expandedRow, load, page, selected, anchored, onPage, onSelect, onRetry }: {
+  expandedRow: ReturnType<typeof useInlineDetail>["expandedRow"];
   load: Load<OrdersPage>; page: number; selected: number | null; anchored: boolean;
   onPage: (p: number) => void; onSelect: (id: number | null) => void; onRetry: () => void;
 }) {
@@ -258,7 +261,7 @@ function OrdersList({ load, page, selected, anchored, onPage, onSelect, onRetry 
         : load.data.state === "unavailable"
           ? <Unavailable title="سایت پاسخ قابل‌اعتماد نداد" message={load.data.message} code={load.data.reference ?? load.data.code} onRetry={onRetry} />
           : <>
-              <DataTable caption="سفارش‌های سایت" columns={columns} rows={load.data.orders} rowKey={r => String(r.id)} stack
+              <DataTable expandedRow={expandedRow} caption="سفارش‌های سایت" columns={columns} rows={load.data.orders} rowKey={r => String(r.id)} stack
                 rowActions={r => <Button variant="quiet" aria-pressed={r.id === selected}
                   aria-label={`جزئیات سفارش ${r.number}`} onClick={() => onSelect(r.id === selected ? null : r.id)}>جزئیات</Button>}
                 empty={{ title: "در این صفحه سفارشی نیست.", description: "فیلتر یا صفحه را عوض کنید." }} />

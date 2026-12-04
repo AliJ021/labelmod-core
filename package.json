@@ -26,7 +26,8 @@
       "@typescript-eslint/type-utils>typescript": "6.0.3",
       "@typescript-eslint/eslint-plugin>typescript": "6.0.3",
       "@typescript-eslint/project-service>typescript": "6.0.3",
-      "minimatch@<11.0.1": "11.0.4"
+      "minimatch@<11.0.1": "11.0.4",
+      "cross-spawn@>=7.0.0 <7.1.2": "7.1.2"
     }
   },
   "devDependencies": {

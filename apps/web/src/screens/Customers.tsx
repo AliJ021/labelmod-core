@@ -4,6 +4,7 @@ import { Field } from "../components/ui/Controls.tsx";
 import { jalaliInputOf, parseJalaliDate } from "../lib/report-filters.ts";
 import { StatusBadge } from "../components/ui/Status.tsx";
 import { formatJalaliDay } from "../lib/format.ts";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Money } from "../components/ui/Money.tsx";
 import { Note } from "../components/ui/Note.tsx";
@@ -104,6 +105,7 @@ export function Customers() {
   const [open, setOpen] = useState<{ customer: Customer; invoices: CustomerInvoice[] } | null>(
     null,
   );
+  const inline = useInlineDetail(open?.customer.id);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -263,14 +265,14 @@ export function Customers() {
         {query.loading ? <ResultState kind="loading" title="در حال بارگذاری مشتریان…" /> : query.error ? <ResultState kind="error" title={message(query.error)} actionLabel="تلاش دوباره" onAction={() => reload(submitted)} /> : rows.length === 0 ? (
           <ResultState title={submitted ? "برای این جست‌وجو مشتری‌ای پیدا نشد." : "فهرست مشتریان خالی است."} actionLabel={submitted ? "پاک‌کردن جست‌وجو" : "افزودن مشتری"} onAction={() => { if (submitted) { setQ(""); reload(""); } else setCreating(true); }} />
         ) : (
-          <div className="customer-table"><DataTable<Customer>
+          <div className="customer-table"><DataTable<Customer> expandedRow={inline.expandedRow}
             caption="فهرست مشتریان؛ مبلغ‌ها به تومان"
             stack
             rows={rows}
             rowKey={(c) => c.id}
             columns={hideUnposted ? CUSTOMER_COLUMNS.filter((c) => c.key !== "unposted") : CUSTOMER_COLUMNS}
             rowActions={(c) => <button type="button" className="icon-button invoice-icon" aria-label="پرونده" title="پرونده"
-              onClick={() => void openFile(c.id)} disabled={busy}><Icon name="chevron" size="sm" /></button>}
+              aria-expanded={open?.customer.id === c.id} onClick={() => open?.customer.id === c.id ? setOpen(null) : void openFile(c.id)} disabled={busy}><Icon name="chevron" size="sm" /></button>}
             {...(totals ? { foot: { label: "جمع", cells: {
               owed: <Money rial={BigInt(totals.owed)} />,
               credit: <Money rial={BigInt(totals.credit)} />,
@@ -282,14 +284,14 @@ export function Customers() {
       </div>
       <Note>دریافت از مشتری بابت نسیهٔ قبلی (از خزانه) همان لحظه از «طلب» کم می‌شود و در «وجه دریافتی» داشبورد نیست؛ آن کارت فقط پرداخت‌های روی فاکتور و بازپرداخت مرجوعی را می‌شمارد.</Note>
 
-      {open ? (
+      {inline.render(open ? (
         <CustomerFile
           data={open}
           busy={busy}
           onPatch={(input) => patch(open.customer.id, input)}
           onClose={() => setOpen(null)}
         />
-      ) : null}
+      ) : null)}
     </div>
   );
 }

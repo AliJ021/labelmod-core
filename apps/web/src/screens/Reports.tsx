@@ -27,6 +27,7 @@ import { JalaliInput } from "../components/ui/JalaliInput.tsx";
  * نداشتی»؛ «—» یعنی «اجازه دیدنش را نداری». یکی‌کردنشان یعنی سرپرست
  * فکر کند فروشگاه ضرر کرده.
  */
+import { valuationTotals } from "../lib/valuation-totals.ts";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { parseExportCsv } from "../lib/sheet-export.ts";
 import { ManagerOverview } from "../components/ManagerOverview.tsx";
@@ -40,6 +41,7 @@ import { ResultState } from "../components/ResultState.tsx";
 import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
 import { ReportFilters, type PeriodFilters } from "../components/ReportFilters.tsx";
 import { Button, Field } from "../components/ui/Controls.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Money, Percent, Qty } from "../components/ui/Money.tsx";
 import { Kpi } from "../components/ui/Kpi.tsx";
@@ -246,7 +248,7 @@ export function Reports() {
         ) : tab === "profit" ? (
           <><ReportFilters filters={filters} /><ProfitReport period={p} /></>
         ) : tab === "stock" ? (
-          <StockReport period={p} periodIssue={issue?.message ?? null} branches={branches} allBranches={allBranches} filters={filters} />
+          <StockReport key={p.branchId ?? ""} period={p} periodIssue={issue?.message ?? null} branches={branches} allBranches={allBranches} filters={filters} />
         ) : tab === "lowstock" ? (
           <LowStockReport branches={branches} branchId={branchId} filters={filters} />
         ) : tab === "ledger" ? (
@@ -563,16 +565,21 @@ function ProfitReport({ period }: { period: Period }) {
 function StockReport({ period, periodIssue, branches, allBranches, filters }: {
   period: Period; periodIssue: string | null; branches: Branch[]; allBranches: boolean; filters: PeriodFilters;
 }) {
-  const warehouses: Warehouse[] = branches.flatMap(b => b.warehouses);
+  const warehouses: Warehouse[] = branches.filter(b => !period.branchId || b.id === period.branchId).flatMap(b => b.warehouses);
   const fallback = allBranches ? "" : (warehouses[0]?.id ?? "");
   const [warehouseRaw, setWarehouse] = useUrlState("reports.warehouse");
   // انباری که در نشانی مانده ولی در دامنهٔ این کاربر نیست، پذیرفته نمی‌شود.
   const warehouseId = warehouses.some(w => w.id === warehouseRaw) ? warehouseRaw : fallback;
   const [picked, setPicked] = useState<ValuationRow | null>(null);
+  const inline = useInlineDetail(picked && [picked.warehouseId, picked.variationId].join("-"));
 
-  const query = useReport<ValuationRow>([warehouseId, allBranches], async signal => {
+  const scope = new URLSearchParams();
+  if (period.branchId) scope.set("branchId", period.branchId);
+  if (warehouseId) scope.set("warehouseId", warehouseId);
+  const scopeQuery = scope.toString();
+  const query = useReport<ValuationRow>([scopeQuery, allBranches], async signal => {
     if (!allBranches && warehouseId === "") return [];
-    return (await reports.valuation(warehouseId === "" ? undefined : warehouseId, { signal })).rows;
+    return (await reports.valuation(scopeQuery, { signal })).rows;
   });
 
   const columns: Column<ValuationRow>[] = [
@@ -582,8 +589,8 @@ function StockReport({ period, periodIssue, branches, allBranches, filters }: {
     { key: "onHand", header: "موجودی فیزیکی", numeric: true, cell: r => <Qty value={r.onHand} /> },
     { key: "reserved", header: "رزروشده", numeric: true, cell: r => <Qty value={r.reserved} /> },
     { key: "available", header: "قابل‌فروش", numeric: true, cell: r => <Qty value={r.available} /> },
-    { key: "unitCost", header: "بهای واحد", numeric: true, cell: r => <Cell rial={r.unitCost} /> },
-    { key: "value", header: "ارزش", numeric: true, cell: r => <Cell rial={r.totalValue} /> },
+    { key: "unitCost", header: "بهای واحد", numeric: true, cell: r => <Money rial={r.unitCost} unit={false} exact /> },
+    { key: "value", header: "ارزش", numeric: true, cell: r => <Money rial={r.totalValue} unit={false} exact /> },
   ];
 
   const extra = warehouses.length > 0 ? <Field label="انبار">
@@ -595,28 +602,41 @@ function StockReport({ period, periodIssue, branches, allBranches, filters }: {
 
   return <>
     <ReportFilters filters={filters} extra={extra} />
-    <ReportSection title="موجودی و ارزش دفتری" query={query} empty="موجودی‌ای برای نمایش نیست — یا دسترسی بهای تمام‌شده ندارید."
+    <ReportSection title="موجودی و ارزش دفتری" query={query}
+      empty={allBranches || warehouseId ? "موجودی فیزیکی، رزرو، قابل‌فروش و ارزش موجودی در این محدوده همگی صفر هستند." : "انباری در دسترس نیست."}
       description={`${TOMAN} رزرو سفارش، موجودی قابل‌فروش را کم می‌کند؛ خروج فیزیکی و اثر مالی هنگام ثبت قطعی فروش انجام می‌شود. موجودی انبار معیوب، در راه یا غیرفعال قابل‌فروش نیست. «کاردکس» گردش همان کالا را در بازهٔ انتخابی زیر همین جدول باز می‌کند.`}
-      csv={csvUrl("/reports/inventory-valuation", warehouseId === "" ? "" : `warehouseId=${encodeURIComponent(warehouseId)}`)}>
+      csv={csvUrl("/reports/inventory-valuation", scopeQuery)}>
       {rows => {
-        const totalValue = rows.reduce((a, r) => a + parseRial(r.totalValue), 0n);
-        return <DataTable caption="موجودی و ارزش دفتری" columns={columns} rows={rows} stack bounded
-          rowKey={r => `${r.warehouseId}-${r.variationId}`}
-          rowActions={r => {
-            const open = picked?.variationId === r.variationId && picked.warehouseId === r.warehouseId;
-            return <Button variant="quiet" aria-expanded={open} onClick={() => setPicked(open ? null : r)}>
-              {open ? "بستن کاردکس" : "کاردکس"}<span className="sr-only"> {r.productName} {r.color} {r.size}</span>
-            </Button>;
-          }}
-          foot={{ label: "جمع ارزش", cells: { value: <Cell rial={totalValue.toString()} /> } }} />;
+        const totals = valuationTotals(rows);
+        const cells: Record<string, ReactNode> = {
+          onHand: <Qty value={totals.onHand} />,
+          reserved: <Qty value={totals.reserved} />,
+          available: <Qty value={totals.available} />,
+          value: <Money rial={totals.value} unit={false} exact />,
+        };
+        return <div className="stock-valuation">
+          <dl className="stock-mobile-totals" aria-label="جمع موجودی">{columns.map(column => {
+            const cell = cells[column.key];
+            return cell && <div key={column.key}><dt>{column.header}{column.key === "value" && " (تومان)"}</dt><dd>{cell}</dd></div>;
+          })}</dl>
+          <DataTable expandedRow={inline.expandedRow} caption="موجودی و ارزش دفتری" columns={columns} rows={rows} stack bounded
+            rowKey={r => `${r.warehouseId}-${r.variationId}`}
+            rowActions={r => {
+              const open = picked?.variationId === r.variationId && picked.warehouseId === r.warehouseId;
+              return <Button variant="quiet" aria-expanded={open} onClick={() => setPicked(open ? null : r)}>
+                {open ? "بستن کاردکس" : "کاردکس"}<span className="sr-only"> {r.productName} {r.color} {r.size}</span>
+              </Button>;
+            }}
+            foot={{ label: "جمع موجودی", cells }} />
+        </div>;
       }}
     </ReportSection>
-    {picked === null ? null : periodIssue !== null
+    {inline.render(picked === null ? null : periodIssue !== null
       // کاردکس انتخاب‌شده می‌ماند و پس از اصلاح بازه خوانده می‌شود؛ تاریخ نیمه‌تایپ به سرور نمی‌رود.
       ? <Solid className="pad"><ResultState title={`کاردکس — ${picked.productName} · ${picked.color} ${picked.size}: بازهٔ تاریخ کامل نیست.`} description={periodIssue} /></Solid>
       : <Kardex period={period} variationId={picked.variationId}
         title={`${picked.productName} · ${picked.color} ${picked.size}`}
-        {...(warehouseId === "" ? {} : { warehouseId })} />}
+        warehouseId={picked.warehouseId} />)}
   </>;
 }
 

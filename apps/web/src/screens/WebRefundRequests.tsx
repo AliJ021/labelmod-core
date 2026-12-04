@@ -44,10 +44,10 @@ export function WebRefundRequests({ branchId }: { branchId: string }) {
     {error && <p role="alert" className="solid pos-alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {loaded && items.length === 0 && <p>درخواستی منتظر تأیید نیست.</p>}
-    {items.map((item) => <button type="button" className="btn" key={item.id} disabled={busy} onClick={() => {
+    {items.map((item) => <div className="stack" key={item.id}><button aria-expanded={selected?.id === item.id} type="button" className="btn" disabled={busy} onClick={() => {
       setSelected(item); setReason(""); setConfirmed(false); setNotice("");
-    }}>بررسی فاکتور {item.number} · مرجوعی سایت {item.payload.refundId}</button>)}
-    {selected && <div className="stack">
+    }}>بررسی فاکتور {item.number} · مرجوعی سایت {item.payload.refundId}</button>
+    {selected && selected.id === item.id && <div className="stack">
       <p>فاکتور {selected.number} · سفارش سایت {selected.payload.orderId} · ارسال‌کننده: {selected.requestedBy}</p>
       <p>دریافت درخواست: {new Date(selected.requestedAt).toLocaleString("fa-IR")}</p>
       <p>وجه مرجوعی: <span className="num">{toman(parseRial(selected.payload.amount))}</span> تومان؛ کرایهٔ برگشتی: <span className="num">{toman(parseRial(selected.payload.shippingAmount))}</span> تومان</p>
@@ -59,5 +59,6 @@ export function WebRefundRequests({ branchId }: { branchId: string }) {
         <button type="button" className="btn" disabled={busy || reason.trim().length < 3} onClick={() => { void decide("rejected"); }}>رد درخواست بدون ثبت سند</button>
       </div>
     </div>}
+    </div>)}
   </section>;
 }

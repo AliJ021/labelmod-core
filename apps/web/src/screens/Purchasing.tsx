@@ -42,6 +42,7 @@ import { ActionKeys, actionFor } from "../lib/action-key.ts";
 import { parseRial, rialFromTomanInput, toman } from "../lib/money.ts";
 import { pos, type Branch } from "../lib/pos.ts";
 import { ReceiptBulkAdd } from "./ReceiptBulkAdd.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Money } from "../components/ui/Money.tsx";
 import { formatQty } from "../lib/format.ts";
@@ -97,6 +98,7 @@ export function Purchasing() {
 
   const [list, setList] = useState<ReceiptSummary[]>([]);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const inline = useInlineDetail(receipt?.id);
 
   const [supplierId, setSupplierId] = useState("");
   const [supplierOpen, setSupplierOpen] = useState(false);
@@ -421,10 +423,10 @@ export function Purchasing() {
         {list.length === 0 ? (
           <p className="empty">هنوز رسیدی ثبت نشده.</p>
         ) : (
-          <DataTable<ReceiptSummary> caption="رسیدهای خرید؛ مبلغ‌ها به تومان" stack rows={list} rowKey={(r) => r.id} columns={RECEIPT_COLUMNS}
+          <DataTable<ReceiptSummary> expandedRow={inline.expandedRow} caption="رسیدهای خرید؛ مبلغ‌ها به تومان" stack rows={list} rowKey={(r) => r.id} columns={RECEIPT_COLUMNS}
             rowActions={(r) => (
               <button type="button" className="icon-button invoice-icon" aria-label={`باز کن ${r.number ?? "پیش‌نویس"}`} title="باز کن"
-                onClick={() => void open(r.id)} disabled={busyAll}>
+                aria-expanded={receipt?.id === r.id} onClick={() => receipt?.id === r.id ? showReceipt(null) : void open(r.id)} disabled={busyAll}>
                 <Icon name="chevron" size="sm" />
               </button>
             )} />
@@ -443,7 +445,7 @@ export function Purchasing() {
       ) : null}
 
       {/* ── رسید باز ──────────────────────────────────────────────── */}
-      {receipt ? (
+      {inline.render(receipt ? (
         <Solid as="section" className="pad stack" style={{ gap: "var(--s-3)" }}>
           <div className="row" style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
             <h3 style={{ margin: 0, flex: "1 1 auto" }}>
@@ -767,7 +769,7 @@ export function Purchasing() {
             </p>
           ) : null}
         </Solid>
-      ) : null}
+      ) : null)}
 
     </div>
   );

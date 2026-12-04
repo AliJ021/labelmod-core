@@ -4,6 +4,7 @@ import { Solid } from "../components/Glass.tsx";
 import { ResultState } from "../components/ResultState.tsx";
 import { Pager, WithdrawalHistory, WithdrawalStatus } from "../components/WithdrawalHistory.tsx";
 import { Button, Field } from "../components/ui/Controls.tsx";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Money } from "../components/ui/Money.tsx";
 import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
@@ -33,6 +34,7 @@ import { checkAmount, checkText, createPayload, PAGE_SIZE, REASON_MAX, tomanDraf
 export function MyWithdrawals({ currentUserId }: { currentUserId: string }) {
   const [pageText, setPage] = useUrlState("personnel.wdPage", "1");
   const [selected, setSelected] = useUrlState("personnel.wd");
+  const inline = useInlineDetail(selected);
   const page = Math.max(1, Math.floor(Number(pageText)) || 1);
   const [reload, setReload] = useState(0);
   const loadList = useCallback((signal: AbortSignal) =>
@@ -100,7 +102,7 @@ export function MyWithdrawals({ currentUserId }: { currentUserId: string }) {
         : list.error ? <ResultState kind="error" title={list.error instanceof ApiError ? list.error.message : "دریافت برداشت‌ها ممکن نشد."}
             reference={list.error instanceof ApiError ? list.error.correlationId : null} actionLabel="تلاش دوباره" onAction={() => setReload(v => v + 1)} />
         : list.data ? <>
-          <DataTable caption="برداشت‌های من" columns={columns} rows={list.data.items} rowKey={r => r.id} stack
+          <DataTable expandedRow={inline.expandedRow} caption="برداشت‌های من" columns={columns} rows={list.data.items} rowKey={r => r.id} stack
             empty={page > 1 ? { title: "این صفحه خالی است." } : { title: "هنوز برداشتی ثبت نکرده‌اید.", description: "نخستین برداشت را از فرم «ثبت برداشت تازه» ثبت کنید." }}
             rowActions={r => <button type="button" className="link" aria-pressed={selected === r.id}
               aria-label={`تاریخچهٔ برداشت ${formatJalaliMoment(r.createdAt)}`} onClick={() => setSelected(selected === r.id ? "" : r.id)}>تاریخچه</button>} />
@@ -137,7 +139,7 @@ export function MyWithdrawals({ currentUserId }: { currentUserId: string }) {
       </div>
     </Solid>
 
-    {selected ? <MyWithdrawalDetail id={selected} version={reload} onClose={() => setSelected("")} /> : null}
+    {inline.render(selected ? <MyWithdrawalDetail id={selected} version={reload} onClose={() => setSelected("")} /> : null)}
   </div>;
 }
 

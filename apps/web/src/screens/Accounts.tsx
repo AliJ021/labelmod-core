@@ -223,13 +223,19 @@ export function Accounts() {
                     </span>
                   </div>
                 )}
+                {adding?.parentCode === a.code && <NewAccountForm
+                  parent={adding}
+                  busy={blocked}
+                  onCancel={() => setAdding(null)}
+                  onSave={(code, input) => void save(code, input)}
+                />}
               </li>
             );
           })}
         </ul>
 
         {adding ? (
-          <NewAccountForm
+          adding.parentCode === null && <NewAccountForm
             parent={adding}
             busy={blocked}
             onCancel={() => setAdding(null)}

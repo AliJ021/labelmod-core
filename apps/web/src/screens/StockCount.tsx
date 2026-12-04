@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 /**
  * انبارگردانی — شمارش قفسه و تطبیقش با موجودی.
  *
@@ -67,6 +69,7 @@ export function StockCount() {
   const [keys] = useState(() => new ActionKeys());
 
   const branch = branches.find((b) => b.id === branchId) ?? null;
+  const inline = useInlineDetail(sheet?.id);
   const editable = sheet !== null && sheet.status === "draft";
 
   useEffect(() => {
@@ -227,7 +230,7 @@ export function StockCount() {
         </p>
       ) : null}
 
-      {sheet ? (
+      {inline.render(sheet ? (
         <Solid as="section" className="pad stack" style={{ gap: "var(--s-3)" }}>
           <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
             <h3 style={{ margin: 0, flex: "1 1 auto" }}>
@@ -367,7 +370,7 @@ export function StockCount() {
             </div>
           ) : null}
         </Solid>
-      ) : null}
+      ) : null)}
 
       <Solid as="section" className="list-card" aria-labelledby="count-recent">
         <SectionHeader id="count-recent" title="برگه‌های اخیر" />
@@ -379,7 +382,7 @@ export function StockCount() {
             <thead><tr><th>برگه</th><th>انبار</th><th>اقلام</th><th>نتیجه</th><th>وضعیت</th><th>عملیات</th></tr></thead>
             <tbody>
             {list.map((c) => (
-              <tr key={c.id}>
+              <Fragment key={c.id}><tr>
                 <td><span className="num">{c.number ?? "پیش‌نویس"}</span><small>{shortDate(c.startedAt)}</small></td>
                 <td>{c.warehouseName}</td>
                 <td>{c.lineCount} قلم</td>
@@ -389,13 +392,16 @@ export function StockCount() {
                   <button
                     type="button"
                     className="btn btn--quiet"
-                    onClick={() => void open(c.id)}
+                    aria-expanded={sheet?.id === c.id}
+                    onClick={() => sheet?.id === c.id ? setSheet(null) : void open(c.id)}
                     disabled={busy}
                   >
                     باز کن
                   </button>
                 </td>
-              </tr>
+              </tr>{inline.expandedRow?.key === c.id &&
+                <tr className="ui-table-detail" data-export-skip=""><td colSpan={6}><div ref={inline.expandedRow.attach}/></td></tr>}
+              </Fragment>
             ))}
             </tbody>
           </table></div>

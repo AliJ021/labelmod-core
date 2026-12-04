@@ -188,12 +188,25 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
       userName: users.find((u) => u.id === x.userId)?.full_name ?? "—" }));
   });
 
-  app.get("/shifts/current", async (req) => {
+  app.get("/shifts/current", async (req, reply) => {
     const s = session(req);
     const branchId = z.object({ branchId: uuid }).parse(req.query).branchId;
     await assertBranch(db, s.userId, branchId);
     const shift = await shifts.current(s.userId, branchId);
-    return shift ? shiftToJson(shift) : null;
+    return reply.header("Cache-Control", "no-store").send(shift ? shiftToJson(shift) : null);
+  });
+
+  app.get("/shifts/:id/sale-status", async (req, reply) => {
+    const s = session(req);
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const { branchId } = z.object({ branchId: uuid }).parse(req.query);
+    await assertBranch(db, s.userId, branchId);
+    await requireForSession(db, s, "sale.create");
+    const row = await db.selectFrom("sales.cash_shift")
+      .select(sql<boolean>`(status = 'closed' OR sale_ended_at IS NOT NULL OR sale_cutoff_at <= clock_timestamp()) IS TRUE`.as("salesEnded"))
+      .where("id", "=", id).where("user_id", "=", s.userId).where("branch_id", "=", branchId).executeTakeFirst();
+    if (!row) throw new ShiftError("shift_not_found", "این شیفت در صندوق و شعبهٔ شما پیدا نشد.", 404);
+    return reply.header("Cache-Control", "no-store").send(row);
   });
 
   app.post("/shifts", async (req, reply) => {
@@ -270,8 +283,8 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
 
   app.get("/pos/sellers", async req => {
     const s = session(req);
-    const { branchId } = z.object({branchId: uuid}).parse(req.query);
-    await requireForSession(db, s, "sale.create");
+    const { branchId, channel } = z.object({branchId: uuid, channel: z.enum(["pos", "instagram"]).default("pos")}).parse(req.query);
+    await requireForSession(db, s, saleOperationFor(channel));
     await assertBranch(db, s.userId, branchId);
     const rows = await sql<{id:string; name:string}>`SELECT u.id,u.full_name AS name FROM identity.app_user u
       WHERE ${eligibleSeller(branchId)} ORDER BY u.full_name,u.id`.execute(db);
@@ -283,13 +296,18 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const { id } = z.object({id:uuid}).parse(req.params);
     const { sellerId } = z.object({sellerId:uuid}).parse(req.body);
     await db.transaction().execute(async trx => {
-      await requireForSession(trx,s,"sale.create");
       const inv = await trx.selectFrom("sales.invoice").selectAll().where("id","=",id).forUpdate().executeTakeFirst();
-      if (!inv || inv.created_by !== s.userId || inv.channel !== "pos" || inv.status !== "draft" || !inv.shift_id)
+      if (!inv || inv.created_by !== s.userId || !["instagram", "pos"].includes(inv.channel) || inv.status !== "draft")
         throw new InvoiceError("draft_context","فقط ثبت‌کنندهٔ سبد باز قابل انتخاب است.");
       await assertBranch(trx,s.userId,inv.branch_id);
-      const shift = await trx.selectFrom("sales.cash_shift").select(["status","user_id"]).where("id","=",inv.shift_id).forShare().executeTakeFirst();
-      if (shift?.status !== "open" || shift.user_id !== s.userId) throw new InvoiceError("shift_not_open","شیفت فعال نیست.");
+      await requireForSession(trx, s, saleOperationFor(inv.channel));
+      if (inv.channel === "pos") {
+        const shift = inv.shift_id && await trx.selectFrom("sales.cash_shift").select(["status","user_id"]).where("id","=",inv.shift_id).forShare().executeTakeFirst();
+        if (!shift || shift.status !== "open" || shift.user_id !== s.userId) throw new InvoiceError("shift_not_open","شیفت فعال نیست.");
+      } else {
+        const legacy = await sql`SELECT 1 FROM sales.instagram_order WHERE invoice_id = ${id}::uuid`.execute(trx);
+        if (inv.shift_id || legacy.rows.length) throw new InvoiceError("draft_context","این سفارش در صندوق ایجاد نشده است.");
+      }
       const valid = await sql`SELECT u.id FROM identity.app_user u WHERE u.id=${sellerId}::uuid AND ${eligibleSeller(inv.branch_id)} FOR SHARE`.execute(trx);
       if (!valid.rows.length) throw new InvoiceError("seller_unavailable","پرسنل انتخاب‌شده در این شعبه فعال نیست.");
       await setActor(trx,s.userId);
@@ -362,7 +380,7 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
         });
         if (body.sellerId) {
           const valid = await sql`SELECT u.id FROM identity.app_user u WHERE u.id=${body.sellerId}::uuid AND ${eligibleSeller(body.branchId)} FOR SHARE`.execute(trx);
-          if (channel !== "pos" || !valid.rows.length) throw new InvoiceError("seller_unavailable","انتخاب پرسنل در این شعبه مجاز نیست.");
+          if (!valid.rows.length) throw new InvoiceError("seller_unavailable","انتخاب پرسنل در این شعبه مجاز نیست.");
           await trx.updateTable("sales.invoice").set({seller_id:body.sellerId}).where("id","=",id).execute();
           await sql`SELECT platform.audit('invoice.seller','invoice',${id},jsonb_build_object('seller',${body.sellerId}::uuid),${s.userId}::uuid)`.execute(trx);
         }
