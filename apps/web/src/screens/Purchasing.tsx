@@ -1,3 +1,4 @@
+import { HelpHint } from "../components/ui/HelpHint.tsx";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { ReceiptLabels } from "../components/ReceiptLabels.tsx";
 import { AmountInput } from "../components/ui/AmountInput.tsx";
@@ -346,7 +347,7 @@ export function Purchasing() {
       {/* ── رسیدهای خرید (طرح ۱۰: فهرست اول، رسید تازه با دکمهٔ سرعنوان) ── */}
       <Solid as="section" className="list-card" aria-labelledby="receipts-title">
         <SectionHeader id="receipts-title" title="رسیدهای خرید"
-          description="رسید تا لحظهٔ ثبت هیچ اثری بر انبار و دفتر ندارد و شماره هم نمی‌گیرد؛ پیش‌نویس رهاشده شماره نمی‌سوزاند."
+          titleAccessory={<HelpHint label="رسید خرید">مثلاً از ۱۰ جکت سفارشی، ۸ عدد به مغازه رسیده است. همان ۸ عدد را ثبت کنید. موجودی با ثبت نهایی رسید زیاد می‌شود.</HelpHint>}
           actions={<button type="button" className="btn btn--primary" aria-expanded={formOpen} aria-controls="receipt-new-form" onClick={() => setFormOpen(v => !v)}>
             <Icon name={formOpen ? "close" : "plus"} size="sm" />{formOpen ? "بستن فرم" : "رسید تازه"}</button>} />
         {formOpen ? <div id="receipt-new-form" className="list-card-body stack list-card-form" role="group" aria-label="رسید تازه" style={{ gap: "var(--s-3)" }}>

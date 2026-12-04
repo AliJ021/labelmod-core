@@ -18,10 +18,11 @@ export function Field({ label, hint, error, children, optional = false, classNam
   const ownId = useId();
   const hintId = useId();
   const errorId = useId();
-  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
+  const existingDescription = children.props["aria-describedby"];
+  const describedBy = [typeof existingDescription === "string" ? existingDescription : null, hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
   const controlId = isValidElement(children) && typeof children.props.id === "string" ? children.props.id : ownId;
   const control = isValidElement(children)
-    ? cloneElement(children, { id: controlId, "aria-describedby": describedBy, "aria-invalid": error ? true : undefined })
+    ? cloneElement(children, { id: controlId, "aria-describedby": describedBy, "aria-invalid": error ? true : children.props["aria-invalid"] })
     : children;
   return <div className={`field${className ? ` ${className}` : ""}`}>
     <label className="field-label" htmlFor={controlId}>{label}{optional ? <span className="field-optional"> (اختیاری)</span> : null}</label>

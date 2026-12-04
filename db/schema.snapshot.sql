@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict QDDbTxYWuCupzJEDShBKlx5VvtViffhZYaIMmnNJhHZkhAa6ruN5f0kelG9Kt2f
+\restrict 4X3fKC4bR9lkVHJbTn61h7zYEVsn41m5PWhBF5WcXWw1JpRKTgqbJ2uKpPWkxeb
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -3475,6 +3475,68 @@ END $$;
 
 
 --
+-- Name: record_manual(uuid, text, jsonb, uuid, uuid); Type: FUNCTION; Schema: ledger; Owner: -
+--
+
+CREATE FUNCTION ledger.record_manual(p_branch uuid, p_reason text, p_legs jsonb, p_actor uuid, p_reverse uuid DEFAULT NULL::uuid) RETURNS uuid
+    LANGUAGE plpgsql
+    AS $_$
+DECLARE
+  day date := platform.business_date();
+  fy smallint;
+  entry uuid;
+  leg jsonb;
+  i smallint := 0;
+  dr numeric := 0;
+  cr numeric := 0;
+  amt numeric;
+BEGIN
+  IF p_actor IS NULL OR length(trim(coalesce(p_reason,''))) NOT BETWEEN 3 AND 500 THEN
+    RAISE EXCEPTION 'دلیل اصلاح را وارد کنید.';
+  END IF;
+  SELECT id INTO STRICT fy FROM ledger.fiscal_year WHERE day BETWEEN starts_on AND ends_on FOR SHARE;
+  IF p_reverse IS NOT NULL THEN
+    PERFORM 1 FROM ledger.journal_entry WHERE id=p_reverse AND branch_id=p_branch
+      AND kind='manual' AND ref_type='manual_correction' AND reverses_id IS NULL FOR UPDATE;
+    IF NOT FOUND OR EXISTS (SELECT FROM ledger.journal_entry WHERE reverses_id=p_reverse) THEN
+      RAISE EXCEPTION 'سند دستی قابل برگشت پیدا نشد یا قبلاً برگشت خورده است.';
+    END IF;
+    SELECT jsonb_agg(jsonb_build_object('code',account_code,'side',CASE WHEN debit>0 THEN 'credit' ELSE 'debit' END,
+      'amount',greatest(debit,credit)::text) ORDER BY line_no) INTO p_legs FROM ledger.journal_line WHERE entry_id=p_reverse;
+  END IF;
+  IF jsonb_typeof(p_legs) IS DISTINCT FROM 'array' OR jsonb_array_length(p_legs) NOT BETWEEN 2 AND 50 THEN
+    RAISE EXCEPTION 'سند باید بین دو تا پنجاه سطر داشته باشد.';
+  END IF;
+  IF (SELECT count(DISTINCT value->>'code') FROM jsonb_array_elements(p_legs))<2 THEN
+    RAISE EXCEPTION 'حداقل دو حساب متفاوت انتخاب کنید.';
+  END IF;
+  INSERT INTO ledger.journal_entry(number,fiscal_year,branch_id,entry_date,kind,status,description,
+    ref_type,reverses_id,created_by) VALUES (platform.next_document_no(p_branch,'journal',fy),fy,p_branch,day,
+    'manual','confirmed',trim(p_reason),'manual_correction',p_reverse,p_actor) RETURNING id INTO entry;
+  FOR leg IN SELECT value FROM jsonb_array_elements(p_legs) LOOP
+    IF coalesce(leg->>'amount','') !~ '^[1-9][0-9]{0,17}$' OR coalesce(leg->>'side','') NOT IN ('debit','credit') THEN
+      RAISE EXCEPTION 'مبلغ هر سطر باید مثبت و طرف آن مشخص باشد.';
+    END IF;
+    IF p_reverse IS NULL THEN
+      PERFORM 1 FROM ledger.manual_account_choice c JOIN ledger.manual_account m USING(code)
+        WHERE c.code=leg->>'code' AND c.enabled FOR SHARE OF m;
+      IF NOT FOUND THEN RAISE EXCEPTION 'حساب برای ثبت دستی مجاز نیست.'; END IF;
+    END IF;
+    i:=i+1;
+    amt:=(leg->>'amount')::numeric;
+    INSERT INTO ledger.journal_line(entry_id,line_no,account_code,debit,credit)
+    VALUES(entry,i,leg->>'code',CASE WHEN leg->>'side'='debit' THEN amt ELSE 0 END,
+      CASE WHEN leg->>'side'='credit' THEN amt ELSE 0 END);
+    IF leg->>'side'='debit' THEN dr:=dr+amt; ELSE cr:=cr+amt; END IF;
+  END LOOP;
+  IF dr<>cr THEN RAISE EXCEPTION 'جمع بدهکار و بستانکار برابر نیست.'; END IF;
+  PERFORM platform.audit('journal.manual','ledger.journal_entry',entry::text,
+    jsonb_build_object('branch',p_branch,'reverses',p_reverse,'amount',dr),p_actor,trim(p_reason));
+  RETURN entry;
+END $_$;
+
+
+--
 -- Name: report_account_ledger(text, date, date, uuid); Type: FUNCTION; Schema: ledger; Owner: -
 --
 
@@ -4401,7 +4463,7 @@ CREATE FUNCTION platform.health_alerts() RETURNS TABLE(code text, severity text,
   SELECT 'audit_tamper', 'critical', 'دست‌کاری در دفتر حسابرسی',
          count(*)::bigint,
          coalesce(string_agg(DISTINCT problem, '، '), '—')
-    FROM platform.audit_check
+    FROM platform.recent_audit_problems()
 
   UNION ALL
   -- تمرین بازیابی عقب افتاده. اینجا «تعداد» معنا ندارد، پس ۰ یا ۱.
@@ -4528,6 +4590,35 @@ COMMENT ON FUNCTION platform.outbox_correlation() IS 'شناسهٔ پیگیری 
 
 
 --
+-- Name: recent_audit_problems(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.recent_audit_problems() RETURNS TABLE(problem text)
+    LANGUAGE plpgsql STABLE
+    AS $$
+DECLARE checkpoint platform.audit_checkpoint%ROWTYPE;
+BEGIN
+  SELECT cp.* INTO checkpoint
+  FROM platform.audit_checkpoint cp
+  JOIN platform.audit_log a ON a.id=cp.last_id AND a.hash=cp.last_hash
+  WHERE cp.verified_at >= statement_timestamp()-interval '25 hours';
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT ac.problem FROM platform.audit_check ac;
+    RETURN;
+  END IF;
+  RETURN QUERY
+  WITH recent AS (
+    SELECT a.*, lag(a.hash,1,checkpoint.last_hash) OVER (ORDER BY a.id) AS expected_prev
+    FROM platform.audit_log a WHERE a.id>checkpoint.last_id
+  )
+  SELECT CASE WHEN r.prev_hash IS DISTINCT FROM r.expected_prev THEN 'broken_link' ELSE 'content_changed' END
+  FROM recent r WHERE r.prev_hash IS DISTINCT FROM r.expected_prev OR NOT
+    platform.audit_content_matches(r.hash,r.hash_version,r.prev_hash,r.at,r.actor_id,
+      r.action,r.entity,r.entity_id,r.after,r.before,r.reason,r.correlation_id);
+END $$;
+
+
+--
 -- Name: record_backup_event(text, text, text, bigint, text, uuid); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -4577,6 +4668,23 @@ END $$;
 --
 
 COMMENT ON FUNCTION platform.record_restore_drill(p_backup_file text, p_ok boolean, p_checks integer, p_bytes bigint, p_note text, p_user uuid) IS 'ثبت یک تمرین بازیابی. تنها راه نوشتن در platform.restore_drill.';
+
+
+--
+-- Name: refresh_audit_checkpoint(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.refresh_audit_checkpoint() RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  LOCK TABLE platform.audit_checkpoint IN SHARE ROW EXCLUSIVE MODE;
+  DELETE FROM platform.audit_checkpoint;
+  INSERT INTO platform.audit_checkpoint(last_id,last_hash,verified_at)
+  SELECT id,hash,statement_timestamp() FROM platform.audit_log
+  WHERE NOT EXISTS (SELECT FROM platform.audit_check)
+  ORDER BY id DESC LIMIT 1;
+END $$;
 
 
 --
@@ -12748,6 +12856,30 @@ COMMENT ON COLUMN ledger.journal_entry.creation_xact IS 'تراکنش ساخت �
 
 
 --
+-- Name: manual_account; Type: TABLE; Schema: ledger; Owner: -
+--
+
+CREATE TABLE ledger.manual_account (
+    code text NOT NULL
+);
+
+
+--
+-- Name: manual_account_choice; Type: VIEW; Schema: ledger; Owner: -
+--
+
+CREATE VIEW ledger.manual_account_choice AS
+ SELECT a.code,
+    a.name,
+    (m.code IS NOT NULL) AS enabled
+   FROM (ledger.account a
+     LEFT JOIN ledger.manual_account m ON ((m.code = a.code)))
+  WHERE (a.is_active AND a.is_postable AND (a.type = ANY (ARRAY['expense'::text, 'revenue'::text, 'equity'::text])) AND (NOT (EXISTS ( SELECT
+           FROM ledger.posting_rule r
+          WHERE (r.account_code = a.code)))));
+
+
+--
 -- Name: tafsili_no_seq; Type: SEQUENCE; Schema: ledger; Owner: -
 --
 
@@ -13035,6 +13167,19 @@ CREATE VIEW platform.audit_check AS
 --
 
 COMMENT ON VIEW platform.audit_check IS 'دست‌کاری در دفتر حسابرسی — هم گسست پیوند، هم تغییر محتوا. باید خالی باشد.';
+
+
+--
+-- Name: audit_checkpoint; Type: TABLE; Schema: platform; Owner: -
+--
+
+CREATE TABLE platform.audit_checkpoint (
+    singleton boolean DEFAULT true NOT NULL,
+    last_id bigint NOT NULL,
+    last_hash text NOT NULL,
+    verified_at timestamp with time zone NOT NULL,
+    CONSTRAINT audit_checkpoint_singleton_check CHECK (singleton)
+);
 
 
 --
@@ -15176,6 +15321,14 @@ ALTER TABLE ONLY ledger.journal_line
 
 
 --
+-- Name: manual_account manual_account_pkey; Type: CONSTRAINT; Schema: ledger; Owner: -
+--
+
+ALTER TABLE ONLY ledger.manual_account
+    ADD CONSTRAINT manual_account_pkey PRIMARY KEY (code);
+
+
+--
 -- Name: posting_batch posting_batch_pkey; Type: CONSTRAINT; Schema: ledger; Owner: -
 --
 
@@ -15197,6 +15350,14 @@ ALTER TABLE ONLY ledger.posting_rule
 
 ALTER TABLE ONLY ledger.posting_rule
     ADD CONSTRAINT posting_rule_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: audit_checkpoint audit_checkpoint_pkey; Type: CONSTRAINT; Schema: platform; Owner: -
+--
+
+ALTER TABLE ONLY platform.audit_checkpoint
+    ADD CONSTRAINT audit_checkpoint_pkey PRIMARY KEY (singleton);
 
 
 --
@@ -16247,6 +16408,13 @@ CREATE INDEX journal_line_account_code_idx ON ledger.journal_line USING btree (a
 --
 
 CREATE INDEX journal_line_party_type_party_id_idx ON ledger.journal_line USING btree (party_type, party_id);
+
+
+--
+-- Name: manual_entry_reversed_once; Type: INDEX; Schema: ledger; Owner: -
+--
+
+CREATE UNIQUE INDEX manual_entry_reversed_once ON ledger.journal_entry USING btree (reverses_id) WHERE ((kind = 'manual'::text) AND (ref_type = 'manual_correction'::text) AND (reverses_id IS NOT NULL));
 
 
 --
@@ -18119,6 +18287,14 @@ ALTER TABLE ONLY ledger.journal_line
 
 
 --
+-- Name: manual_account manual_account_code_fkey; Type: FK CONSTRAINT; Schema: ledger; Owner: -
+--
+
+ALTER TABLE ONLY ledger.manual_account
+    ADD CONSTRAINT manual_account_code_fkey FOREIGN KEY (code) REFERENCES ledger.account(code);
+
+
+--
 -- Name: posting_batch posting_batch_branch_id_fkey; Type: FK CONSTRAINT; Schema: ledger; Owner: -
 --
 
@@ -19627,4 +19803,4 @@ REVOKE ALL ON FUNCTION sales.sale_quantity_guard() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict QDDbTxYWuCupzJEDShBKlx5VvtViffhZYaIMmnNJhHZkhAa6ruN5f0kelG9Kt2f
+\unrestrict 4X3fKC4bR9lkVHJbTn61h7zYEVsn41m5PWhBF5WcXWw1JpRKTgqbJ2uKpPWkxeb

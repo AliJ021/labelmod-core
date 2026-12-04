@@ -1,3 +1,4 @@
+import { HelpHint } from "../components/ui/HelpHint.tsx";
 import { AmountInput } from "../components/ui/AmountInput.tsx";
 /**
  * سفارش خرید — تعهد به تأمین‌کننده.
@@ -222,9 +223,8 @@ export function PurchaseOrder() {
 
   return (
     <div className="stack" style={{ gap: "var(--s-4)" }}>
-      <Note>سفارش خرید یک <strong>تعهد</strong> است، نه رویداد مالی: نه سند می‌زند نه حرکت انبار. جمع آن برای مقایسه است، نه بدهی. «چقدر رسیده» از نمای پیشرفت سفارش می‌آید و برگشتی را کم می‌کند.</Note>
       <Solid as="section" className="list-card" aria-labelledby="orders-title">
-        <SectionHeader id="orders-title" title="سفارش‌های خرید"
+        <SectionHeader id="orders-title" title="سفارش‌های خرید" titleAccessory={<HelpHint label="سفارش خرید">مثلاً امروز ۱۰ جکت از تأمین‌کننده می‌خواهید. اینجا تعداد درخواستی را بنویسید. وقتی ۸ عدد رسید، در «رسید خرید» همان ۸ عدد را ثبت کنید تا وارد انبار شود.</HelpHint>}
           actions={<button type="button" className="btn btn--primary" aria-expanded={formOpen} aria-controls="order-new-form" onClick={() => setFormOpen(v => !v)}>
             <Icon name={formOpen ? "close" : "plus"} size="sm" />{formOpen ? "بستن فرم" : "سفارش تازه"}</button>} />
         {formOpen ? <div id="order-new-form" className="list-card-body stack list-card-form" role="group" aria-label="سفارش تازه" style={{ gap: "var(--s-3)" }}>

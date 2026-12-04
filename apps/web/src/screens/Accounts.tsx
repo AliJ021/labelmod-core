@@ -1,3 +1,4 @@
+import { ManualJournal } from "./ManualJournal.tsx";
 import { useUrlFlag, useNavigationGuard } from "../lib/use-url-state.ts";
 /**
  * کدینگ حساب — درخت چهارسطحی، مثل هلو و دشت.
@@ -52,7 +53,7 @@ function message(e: unknown): string {
   return e instanceof ApiError ? e.message : "ارتباط با سرور برقرار نشد";
 }
 
-export function Accounts() {
+export function Accounts({currentUserId}: {currentUserId: string}) {
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -131,6 +132,7 @@ export function Accounts() {
     <div className="account-workspace">
       <PageHeader title="کدینگ حساب" context="گروه ← کل ← معین ← تفصیلی؛ حساب‌ها حذف نمی‌شوند و سابقهٔ آن‌ها باقی می‌ماند."
         actions={<Button disabled={query.loading || busy} onClick={() => refresh(v => v + 1)}>بررسی دوباره</Button>} />
+      <ManualJournal currentUserId={currentUserId} />
       {canEdit === false && <p className="muted small">فقط مشاهده؛ دسترسی ثبت تغییرات تأیید نشده است.</p>}
       {query.error ? <ResultState kind="error" title={message(query.error)} description={accounts ? "فهرست از آخرین پاسخ است؛ تا خواندن موفق، تغییرات ثبت نمی‌شوند." : "برای دریافت فهرست دوباره تلاش کنید."}
         actionLabel="تلاش دوباره" onAction={() => refresh(v => v + 1)} /> : null}
