@@ -56,6 +56,23 @@ export function writePendingScan(scan: PendingScan, store: KeyValueStorage = loc
     throw new Error("اسکن دیگری هنوز تعیین تکلیف نشده است؛ درخواست قبلی حفظ شد.");
   store.setItem(storageKey(scan.actorId), JSON.stringify(scan));
 }
+/** Called under the same cross-tab lock as scanning, after the server confirms the shift ended. */
+export function retainClosedShiftScans(actorId: string, expected: PendingScan, store: KeyValueStorage = localStorage): void {
+  const rows = readScanQueue(actorId, store);
+  if (!rows.length || rows[0]!.key !== expected.key || rows[0]!.shiftId !== expected.shiftId)
+    throw new Error("صف اسکن تغییر کرده است. وضعیت تازه را بررسی کنید.");
+  const archive = `labelmod_closed_scans_v1:${actorId}:${expected.shiftId}:${expected.key}`;
+  const value = JSON.stringify(rows);
+  const previous = store.getItem(archive);
+  if (previous !== null && previous !== value) throw new Error("سابقهٔ اسکن با صف فعلی متفاوت است؛ با پشتیبانی تماس بگیرید.");
+  try {
+    store.setItem(archive, value);
+    store.removeItem(storageKey(actorId));
+  } catch {
+    throw new Error("نگهداری اسکن‌های قبلی کامل نشد. حافظهٔ دستگاه را بررسی کنید و دوباره تلاش کنید.");
+  }
+}
+
 export function clearPendingScan(actorId: string, expectedKey: string, store: KeyValueStorage = localStorage): void {
   const existing = readPendingScan(actorId, store);
   if (existing && existing.key !== expectedKey)

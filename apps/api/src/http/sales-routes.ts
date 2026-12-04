@@ -188,12 +188,25 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
       userName: users.find((u) => u.id === x.userId)?.full_name ?? "—" }));
   });
 
-  app.get("/shifts/current", async (req) => {
+  app.get("/shifts/current", async (req, reply) => {
     const s = session(req);
     const branchId = z.object({ branchId: uuid }).parse(req.query).branchId;
     await assertBranch(db, s.userId, branchId);
     const shift = await shifts.current(s.userId, branchId);
-    return shift ? shiftToJson(shift) : null;
+    return reply.header("Cache-Control", "no-store").send(shift ? shiftToJson(shift) : null);
+  });
+
+  app.get("/shifts/:id/sale-status", async (req, reply) => {
+    const s = session(req);
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const { branchId } = z.object({ branchId: uuid }).parse(req.query);
+    await assertBranch(db, s.userId, branchId);
+    await requireForSession(db, s, "sale.create");
+    const row = await db.selectFrom("sales.cash_shift")
+      .select(sql<boolean>`(status = 'closed' OR sale_ended_at IS NOT NULL OR sale_cutoff_at <= clock_timestamp()) IS TRUE`.as("salesEnded"))
+      .where("id", "=", id).where("user_id", "=", s.userId).where("branch_id", "=", branchId).executeTakeFirst();
+    if (!row) throw new ShiftError("shift_not_found", "این شیفت در صندوق و شعبهٔ شما پیدا نشد.", 404);
+    return reply.header("Cache-Control", "no-store").send(row);
   });
 
   app.post("/shifts", async (req, reply) => {
