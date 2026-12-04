@@ -248,7 +248,7 @@ export function Reports() {
         ) : tab === "profit" ? (
           <><ReportFilters filters={filters} /><ProfitReport period={p} /></>
         ) : tab === "stock" ? (
-          <StockReport period={p} periodIssue={issue?.message ?? null} branches={branches} allBranches={allBranches} filters={filters} />
+          <StockReport key={p.branchId ?? ""} period={p} periodIssue={issue?.message ?? null} branches={branches} allBranches={allBranches} filters={filters} />
         ) : tab === "lowstock" ? (
           <LowStockReport branches={branches} branchId={branchId} filters={filters} />
         ) : tab === "ledger" ? (

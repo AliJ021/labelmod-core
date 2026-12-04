@@ -73,3 +73,26 @@ test("an empty warehouse is distinguishable from a failed read and stale totals"
   } finally { release(); }
   await expect(page.getByText(/در این محدوده همگی صفر هستند/)).toBeVisible();
 });
+
+test("changing branch scopes both saleable quantity and the download", async ({page, api}) => {
+  Object.assign(api.defaults, REPORT_DATA);
+  api.defaults["GET /branches"] = {allBranches: true, branches: stock.map((row, i) => ({
+    id: "b" + i, name: "شعبه " + i, code: "B" + i,
+    warehouses: [{id: row.warehouseId, name: row.warehouseName, code: "W" + i, kind: "store"}],
+  }))};
+  api.handlers.set("GET /reports/inventory-valuation", (route, url) => {
+    const branch = url.searchParams.get("branchId");
+    return route.fulfill({ json: {rows: stock.filter((_, i) => !branch || branch === "b" + i)} });
+  });
+  await page.goto("/?page=reports&reports.tab=stock");
+  const section = page.locator(".stock-valuation");
+  await expect(section.locator("tbody tr")).toHaveCount(2);
+  await page.getByLabel("شعبه", {exact: true}).selectOption("b1");
+  await expect(section.locator("tbody tr")).toHaveCount(1);
+  await expect(section.locator("tbody")).toContainText(stock[1]!.warehouseName);
+  await expect(page.getByLabel("انبار", {exact: true}).locator("option[value=w1]")).toHaveCount(0);
+  await expect(page.locator("a.csv-link").first()).toHaveAttribute("href", /branchId=b1/);
+  await page.getByLabel("شعبه", {exact: true}).selectOption("");
+  await expect(section.locator("tbody tr")).toHaveCount(2);
+  await expect(page.locator("a.csv-link").first()).not.toHaveAttribute("href", /branchId=/);
+});
