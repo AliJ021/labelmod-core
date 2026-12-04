@@ -90,7 +90,7 @@ export function Settings({ access, currentUserId, onOwnPassword }: { access: Nav
       ) : tab === "appearance" ? (
         <Appearance />
       ) : tab === "accounts" ? (
-        <Accounts />
+        <Accounts currentUserId={currentUserId} />
       ) : tab === "mapping" ? (
         <PostingRules />
       ) : tab === "digipay" ? (
