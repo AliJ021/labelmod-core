@@ -112,6 +112,39 @@ class LMC_Stock_Sync
         }
     }
 
+    public static function refresh_hold(int $pid, string $warehouse, int $epoch, int $requested_ms): string
+    {
+        if (lmc_setting('sync_stock') !== 'yes' || $warehouse === '') {
+            return 'دریافت موجودی و انبار فروشگاه را در تنظیمات بررسی کنید.';
+        }
+        $variation = (string) get_post_meta($pid, self::META_KEY, true);
+        $product = wc_get_product($pid);
+        if (!$product || $variation === '' || self::find_by_meta($variation, true) !== $pid) {
+            return 'اتصال همین تنوع به حسابداری را بررسی کنید و سپس دوباره تطبیق دهید.';
+        }
+        if ((int) floor(microtime(true) * 1000) <= $requested_ms) { usleep(2000); }
+        $started = (int) floor(microtime(true) * 1000);
+        if ($started <= $requested_ms) { return 'برای دریافت موجودی تازه دوباره تلاش کنید.'; }
+        $response = LMC_Client::get('/web/stock', ['warehouseId' => $warehouse, 'variationId' => $variation, 'limit' => 1]);
+        if (is_wp_error($response)) { return 'ارتباط با حسابداری برقرار نشد. دوباره تلاش کنید.'; }
+        $items = $response['items'] ?? [];
+        $item = $items[0] ?? [];
+        if (($response['warehouseId'] ?? '') !== $warehouse || !is_array($items) || count($items) !== 1
+            || ($item['variationId'] ?? '') !== $variation || !is_bool($item['active'] ?? null)
+            || !preg_match('/^[0-9]{1,18}$/D', (string) ($item['available'] ?? ''))
+            || !preg_match('/^[0-9]{1,18}$/D', (string) ($item['stockRev'] ?? ''))) {
+            return 'حسابداری موجودی معتبر همین تنوع و انبار را برنگرداند.';
+        }
+        if ((string) lmc_setting('warehouse_id') !== $warehouse || self::find_by_meta($variation, true) !== $pid
+            || (string) get_post_meta($pid, self::META_KEY, true) !== $variation
+            || ($product->get_sku() !== '' && $product->get_sku() !== ($item['sku'] ?? ''))) {
+            return 'شناسه، انبار یا کد تنوع هم‌خوان نیست. اتصال کالا را بررسی کنید.';
+        }
+        $result = LMC_Stock_Ledger::apply_snapshot($pid, (int) $item['available'], $item['active'],
+            (int) $item['stockRev'], $warehouse, 5, true, null, $epoch, $started);
+        return !empty($result['ok']) ? '' : 'تطبیق موجودی کامل نشد. دوباره تلاش کنید.';
+    }
+
     private static function read_page(array $out, bool $manual, string $scan_action): array
     {
         if (lmc_setting('sync_stock') !== 'yes') {
@@ -438,18 +471,18 @@ class LMC_Stock_Sync
         return true;
     }
 
-    public static function find_by_meta(string $variation_id): int
+    public static function find_by_meta(string $variation_id, bool $unique = false): int
     {
         $found = get_posts([
             'post_type'      => ['product', 'product_variation'],
             'post_status'    => 'any',
-            'numberposts'    => 1,
+            'numberposts'    => $unique ? 2 : 1,
             'fields'         => 'ids',
             'meta_key'       => self::META_KEY,
             'meta_value'     => $variation_id,
             'no_found_rows'  => true,
         ]);
-        return empty($found) ? 0 : (int) $found[0];
+        return count($found) === 1 ? (int) $found[0] : 0;
     }
 
     /**

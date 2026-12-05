@@ -1211,21 +1211,25 @@ $GLOBALS['feed'] = new WP_Error('lmc_http', 'Core در دسترس نیست');
 $before = stock();
 $x = release_post($form);
 check('R9. بی خواندن زندهٔ Core کسر می‌ماند (بسته در شکست)', [$x, stock(), holds_unacked()], ['redirect', $before, 1]);
-// مدیر در Core دو واحد اضافه را ثبت کرد (Core ۶) و خواندن زنده برقرار شد: Pull بعدی تأیید می‌کند.
-$GLOBALS['options'][LMC_Stock_Sync::CURSOR_OPTION] = '';
-$x = release_post(release_form(LMC_Stock_Ledger::unresolved()[0]) + []);
-// This scenario requires a strictly later read. Fast CI can issue the release and
-// Pull within the same millisecond; production correctly leaves that hold intact.
-// Wait for the fixture's actual timestamp, with a monotonic deadline (no blind sleep).
-$releaseMs = (int) $GLOBALS['wpdb']->get_var('SELECT release_after FROM wp_lmc_stock_hold WHERE order_id = 8504');
-$clockDeadline = hrtime(true) + 100_000_000;
-while ((int) floor(microtime(true) * 1000) <= $releaseMs) {
-    if (hrtime(true) >= $clockDeadline) { throw new RuntimeException('R9: fixture clock did not advance beyond release'); }
-    usleep(100);
+$releaseMs = LMC_Stock_Ledger::unresolved(50, true)[0]['release_after'];
+check('Waiting requests survive a refresh outside the action queue', count(LMC_Stock_Ledger::unresolved(50, false)), 0);
+update_post_meta(P, LMC_Stock_Sync::META_KEY, VAR_ID);
+$target = ['variationId' => VAR_ID, 'sku' => 'SKU-42', 'available' => '6', 'stockRev' => '40', 'active' => true];
+$GLOBALS['options'][LMC_Stock_Sync::CURSOR_OPTION] = 'keep-feed-position';
+foreach ([['warehouseId' => 'other', 'items' => [$target]], ['warehouseId' => WH, 'items' => [['variationId' => 'other'] + $target]],
+          ['warehouseId' => WH, 'items' => [['sku' => 'different'] + $target]]] as $invalid) {
+    $GLOBALS['feed'] = $invalid;
+    release_post($form);
+    check('Wrong feed identity preserves the hold and original request time',
+        [stock(), LMC_Stock_Ledger::unresolved(50,true)[0]['release_after']], [$before, $releaseMs]);
 }
-$GLOBALS['feed'] = ['items' => [['available' => '6', 'stockRev' => '40', 'variationId' => VAR_ID, 'sku' => 'SKU-42']], 'cursor' => 'C40'];
-LMC_Stock_Sync::run();
-check('R9. Pull زنده پس از درخواست تأیید کرد: عدد Core (۶)', [stock(), LMC_Stock_Ledger::unresolved()], [6, []]);
+$GLOBALS['feed'] = ['warehouseId' => WH, 'items' => [$target]];
+release_post($form);
+check('Targeted retry reconciles without resetting the catalogue scan', [stock(), LMC_Stock_Ledger::unresolved(),
+    end($GLOBALS['feed_queries']), get_option(LMC_Stock_Sync::CURSOR_OPTION)],
+    [6, [], ['warehouseId' => WH, 'variationId' => VAR_ID, 'limit' => 1], 'keep-feed-position']);
+check('One manager decision on repeated submissions', count(array_filter($GLOBALS['orders'][8504]->notes,
+    static fn ($note) => str_contains($note, 'درخواست رها کردن'))), 1);
 check('R9. یادداشت سفارش نام مدیر و دلیل را دارد', (bool) array_filter($GLOBALS['orders'][8504]->notes, static fn ($n) => str_contains($n, 'manager') && str_contains($n, 'در Core دیدم')), true);
 woo_refund_restock(8504, 54, 1);                                             // رویداد بعدی همان قلم از همان سطر
 snap(7, 41);

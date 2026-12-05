@@ -322,6 +322,7 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
     const query = z
       .object({
         warehouseId: uuid,
+        variationId: uuid.optional(),
         /** فقط کالاهایی که پس از این زمان تغییر کرده‌اند. */
         since: z.string().datetime().optional(),
         sinceId: uuid.optional(),
@@ -372,6 +373,7 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
             SELECT max(valid_to) AS valid_to FROM catalog.price
              WHERE variation_id = v.id AND price_list = ${query.priceList} AND valid_to <= now()
           ) last_end ON true
+         ${query.variationId ? sql`WHERE v.id = ${query.variationId}::uuid` : sql``}
       )
       SELECT variation_id, sku, status, trim_scale(available)::text AS available, row_version::text, price::text,
              to_char(changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at

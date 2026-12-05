@@ -343,7 +343,9 @@ class LMC_Settings
     private static function stuck_holds(): void
     {
         try {
-            $rows = LMC_Stock_Ledger::unresolved(50);
+            $actions = LMC_Stock_Ledger::unresolved(50, false);
+            $waiting = LMC_Stock_Ledger::unresolved(50, true);
+            $rows = array_merge($actions, $waiting);
             $epoch = LMC_Stock_Ledger::epoch();
         } catch (Throwable $e) {
             echo '<p id="lmc-stuck">' . esc_html__('فهرست کسرهای گیرکرده خوانده نشد.', 'labelmod-connector') . '</p>';
@@ -357,13 +359,14 @@ class LMC_Settings
         echo '<p class="description">' . esc_html__(
             'این قلم‌ها از موجودی سایت کم شده‌اند ولی تأیید Core ندارند (یا پردازهٔ ووکامرس وسط کسر/ویرایش دستی مرده است). '
             . 'فقط وقتی «رها کن» بزنید که در سامانه دیده‌اید این قلم ثبت شده، یا مطمئنید ووکامرس تغییر را اعمال نکرده است. '
-            . 'رها کردن با یک خواندن زندهٔ Core همان لحظه اعمال می‌شود؛ اگر Core در دسترس نباشد، کسر می‌ماند.',
+            . 'پس از ثبت دلیل، موجودی همین تنوع و انبار بررسی می‌شود. در صورت قطع ارتباط، «تطبیق دوباره» را بزنید.',
             'labelmod-connector') . '</p>';
         $labels = [0 => 'کسر در سایت نیاز به بررسی دارد', 1 => 'در انتظار تأیید خروج از انبار', 2 => 'تغییر دستی تعداد نیاز به بررسی دارد'];
         echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('سفارش', 'labelmod-connector') . '</th><th>'
             . esc_html__('کالا', 'labelmod-connector') . '</th><th>' . esc_html__('تعداد', 'labelmod-connector') . '</th><th>'
             . esc_html__('وضعیت', 'labelmod-connector') . '</th><th>' . esc_html__('رسیدگی', 'labelmod-connector') . '</th></tr></thead><tbody>';
         foreach ($rows as $r) {
+            $pending = $r['release_after'] !== null && $r['release_epoch'] === $epoch;
             // نشانی ویرایش از خود سفارش (با HPOS صفحهٔ دیگری است).
             $o = wc_get_order($r['order_id']);
             $order_url = $o && method_exists($o, 'get_edit_order_url') ? $o->get_edit_order_url() : admin_url('post.php?post=' . $r['order_id'] . '&action=edit');
@@ -371,7 +374,7 @@ class LMC_Settings
             $invoice_label = $number !== '' ? ' · فاکتور ' . $number : ' · بدون شمارهٔ فاکتور';
             echo '<tr><td><a href="' . esc_url($order_url) . '">#' . esc_html((string) $r['order_id']) . '</a>' . esc_html($invoice_label) . '</td><td>'
                 . esc_html((string) $r['product_id']) . '</td><td>' . esc_html((string) $r['qty']) . '</td><td>'
-                . esc_html($labels[$r['confirmed']] ?? (string) $r['confirmed']) . '</td><td>';
+                . esc_html($pending ? 'درخواست ثبت شده؛ در انتظار تطبیق' : ($labels[$r['confirmed']] ?? (string) $r['confirmed'])) . '</td><td>';
             echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
             wp_nonce_field('lmc_stock_release');
             echo '<input type="hidden" name="action" value="lmc_stock_release">'
@@ -384,10 +387,15 @@ class LMC_Settings
                 . '<input type="hidden" name="lmc_ack_rev" value="' . esc_attr($r['ack_rev'] === null ? '' : (string) $r['ack_rev']) . '">'
                 . '<input type="hidden" name="lmc_ack_epoch" value="' . esc_attr($r['ack_epoch'] === null ? '' : (string) $r['ack_epoch']) . '">'
                 // دورهٔ واترمارکی که این صفحه در آن ساخته شد؛ پس از «بازنشانی» این فرم کهنه است.
-                . '<input type="hidden" name="lmc_epoch" value="' . esc_attr((string) $epoch) . '">'
-                . '<input type="text" name="lmc_reason" maxlength="200" required placeholder="'
-                . esc_attr__('دلیل (مثلاً «در Core ثبت شد»)', 'labelmod-connector') . '"> ';
-            submit_button(__('رها کن', 'labelmod-connector'), 'secondary small', 'submit', false);
+                . '<input type="hidden" name="lmc_epoch" value="' . esc_attr((string) $epoch) . '">';
+            if ($pending) {
+                echo '<input type="hidden" name="lmc_reason" value="پیگیری درخواست ثبت‌شده">';
+            } else {
+                echo '<input type="text" name="lmc_reason" maxlength="200" required placeholder="'
+                    . esc_attr__('دلیل (مثلاً «در حسابداری ثبت شد»)', 'labelmod-connector') . '"> ';
+            }
+            submit_button($pending ? __('تطبیق دوباره', 'labelmod-connector') : __('رها کن', 'labelmod-connector'),
+                'secondary small', 'submit', false);
             echo '</form></td></tr>';
         }
         echo '</tbody></table>';
@@ -400,6 +408,9 @@ class LMC_Settings
         if ($msg === 'saved') {
             echo '<div class="notice notice-success"><p>'
                 . esc_html__('تنظیمات ذخیره شد.', 'labelmod-connector') . '</p></div>';
+        } elseif ($msg === 'hold_pending') {
+            $detail = sanitize_text_field(rawurldecode(wp_unslash($_GET['lmc_detail'] ?? '')));
+            echo '<div class="notice notice-warning"><p>' . esc_html($detail) . '</p></div>';
         } elseif ($msg === 'synced') {
             $n = isset($_GET['lmc_count']) ? (int) $_GET['lmc_count'] : 0;
             $detail = isset($_GET['lmc_detail'])
