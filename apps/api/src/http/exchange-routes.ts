@@ -29,9 +29,12 @@ const quoteBody = z.object({
     unitPrice:z.string().regex(/^[1-9][0-9]{0,17}$/).optional(), discountAmount:z.string().regex(/^[0-9]{1,18}$/).optional() })).min(1).max(200),
   reasonCode: code, reasonNote: z.string().trim().max(500).optional(),
 });
+// Older tills submit empty fields from a hidden provider refund form.
+const emptyAsMissing = (value: unknown) => typeof value === "string" && value.trim() === "" ? undefined : value;
 const postBody = quoteBody.extend({ splitRefund:splitRefundSchema.optional(), token: z.string().regex(/^[a-f0-9]{64}$/),
   collectMethod: code.optional(), collectReference: z.string().trim().min(1).max(200).optional(),
-  refundMethod: code.optional(), refundReference: z.string().trim().min(1).max(200).optional(), refundPaymentId: uuid.optional(),
+  refundMethod: code.optional(), refundReference: z.preprocess(emptyAsMissing, z.string().trim().min(1).max(200).optional()),
+  refundPaymentId: z.preprocess(emptyAsMissing, uuid.optional()),
   confirmed: z.literal(true),
 });
 
