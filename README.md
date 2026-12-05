@@ -627,7 +627,6 @@ apps/web/        React + Vite — ورود و قفل صفحه، صندوق، م�
 | [WEB-WORKSPACE-AUDIT.md](docs/WEB-WORKSPACE-AUDIT.md) | فهرست صفحات/API، قابلیت‌ها و معیارهای پذیرش رابط |
 | [WEB-BACKUP-RESTORE.md](docs/WEB-BACKUP-RESTORE.md) | سرویس مستقل بکاپ، مرز دسترسی و مراحل بازیابی |
 | [HANDOFF-2026-09-26-FA.md](docs/HANDOFF-2026-09-26-FA.md) | کارهای انجام‌شده، شواهد، موارد باز و ترتیب ادامه در Cloud |
-| [SECURITY-FINDINGS-HANDOFF-2026-09-26.md](docs/SECURITY-FINDINGS-HANDOFF-2026-09-26.md) | دفتر کامل ۴۹ ردیف امنیتی و تمایز اصلاح قبلی، candidate و مورد باز |
 | [CONTINUE-CLOUD-FA.md](docs/CONTINUE-CLOUD-FA.md) | پرامپت کامل آمادهٔ کپی و محدودیت‌های ادامهٔ کار |
 
 ## اجرای رگرسیون
