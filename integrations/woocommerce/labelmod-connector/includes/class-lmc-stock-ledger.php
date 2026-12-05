@@ -1329,15 +1329,18 @@ class LMC_Stock_Ledger
      *
      * @return list<array{order_id:int,item_id:int,product_id:int,qty:int,confirmed:int,ack_rev:?int,ack_epoch:?int,release_after:?int,created_at:int}>
      */
-    public static function unresolved(int $limit = 50): array
+    public static function unresolved(int $limit = 50, ?bool $requested = null): array
     {
         global $wpdb;
         $t = self::table();
+        $epoch = self::epoch();
+        $waiting = $wpdb->prepare('(release_after IS NOT NULL AND COALESCE(release_epoch, 0) = %d)', $epoch);
+        $filter = $requested === null ? '' : ($requested ? " AND {$waiting}" : " AND NOT {$waiting}");
         $rows = self::rows($wpdb->prepare(
-            "SELECT order_id, item_id, product_id, qty, confirmed, ack_rev, ack_epoch, release_after, created_at FROM {$t}
+            "SELECT order_id, item_id, product_id, qty, confirmed, ack_rev, ack_epoch, release_after, release_epoch, created_at FROM {$t}
               WHERE created_at < %d AND (confirmed <> 1 OR ack_rev IS NULL OR ack_epoch IS NULL OR ack_epoch <> %d)
-              ORDER BY created_at LIMIT %d",
-            time() - self::STUCK_AFTER, self::epoch(), max(1, $limit)));
+              {$filter} ORDER BY created_at, order_id, item_id LIMIT %d",
+            time() - self::STUCK_AFTER, $epoch, max(1, $limit)));
         return array_map(static fn ($r) => array_map(static fn ($v) => $v === null ? null : (int) $v, $r), $rows);
     }
 
@@ -1364,14 +1367,17 @@ class LMC_Stock_Ledger
         global $wpdb;
         $t = self::table();
         $same = static fn (string $col, ?int $v) => $v === null ? "{$col} IS NULL" : $wpdb->prepare("{$col} = %d", $v);
-        $done = $wpdb->query($wpdb->prepare(
-            "UPDATE {$t} SET release_after = %d, release_epoch = %d WHERE order_id = %d AND item_id = %d AND qty = %d AND confirmed = %d AND created_at = %d
-               AND COALESCE((SELECT o.option_value + 0 FROM {$wpdb->options} o WHERE o.option_name = %s), 1) = %d AND ",
-            self::now_ms(), (int) $seen['epoch'], $order_id, $item_id, (int) $seen['qty'], (int) $seen['confirmed'], (int) $seen['created_at'],
-            self::EPOCH, (int) $seen['epoch'])
-            . $same('ack_rev', $seen['ack_rev']) . ' AND ' . $same('ack_epoch', $seen['ack_epoch']));
-        if ($done === false) { throw new LMC_Stock_Ledger_Error('ثبت درخواست رها کردن ناموفق: ' . (string) $wpdb->last_error); }
-        if ($done === 0) { return false; }
+        $epoch = (int) $seen['epoch'];
+        $match = $wpdb->prepare(
+            "order_id = %d AND item_id = %d AND qty = %d AND confirmed = %d AND created_at = %d
+             AND COALESCE((SELECT o.option_value + 0 FROM {$wpdb->options} o WHERE o.option_name = %s), 1) = %d",
+            $order_id, $item_id, $seen['qty'], $seen['confirmed'], $seen['created_at'], self::EPOCH, $epoch)
+            . ' AND ' . $same('ack_rev', $seen['ack_rev']) . ' AND ' . $same('ack_epoch', $seen['ack_epoch']);
+        $pending = $wpdb->prepare('(release_after IS NOT NULL AND COALESCE(release_epoch, 0) = %d)', $epoch);
+        $done = $wpdb->query($wpdb->prepare("UPDATE {$t} SET release_after = %d, release_epoch = %d", self::now_ms(), $epoch)
+            . " WHERE {$match} AND NOT {$pending}");
+        if ($done === false) { throw new LMC_Stock_Ledger_Error('ثبت درخواست رها کردن ناموفق'); }
+        if ($done === 0) { return (bool) $wpdb->get_var("SELECT 1 FROM {$t} WHERE {$match} AND {$pending}"); }
         $msg = sprintf('لیبل مد — درخواست رها کردن کسر محلی قلم %d (تعداد %d، وضعیت %d) با تصمیم %s ثبت شد. دلیل: %s. '
             . 'تا اولین خواندن زندهٔ Core پس از این لحظه کسر می‌ماند.', $item_id, (int) $seen['qty'], (int) $seen['confirmed'], $who, $reason);
         $order = function_exists('wc_get_order') ? wc_get_order($order_id) : false;
@@ -1421,15 +1427,32 @@ class LMC_Stock_Ledger
             wp_die(esc_html($e->getMessage()));
         }
         $detail = 'این کسر از وقتی صفحه را دیدید عوض شده است؛ چیزی ثبت نشد. صفحه را تازه کنید و دوباره بررسی کنید.';
+        $message = 'hold_pending';
         if ($ok) {
-            // خواندن زندهٔ کامل Core همین حالا؛ تأیید فقط از همین (یا Pull بعدی) می‌آید.
-            delete_option(LMC_Stock_Sync::CURSOR_OPTION);
-            $res = LMC_Stock_Sync::run();
-            $detail = $res['error'] !== ''
-                ? 'درخواست ثبت شد ولی خواندن Core ناموفق بود؛ کسر تا خواندن موفق بعدی می‌ماند: ' . $res['error']
-                : 'درخواست ثبت شد و با خواندن زندهٔ Core اعمال شد. ' . LMC_Stock_Sync::manual_summary($res);
+            global $wpdb;
+            $t = self::table();
+            $key = $wpdb->prepare('order_id = %d AND item_id = %d', $order, $item);
+            $row = self::rows("SELECT product_id, release_after FROM {$t} WHERE {$key}");
+            $warehouse = (string) lmc_setting('warehouse_id');
+            $hint = '';
+            if ($row && $row[0]['release_after'] !== null) {
+                try {
+                    $hint = LMC_Stock_Sync::refresh_hold((int) $row[0]['product_id'], $warehouse, $seen['epoch'], (int) $row[0]['release_after']);
+                } catch (Throwable $e) {
+                    $hint = 'خواندن موجودی کامل نشد. دوباره تلاش کنید.';
+                }
+            }
+            $settled = $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$t} WHERE {$key}
+                AND confirmed = 1 AND release_after IS NULL AND ack_wh = %s AND ack_epoch = %d AND ack_rev IS NOT NULL",
+                $warehouse, $seen['epoch']));
+            if ($settled && $hint === '') {
+                $detail = 'کسر همین قلم با موجودی حسابداری تطبیق داده شد.';
+                $message = 'synced';
+            } else {
+                $detail = 'درخواست شما ثبت شده است. ' . ($hint ?: 'این قلم هنوز در انتظار تطبیق است.');
+            }
         }
-        wp_safe_redirect(add_query_arg(['lmc_msg' => 'synced', 'lmc_count' => 0, 'lmc_detail' => rawurlencode($detail)],
+        wp_safe_redirect(add_query_arg(['lmc_msg' => $message, 'lmc_count' => 0, 'lmc_detail' => rawurlencode($detail)],
             admin_url('admin.php?page=labelmod-connector&lmc_section=holds')));
         exit;
     }
@@ -1439,7 +1462,7 @@ class LMC_Stock_Ledger
     {
         if (!function_exists('current_user_can') || !current_user_can('manage_woocommerce')) { return; }
         try {
-            $n = count(self::unresolved(50));
+            $n = count(self::unresolved(50, false));
         } catch (Throwable $e) {
             return;
         }
