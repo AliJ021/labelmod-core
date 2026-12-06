@@ -89,6 +89,14 @@ class LMC_Stock_Sync
             || (bool) wp_schedule_single_event(time() + 60, self::NEXT_PAGE_EVENT, []);
     }
 
+    private static function available_units($value): ?int
+    {
+        if (!is_scalar($value) || !preg_match('/^\d+(?:\.\d+)?$/D', (string) $value)) {
+            return null;
+        }
+        return max(0, (int) $value);
+    }
+
     /**
      * یک دور همگام‌سازی.
      *
@@ -131,7 +139,7 @@ class LMC_Stock_Sync
         $item = $items[0] ?? [];
         if (($response['warehouseId'] ?? '') !== $warehouse || !is_array($items) || count($items) !== 1
             || ($item['variationId'] ?? '') !== $variation || !is_bool($item['active'] ?? null)
-            || !preg_match('/^[0-9]{1,18}$/D', (string) ($item['available'] ?? ''))
+            || ($available = self::available_units($item['available'] ?? null)) === null
             || !preg_match('/^[0-9]{1,18}$/D', (string) ($item['stockRev'] ?? ''))) {
             return 'حسابداری موجودی معتبر همین تنوع و انبار را برنگرداند.';
         }
@@ -140,7 +148,7 @@ class LMC_Stock_Sync
             || ($product->get_sku() !== '' && $product->get_sku() !== ($item['sku'] ?? ''))) {
             return 'شناسه، انبار یا کد تنوع هم‌خوان نیست. اتصال کالا را بررسی کنید.';
         }
-        $result = LMC_Stock_Ledger::apply_snapshot($pid, (int) $item['available'], $item['active'],
+        $result = LMC_Stock_Ledger::apply_snapshot($pid, $available, $item['active'],
             (int) $item['stockRev'], $warehouse, 5, true, null, $epoch, $started);
         return !empty($result['ok']) ? '' : 'تطبیق موجودی کامل نشد. دوباره تلاش کنید.';
     }
@@ -245,15 +253,11 @@ class LMC_Stock_Sync
         foreach ($items as $item) {
             $variation_id = isset($item['variationId']) ? (string) $item['variationId'] : '';
             $sku          = isset($item['sku']) ? (string) $item['sku'] : '';
-            if ($variation_id === '' || !isset($item['available']) || !is_scalar($item['available'])
-                || !preg_match('/^\d+(?:\.\d+)?$/D', (string) $item['available'])) {
+            $available = self::available_units($item['available'] ?? null);
+            if ($variation_id === '' || $available === null) {
                 $out['invalid']++;
                 continue;
             }
-            // عدد در JSON **رشته** است — پول و تعداد هر دو. تبدیل صریح،
-            // نه اتکا به تبدیل ضمنی PHP.
-            $available = max(0, (int) $item['available']);
-
             $product_id = self::find_by_meta($variation_id);
 
             if (!$product_id && $sku !== '' && lmc_setting('link_by_sku') === 'yes') {

@@ -1214,10 +1214,10 @@ check('R9. بی خواندن زندهٔ Core کسر می‌ماند (بسته د
 $releaseMs = LMC_Stock_Ledger::unresolved(50, true)[0]['release_after'];
 check('Waiting requests survive a refresh outside the action queue', count(LMC_Stock_Ledger::unresolved(50, false)), 0);
 update_post_meta(P, LMC_Stock_Sync::META_KEY, VAR_ID);
-$target = ['variationId' => VAR_ID, 'sku' => 'SKU-42', 'available' => '6', 'stockRev' => '40', 'active' => true];
+$target = ['variationId' => VAR_ID, 'sku' => 'SKU-42', 'available' => '6.5', 'stockRev' => '40', 'active' => true];
 $GLOBALS['options'][LMC_Stock_Sync::CURSOR_OPTION] = 'keep-feed-position';
 foreach ([['warehouseId' => 'other', 'items' => [$target]], ['warehouseId' => WH, 'items' => [['variationId' => 'other'] + $target]],
-          ['warehouseId' => WH, 'items' => [['sku' => 'different'] + $target]]] as $invalid) {
+          ['warehouseId' => WH, 'items' => [['sku' => 'different'] + $target]], ['warehouseId' => WH, 'items' => [['available' => '6x'] + $target]]] as $invalid) {
     $GLOBALS['feed'] = $invalid;
     release_post($form);
     check('Wrong feed identity preserves the hold and original request time',
