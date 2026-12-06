@@ -176,15 +176,22 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRouteDeps):
 
   app.get("/manual-journals", async req => {
     const s = await manualSession(req);
-    const { branchId } = z.object({branchId:z.string().uuid()}).parse(req.query);
+    const { branchId, before, limit } = z.object({
+      branchId: z.string().uuid(), before: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).default(100),
+    }).parse(req.query);
     await assertBranch(db, s.userId, branchId);
     const choices = await sql<{code:string;name:string;enabled:boolean}>`
       SELECT * FROM ledger.manual_account_choice ORDER BY code`.execute(db);
     const entries = await sql<{id:string;number:string;description:string;reversed:boolean}>`
       SELECT e.id,e.number,e.description, EXISTS(SELECT FROM ledger.journal_entry r WHERE r.reverses_id=e.id) AS reversed
       FROM ledger.journal_entry e WHERE e.branch_id=${branchId}::uuid AND e.kind='manual'
-        AND e.ref_type='manual_correction' AND e.reverses_id IS NULL ORDER BY e.created_at DESC LIMIT 100`.execute(db);
-    return {choices: choices.rows, entries: entries.rows};
+        AND e.ref_type='manual_correction' AND e.reverses_id IS NULL
+        ${before ? sql`AND (e.created_at,e.id) < (SELECT created_at,id FROM ledger.journal_entry
+          WHERE id=${before}::uuid AND branch_id=${branchId}::uuid AND kind='manual'
+          AND ref_type='manual_correction' AND reverses_id IS NULL)` : sql``}
+        ORDER BY e.created_at DESC, e.id DESC LIMIT ${limit + 1}`.execute(db);
+    const page = entries.rows.slice(0, limit);
+    return {choices: choices.rows, entries: page, next: entries.rows.length > limit ? page[limit - 1]!.id : null};
   });
 
   app.post("/manual-journals/accounts", async req => {

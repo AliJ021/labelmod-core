@@ -29,6 +29,8 @@ export function ManualJournal({currentUserId}: {currentUserId: string}) {
 function JournalForm({currentUserId}: {currentUserId: string}) {
   const [branch,setBranch]=useState("");
   const [version,refresh]=useState(0);
+  const [pages,setPages]=useState<string[]>([]);
+  const before=pages.at(-1) ?? "";
   const [lines,setLines]=useState<Line[]>(initialLines);
   const [reason,setReason]=useState("");
   const [reverse,setReverse]=useState("");
@@ -42,9 +44,9 @@ function JournalForm({currentUserId}: {currentUserId: string}) {
     return {branches:scope.branches,configure:permission.verdict==="allow"};
   },[])});
   const branchId=branch || options.data?.branches[0]?.id || "";
-  const journals=useLatestQuery({key:branchId,version,load:useCallback(async(signal:AbortSignal)=>
-    branchId ? api.get<{choices:Choice[];entries:Entry[]}>(`/manual-journals?branchId=${encodeURIComponent(branchId)}`,{signal})
-    : {choices:[],entries:[]},[branchId])});
+  const journals=useLatestQuery({key:`${branchId}/${before}`,version,load:useCallback(async(signal:AbortSignal)=>
+    branchId ? api.get<{choices:Choice[];entries:Entry[];next?:string|null}>(`/manual-journals?branchId=${encodeURIComponent(branchId)}${before ? `&before=${encodeURIComponent(before)}` : ""}`,{signal})
+    : {choices:[],entries:[],next:null},[branchId,before])});
   const choices=journals.data?.choices ?? [];
   const active=choices.filter(c=>c.enabled);
   const ready=!!branchId && !!journals.data && !journals.loading && !journals.error;
@@ -70,7 +72,7 @@ function JournalForm({currentUserId}: {currentUserId: string}) {
       await api.post("/manual-journals",{...body,requestId:retry.current.id});
       setNote(reverse?"سند برگشت ثبت شد.":"سند ثبت شد.");setReverse("");setReason("");setLines(initialLines());
       try { sessionStorage.removeItem(storageKey); } catch { /* Storage is optional. */ }
-      retry.current={payload:"",id:""};refresh(v=>v+1);
+      retry.current={payload:"",id:""};if(!reverse)setPages([]);refresh(v=>v+1);
     }catch(e){setError(failure(e));}finally{lock.current=false;setBusy(false);}
   }
   async function toggle(c:Choice){
@@ -80,7 +82,7 @@ function JournalForm({currentUserId}: {currentUserId: string}) {
     catch(e){setError(failure(e));}finally{lock.current=false;setBusy(false);}
   }
   return <div className="stack">
-    <Field label="شعبه"><select disabled={busy} value={branchId} onChange={e=>{setBranch(e.target.value);setReverse("");setReason("");setLines(initialLines());}}>
+    <Field label="شعبه"><select disabled={busy} value={branchId} onChange={e=>{setBranch(e.target.value);setPages([]);setReverse("");setReason("");setLines(initialLines());}}>
       {options.data?.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></Field>
     {(options.error || journals.error || error) && <p role="alert">{error || failure(options.error || journals.error)}</p>}
     {note && <p role="status">{note}</p>}
@@ -101,5 +103,12 @@ function JournalForm({currentUserId}: {currentUserId: string}) {
       <Button type="submit" disabled={!valid}>{reverse?"ثبت برگشت":"ثبت سند"}</Button></fieldset>
     </form>
     {journals.data?.entries.map(e=><p key={e.id}>{e.number} · {e.description} {e.reversed?"· برگشت خورده":<Button type="button" disabled={busy} onClick={()=>{setReverse(e.id);setReason("");setNote("");}}>برگشت سند {e.number}</Button>}</p>)}
+    {(pages.length > 0 || journals.data?.next) && <nav aria-label="صفحات اسناد دستی">
+      {pages.length > 0 && <Button type="button" disabled={busy || !!reverse} onClick={()=>setPages(p=>p.slice(0,-1))}>اسناد جدیدتر</Button>}
+      {journals.data?.next && <Button type="button" disabled={!ready || busy || !!reverse} onClick={()=>{
+        const cursor=journals.data?.next;
+        if(cursor)setPages(p=>[...p,cursor]);
+      }}>اسناد قدیمی‌تر</Button>}
+    </nav>}
   </div>;
 }

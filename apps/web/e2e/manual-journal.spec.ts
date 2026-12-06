@@ -48,3 +48,19 @@ test("purchase-order help is reachable and dismissible by keyboard", async ({pag
   await expect(trigger).toBeFocused();
   await expect(trigger).toHaveAttribute("aria-expanded","false");
 });
+
+test("older manual corrections remain accessible", async ({page,api}) => {
+  api.defaults["GET /accounts"] = {accounts: []};
+  api.handlers.set("GET /manual-journals",async route=>{
+    const older = new URL(route.request().url()).searchParams.get("before") === "cursor";
+    await route.fulfill({json:{choices:[],next:older?null:"cursor",entries:[
+      {id:older?"original":"cursor",number:older?"J-01":"J-101",description:"سند دستی",reversed:false},
+    ]}});
+  });
+  await page.goto("/?page=settings&settings.tab=accounts");
+  await page.getByText("سند دستی حسابداری",{exact:true}).click();
+  await page.getByRole("button",{name:"اسناد قدیمی‌تر"}).click();
+  await expect(page.getByRole("button",{name:"برگشت سند J-01",exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"اسناد جدیدتر"}).click();
+  await expect(page.getByRole("button",{name:"برگشت سند J-101",exact:true})).toBeVisible();
+});

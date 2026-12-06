@@ -201,6 +201,14 @@ describe("تنظیمات از مسیر API", { skip }, () => {
     const state = await app.inject({method: "GET", url: "/manual-journals?branchId=" + BRANCH, ...ledger});
     assert.deepEqual(state.json().entries.map((row: {id: string; reversed: boolean}) => [row.id, row.reversed]),
       [[first.json().id, true]]);
+    const newer = await post({...request, requestId: crypto.randomUUID()});
+    assert.equal(newer.statusCode, 200, newer.body);
+    const historyUrl = "/manual-journals?limit=1&branchId=" + BRANCH;
+    const latest = await app.inject({method:"GET", url:historyUrl, ...ledger});
+    assert.equal(latest.json().next, newer.json().id);
+    const older = await app.inject({method:"GET", url:historyUrl + "&before=" + latest.json().next, ...ledger});
+    assert.deepEqual(older.json().entries.map((e:{id:string})=>e.id), [first.json().id]);
+    assert.equal(older.json().next, null);
     for (const code of ["6201", "6202"]) {
       assert.equal((await toggle(code, false)).statusCode, 200);
     }
