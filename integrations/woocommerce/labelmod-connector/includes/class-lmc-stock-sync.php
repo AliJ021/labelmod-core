@@ -91,7 +91,7 @@ class LMC_Stock_Sync
 
     private static function available_units($value): ?int
     {
-        if (!is_scalar($value) || !preg_match('/^\d+(?:\.\d+)?$/D', (string) $value)) {
+        if (!is_numeric($value) || !preg_match('/^[0-9]{1,18}(?:\.[0-9]+)?$/D', (string) $value)) {
             return null;
         }
         return max(0, (int) $value);

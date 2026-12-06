@@ -1217,7 +1217,9 @@ update_post_meta(P, LMC_Stock_Sync::META_KEY, VAR_ID);
 $target = ['variationId' => VAR_ID, 'sku' => 'SKU-42', 'available' => '6.5', 'stockRev' => '40', 'active' => true];
 $GLOBALS['options'][LMC_Stock_Sync::CURSOR_OPTION] = 'keep-feed-position';
 foreach ([['warehouseId' => 'other', 'items' => [$target]], ['warehouseId' => WH, 'items' => [['variationId' => 'other'] + $target]],
-          ['warehouseId' => WH, 'items' => [['sku' => 'different'] + $target]], ['warehouseId' => WH, 'items' => [['available' => '6x'] + $target]]] as $invalid) {
+          ['warehouseId' => WH, 'items' => [['sku' => 'different'] + $target]], ['warehouseId' => WH, 'items' => [['available' => '6x'] + $target]],
+          ['warehouseId' => WH, 'items' => [['available' => true] + $target]],
+          ['warehouseId' => WH, 'items' => [['available' => '9999999999999999999'] + $target]]] as $invalid) {
     $GLOBALS['feed'] = $invalid;
     release_post($form);
     check('Wrong feed identity preserves the hold and original request time',
