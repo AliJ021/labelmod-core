@@ -167,6 +167,6 @@ export function coreState(core: OrderCore): { state: StatusState; label: string 
   if (core.recorded) return { state: "completed", label: core.invoiceNumber ? `ثبت در مرکز: ${core.invoiceNumber}` : "ثبت در مرکز" };
   if (core.stopped) return { state: "attention", label: "ارسال به مرکز متوقف شده" };
   if (core.hasError) return { state: "warning", label: `خطا در ارسال به مرکز (${core.attempts} تلاش)` };
-  if (core.paymentConfirmed) return { state: "pending", label: "در انتظار ثبت در مرکز" };
-  return { state: "draft", label: "پرداخت تأیید نشده" };
+  if (core.paymentConfirmed) return { state: "pending", label: "پرداخت ثبت شده؛ ثبت در مرکز تأیید نشده" };
+  return { state: "draft", label: "وضعیت پرداخت نامشخص" };
 }

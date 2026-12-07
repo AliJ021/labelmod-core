@@ -18,7 +18,7 @@ test("وضعیت ثبت در Core: ثبت > متوقف > خطا > در انتظ�
   assert.equal(coreState({ ...base, paymentConfirmed: true, stopped: true, hasError: true }).state, "attention");
   assert.deepEqual(coreState({ ...base, paymentConfirmed: true, hasError: true, attempts: 3 }), { state: "warning", label: "خطا در ارسال به مرکز (3 تلاش)" });
   assert.equal(coreState({ ...base, paymentConfirmed: true }).state, "pending");
-  assert.deepEqual(coreState(base), { state: "draft", label: "پرداخت تأیید نشده" });
+  assert.deepEqual(coreState(base), { state: "draft", label: "وضعیت پرداخت نامشخص" });
 });
 
 test("وضعیت سایت: هسته‌ای حالت معنایی دارد؛ افزونه‌ای «نامعلوم» است ولی پذیرفته می‌شود", () => {

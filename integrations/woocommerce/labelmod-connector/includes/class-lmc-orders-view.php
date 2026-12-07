@@ -253,7 +253,7 @@ class LMC_Orders_View
             'paymentMethodId' => self::cut((string) $order->get_payment_method(), 100),
             'paymentMethod' => self::cut((string) $order->get_payment_method_title(), 100),
             'core' => [
-                'paymentConfirmed' => $order->get_meta(LMC_Order_Sync::META_PAID) === 'yes',
+                'paymentConfirmed' => $order->get_meta(LMC_Order_Sync::META_PAID) === 'yes' || $order->get_date_paid() !== null,
                 'recorded' => $order->get_meta(LMC_Order_Sync::META_INVOICE) !== '',
                 'invoiceNumber' => $number === '' ? null : self::cut($number, 40),
                 'attempts' => max(0, (int) $order->get_meta(LMC_Order_Sync::META_ATTEMPTS)),

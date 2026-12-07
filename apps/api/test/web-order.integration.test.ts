@@ -848,6 +848,16 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     assert.ok(body.cursor, "مکان‌نما برای درخواست بعدی برمی‌گردد");
   });
 
+  test("stock lookup returns only the selected variation and warehouse", async () => {
+    const { id } = await handle.db.selectFrom("catalog.variation").select("id").where("sku", "=", sku2).executeTakeFirstOrThrow();
+    for (const [target, expected] of [[id, [id]], ["00000000-0000-7000-8000-ffffffffffff", []]] as const) {
+      const response = await app.inject({ method: "GET", url: `/web/stock?warehouseId=${STORE_WH}&variationId=${target}&limit=1`, ...auth() });
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.json().warehouseId, STORE_WH);
+      assert.deepEqual(response.json().items.map((item: {variationId: string}) => item.variationId), expected);
+    }
+  });
+
   test("کالای غیرفعال «صفر» است، نه غایب", async () => {
     await sql`UPDATE catalog.variation SET status = 'archived' WHERE sku = ${sku2}`.execute(
       handle.db,

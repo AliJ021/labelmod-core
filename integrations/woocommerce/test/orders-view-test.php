@@ -218,6 +218,7 @@ foreach ($queries as $q) { check($q['limit'] > 0 && $q['limit'] <= 50, 'هرگز
 $byId = fn ($id) => array_values(array_filter(rows(LMC_Orders_View::handle(req(['page' => 1, 'perPage' => 50, 'until' => 1792500005]))), fn ($o) => $o['id'] === $id))[0];
 check($byId(7)['currency'] === 'IRR' && $byId(7)['total'] === '100', 'IRR صد می‌ماند، نه هزار');
 check($byId(8)['currency'] === 'USD' && $byId(8)['total'] === '12.50', 'دلار برچسب ریال نمی‌گیرد و دقیق می‌ماند');
+check($byId(6)['core']['paymentConfirmed'], 'Existing Woo payment date survives missing connector payment marker');
 check($byId(6)['currency'] === 'IRT' && $byId(6)['total'] === '1200000', 'تومان همان عدد سایت؛ تبدیل با Core');
 check(!in_array(9, array_column(rows(LMC_Orders_View::handle(req(['perPage'=>50,'until'=>1792500005]))), 'id'), true), 'Custom status excluded from sale queue');
 check($byId(6)['customerName'] === 'علی رضایی' && $byId(6)['customerType'] === 'guest' && $byId(2)['customerType'] === 'registered', 'مهمان یا عضو');

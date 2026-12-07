@@ -67,6 +67,12 @@
 	}
 
 	# ── رابط کاربری ──────────────────────────────────────────────────
+	@source_maps path_regexp (?i)\.map$
+	handle @source_maps {
+		header Cache-Control "no-store"
+		respond 404
+	}
+
 	handle {
 		root * /srv
 
