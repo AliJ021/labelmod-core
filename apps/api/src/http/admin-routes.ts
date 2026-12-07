@@ -31,6 +31,7 @@ import { sql } from "kysely";
 import { z } from "zod";
 import { AuthError } from "../auth/service.ts";
 import { requireForSession } from "../auth/permission.ts";
+import { runOnce, setActor } from "../lib/idempotency.ts";
 import { withActor } from "../db/actor.ts";
 import type { Db } from "../db/client.ts";
 import { serializeMoney } from "../lib/money.ts";
@@ -165,6 +166,79 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRouteDeps):
     if (!s) throw new AuthError("no_session", "وارد نشده‌اید");
     return s;
   };
+
+  async function manualSession(req: { session: unknown }) {
+    const s = session(req);
+    if (s.pinUnlocked) throw new AuthError("pin_not_allowed", "با رمز کامل وارد شوید.");
+    await requireForSession(db, s, "journal.manual");
+    return s;
+  }
+
+  app.get("/manual-journals", async req => {
+    const s = await manualSession(req);
+    const { branchId, before, limit } = z.object({
+      branchId: z.string().uuid(), before: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).default(100),
+    }).parse(req.query);
+    await assertBranch(db, s.userId, branchId);
+    const choices = await sql<{code:string;name:string;enabled:boolean}>`
+      SELECT * FROM ledger.manual_account_choice ORDER BY code`.execute(db);
+    const entries = await sql<{id:string;number:string;description:string;reversed:boolean}>`
+      SELECT e.id,e.number,e.description, EXISTS(SELECT FROM ledger.journal_entry r WHERE r.reverses_id=e.id) AS reversed
+      FROM ledger.journal_entry e WHERE e.branch_id=${branchId}::uuid AND e.kind='manual'
+        AND e.ref_type='manual_correction' AND e.reverses_id IS NULL
+        ${before ? sql`AND (e.created_at,e.id) < (SELECT created_at,id FROM ledger.journal_entry
+          WHERE id=${before}::uuid AND branch_id=${branchId}::uuid AND kind='manual'
+          AND ref_type='manual_correction' AND reverses_id IS NULL)` : sql``}
+        ORDER BY e.created_at DESC, e.id DESC LIMIT ${limit + 1}`.execute(db);
+    const page = entries.rows.slice(0, limit);
+    return {choices: choices.rows, entries: page, next: entries.rows.length > limit ? page[limit - 1]!.id : null};
+  });
+
+  app.post("/manual-journals/accounts", async req => {
+    const s = await manualSession(req);
+    await requireForSession(db, s, "journal.manual.configure");
+    const {code, enabled} = z.object({code:accountCode, enabled:z.boolean()}).parse(req.body);
+    await withActor(db, {userId:s.userId, ip:req.ip}, async trx => {
+      if (enabled) {
+        const eligible = await sql`SELECT code FROM ledger.manual_account_choice WHERE code=${code}`.execute(trx);
+        if (!eligible.rows.length) {
+          throw new z.ZodError([{code:"custom",path:["code"],message:"حساب برای ثبت دستی قابل انتخاب نیست."}]);
+        }
+        await sql`INSERT INTO ledger.manual_account(code) VALUES (${code}) ON CONFLICT DO NOTHING`.execute(trx);
+      } else {
+        await sql`DELETE FROM ledger.manual_account WHERE code=${code}`.execute(trx);
+      }
+      await sql`SELECT platform.audit('journal.manual.account','ledger.account',${code},${JSON.stringify({enabled})}::jsonb,${s.userId}::uuid)`.execute(trx);
+    });
+    return {code,enabled};
+  });
+
+  app.post("/manual-journals", async req => {
+    const s = await manualSession(req);
+    const body = z.object({
+      requestId:z.string().uuid(), branchId:z.string().uuid(), reason:z.string().trim().min(3).max(500),
+      reverseId:z.string().uuid().optional(),
+      legs:z.array(z.object({code:accountCode, side:z.enum(["debit","credit"]),amount:z.string().regex(/^[1-9]\d{0,17}$/)})).min(2).max(50).optional(),
+    }).refine(v => Boolean(v.legs) !== Boolean(v.reverseId)).parse(req.body);
+    await assertBranch(db, s.userId, body.branchId);
+    const result = await runOnce<string>(db, {
+      source:"api.journal.manual", key:body.requestId, payload:{...body,actor:s.userId},
+      run:async trx => {
+        await setActor(trx,s.userId,req.ip);
+        const amount = body.reverseId
+          ? (await sql<{amount:string}>`SELECT coalesce(sum(l.debit), 0)::text AS amount
+              FROM ledger.journal_line l JOIN ledger.journal_entry e ON e.id=l.entry_id
+              WHERE e.id=${body.reverseId}::uuid AND e.branch_id=${body.branchId}::uuid`.execute(trx)).rows[0]!.amount
+          : (body.legs ?? []).reduce((sum, line) => line.side === "debit" ? sum + BigInt(line.amount) : sum, 0n);
+        await requireForSession(trx, s, "journal.manual", {amount: BigInt(amount)});
+        const row=await sql<{id:string}>`SELECT ledger.record_manual(${body.branchId}::uuid,${body.reason},
+          ${JSON.stringify(body.legs ?? null)}::jsonb,${s.userId}::uuid,${body.reverseId ?? null}::uuid) AS id`.execute(trx);
+        const id=row.rows[0]!.id;
+        return {value:id,ref:id};
+      }, replay:async ref=>ref,
+    });
+    return {id:result.value};
+  });
 
   // ── کدینگ حساب ────────────────────────────────────────────────────
 

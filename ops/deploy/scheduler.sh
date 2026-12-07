@@ -47,6 +47,12 @@ done_today () { date +%Y-%m-%d > "$STATE_DIR/$1"; }
 log "زمان‌بند بالا آمد — بستن دوره ساعت ${CLOSE_HOUR}، بکاپ ساعت ${BACKUP_HOUR}"
 
 while true; do
+  if due audit 0; then
+    if psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'SELECT platform.refresh_audit_checkpoint()'; then
+      done_today audit
+    else log "بررسی کامل سابقه انجام نشد؛ دور بعد دوباره تلاش می‌شود"; fi
+  fi
+
   if due close "$CLOSE_HOUR"; then
     log "بستن دوره‌های سررسیدشده"
     # شکست اینجا نباید حلقه را بکشد: فردا دوباره تلاش می‌شود و

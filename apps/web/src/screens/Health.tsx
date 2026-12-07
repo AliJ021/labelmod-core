@@ -1,3 +1,4 @@
+import { HelpHint } from "../components/ui/HelpHint.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Solid } from "../components/Glass.tsx";
 import { ResultState } from "../components/ResultState.tsx";
@@ -59,7 +60,7 @@ export function Health() {
           </li>)}</ul> : <ResultState title="هنوز نتیجه‌ای برای بررسی‌ها ثبت نشده است." />}
       </Solid>
       <Solid as="section" className="pad operations-section">
-        <SectionHeader title="پیام‌های نرفته" description="پس از رفع علت خطا، پیام را با ثبت دلیل به صف برگردانید. شمار تلاش از نو آغاز می‌شود و دلیل در سابقه ثبت می‌شود."
+        <SectionHeader title="پیام‌های نرفته" titleAccessory={<HelpHint label="پیام‌های نرفته">اگر ارتباط سایت قطع بوده، اول اتصال را بررسی کنید. سپس دلیل را بنویسید و همان پیام را دوباره به صف بفرستید.</HelpHint>}
           actions={<StatusBadge state={data.dead.length ? "warning" : "completed"} label={data.dead.length.toLocaleString("fa-IR") + " پیام متوقف"} />} />
         {data.dead.length ? <ul className="operations-list">{data.dead.map(m => <DeadRow key={m.id} msg={m} busy={blocked} onRequeue={requeue} />)}</ul>
           : <ResultState title="پیام متوقف‌شده‌ای وجود ندارد." />}

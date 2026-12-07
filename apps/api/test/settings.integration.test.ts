@@ -160,6 +160,60 @@ describe("تنظیمات از مسیر API", { skip }, () => {
     disposable?.drop();
   });
 
+  test("manual journal requires enabled accounts and records each correction once", async () => {
+    const ledger = await loginAs(accountant);
+    const clerk = await loginAs(cashier);
+    const request = {
+      branchId: BRANCH,
+      requestId: crypto.randomUUID(),
+      reason: "اصلاح هزینه آزمایشی",
+      legs: [
+        {code: "6201", side: "debit", amount: "70000"},
+        {code: "6202", side: "credit", amount: "70000"},
+      ],
+    };
+    const post = (payload: object) => app.inject({method: "POST", url: "/manual-journals", ...ledger, payload});
+    const toggle = (code: string, enabled: boolean) => app.inject({
+      method: "POST", url: "/manual-journals/accounts", ...ledger, payload: {code, enabled},
+    });
+    const read = await app.inject({method: "GET", url: "/manual-journals?branchId=" + BRANCH, ...ledger});
+    assert.equal(read.statusCode, 200, read.body);
+    assert.ok(read.json().choices.every((row: {enabled: boolean}) => !row.enabled));
+    const denied = await app.inject({method: "POST", url: "/manual-journals", ...clerk, payload: request});
+    assert.equal(denied.statusCode, 403, denied.body);
+    const blocked = await post(request);
+    assert.equal(blocked.statusCode, 409, blocked.body);
+    const invalid = await toggle("999999999999", true);
+    assert.equal(invalid.statusCode, 400, invalid.body);
+    for (const code of ["6201", "6202"]) {
+      const updated = await toggle(code, true);
+      assert.equal(updated.statusCode, 200, updated.body);
+    }
+    const [first, repeated] = await Promise.all([post(request), post(request)]);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(repeated.statusCode, 200, repeated.body);
+    assert.equal(first.json().id, repeated.json().id);
+    const reversal = {branchId: BRANCH, reason: "برگشت آزمایشی", reverseId: first.json().id, requestId: crypto.randomUUID()};
+    const reversed = await post(reversal);
+    assert.equal(reversed.statusCode, 200, reversed.body);
+    const duplicate = await post({...reversal, requestId: crypto.randomUUID()});
+    assert.equal(duplicate.statusCode, 409, duplicate.body);
+    const state = await app.inject({method: "GET", url: "/manual-journals?branchId=" + BRANCH, ...ledger});
+    assert.deepEqual(state.json().entries.map((row: {id: string; reversed: boolean}) => [row.id, row.reversed]),
+      [[first.json().id, true]]);
+    const newer = await post({...request, requestId: crypto.randomUUID()});
+    assert.equal(newer.statusCode, 200, newer.body);
+    const historyUrl = "/manual-journals?limit=1&branchId=" + BRANCH;
+    const latest = await app.inject({method:"GET", url:historyUrl, ...ledger});
+    assert.equal(latest.json().next, newer.json().id);
+    const older = await app.inject({method:"GET", url:historyUrl + "&before=" + latest.json().next, ...ledger});
+    assert.deepEqual(older.json().entries.map((e:{id:string})=>e.id), [first.json().id]);
+    assert.equal(older.json().next, null);
+    for (const code of ["6201", "6202"]) {
+      assert.equal((await toggle(code, false)).statusCode, 200);
+    }
+  });
+
   test("صفحه تنظیمات همه فراداده لازم را می‌دهد", async () => {
     const gs = await groups(admin);
     assert.ok(gs.length >= 8, `تعداد گروه: ${gs.length}`);

@@ -219,6 +219,9 @@ END $guard$;
 SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON platform.backup_event FROM %I', :'app_role')
  WHERE to_regclass('platform.backup_event') IS NOT NULL
 UNION ALL
+SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON platform.audit_checkpoint FROM %I', :'app_role')
+ WHERE to_regclass('platform.audit_checkpoint') IS NOT NULL
+UNION ALL
 SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON platform.bale_backup FROM %I', :'app_role')
  WHERE to_regclass('platform.bale_backup') IS NOT NULL
 UNION ALL
