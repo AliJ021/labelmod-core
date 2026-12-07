@@ -171,7 +171,10 @@ test("saved color can be selected again after reopening the product", async ({ p
   await manage.click();
   await page.getByRole("textbox", {name:"رنگ‌ها", exact:true}).fill("navy");
   await page.getByRole("button", {name:"ذخیرهٔ «navy» برای کالاهای بعد"}).click();
-  await expect(page.getByRole("button", {name:"حذف رنگ navy"})).toBeVisible();
+  await page.getByRole("button", {name:"حذف رنگ navy"}).click();
+  // This suggestion appears only after the post-save read has reached the browser.
+  await expect(page.getByRole("button", {name:"navy", exact:true})).toBeVisible();
+  await api.settled();
   await page.reload();
   await manage.click();
   await page.getByRole("button", {name:"navy", exact:true}).click();
