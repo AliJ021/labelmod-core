@@ -133,6 +133,72 @@ test("exchange separately quotes settlement before explicit final confirmation",
   expect(posts).toBe(1);
 });
 
+for (const provider of ["snappay", "digipay"]) {
+  test(`same-price size exchange has no settlement fields after ${provider} payment`, async ({ page, api }) => {
+    fixture(api);
+    api.defaults["GET /invoices/i1/refund-sources"] = {
+      receivedMethods: [provider], payments: [{ id: "p1", methodCode: provider, reference: "sale-1", remaining: "1000000" }],
+    };
+    api.defaults["GET /pos/products"] = { exactVariationId: "v2", products: [] };
+    api.defaults["GET /exchanges/variation/v2"] = { id: "v2", name: "پیراهن آزمایشی", sku: "TEST-L" };
+    let submitted: Record<string, unknown> | undefined;
+    api.handlers.set("POST /exchanges", async route => {
+      submitted = route.request().postDataJSON();
+      await route.fulfill({ json: { status: "posted", number: invoice.number } });
+    });
+    await choose(page);
+    await page.getByRole("tab", { name: "تعویض", exact: true }).click();
+    const search = page.getByRole("region", { name: "افزودن کالا" }).getByRole("searchbox");
+    await search.fill("TEST-L");
+    await search.press("Enter");
+    await page.getByRole("button", { name: "۱. محاسبه و بررسی تسویه" }).click();
+    await page.getByRole("button", { name: "۲. بررسی نهایی تعویض" }).click();
+    await page.getByRole("button", { name: "اقلام و تسویه را تأیید می‌کنم؛ ثبت تعویض" }).click();
+    await expect(page.getByRole("status")).toContainText(invoice.number);
+    expect(submitted?.replacements).toEqual([{ variationId: "v2", qty: "1" }]);
+    for (const field of ["refundMethod", "refundReference", "refundPaymentId", "splitRefund", "collectMethod", "collectReference"]) {
+      expect(submitted).not.toHaveProperty(field);
+    }
+  });
+}
+
+for (const direction of ["collect", "refund"] as const) {
+  test(`provider exchange sends only the ${direction} side of a nonzero difference`, async ({ page, api }) => {
+    fixture(api);
+    const payment = { id: "p1", methodCode: "digipay", reference: "sale-1", remaining: "1000000" };
+    api.defaults["GET /invoices/i1/refund-sources"] = { receivedMethods: ["digipay"], payments: [payment] };
+    api.defaults["POST /exchanges/quote"] = { ...(api.defaults["POST /exchanges/quote"] as object),
+      collectAmount: direction === "collect" ? "200000" : "0", refundAmount: direction === "refund" ? "200000" : "0" };
+    api.defaults["GET /pos/products"] = { exactVariationId: "v1", products: [] };
+    let submitted: Record<string, unknown> | undefined;
+    api.handlers.set("POST /exchanges", async route => {
+      submitted = route.request().postDataJSON();
+      await route.fulfill({ json: { status: "posted", number: invoice.number } });
+    });
+    await choose(page);
+    await page.getByRole("tab", { name: "تعویض", exact: true }).click();
+    const search = page.getByRole("region", { name: "افزودن کالا" }).getByRole("searchbox");
+    await search.fill("TEST-M");
+    await search.press("Enter");
+    await page.getByRole("button", { name: "۱. محاسبه و بررسی تسویه" }).click();
+    const review = page.getByRole("button", { name: "۲. بررسی نهایی تعویض" });
+    if (direction === "refund") {
+      await expect(review).toBeDisabled();
+      await page.getByLabel("پیگیری برگشت تأییدشده", { exact: true }).fill("REAL-RETURN");
+    }
+    await review.click();
+    await page.getByRole("button", { name: "اقلام و تسویه را تأیید می‌کنم؛ ثبت تعویض" }).click();
+    await expect(page.getByRole("status")).toContainText(invoice.number);
+    if (direction === "collect") {
+      expect(submitted?.collectMethod).toBe("cash");
+      for (const field of ["refundMethod", "refundPaymentId", "refundReference"]) expect(submitted).not.toHaveProperty(field);
+    } else {
+      expect(submitted).toMatchObject({ refundMethod: "digipay", refundPaymentId: payment.id, refundReference: "REAL-RETURN" });
+      expect(submitted).not.toHaveProperty("collectMethod");
+    }
+  });
+}
+
 test("discounted replacement carries its reason from preview to posting", async ({ page, api }) => {
   fixture(api);
   api.defaults["GET /pos/products"] = { exactVariationId: "v1", products: [] };

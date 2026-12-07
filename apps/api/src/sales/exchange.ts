@@ -124,8 +124,10 @@ export class ExchangeService {
     await trx.updateTable("sales.invoice").set({seller_id: old.seller_id ?? old.created_by})
       .where("id", "=", replacement).execute();
     const returnId = await returns.createDraftIn(trx, { invoiceId: input.invoiceId, lines: input.lines,
-      refundAmount: BigInt(q.refundAmount), refundMethod: input.refundMethod, refundReference: input.refundReference,
-      refundPaymentId: input.refundPaymentId, reasonCode: input.reasonCode, reasonNote: input.reasonNote,
+      refundAmount: BigInt(q.refundAmount),
+      ...(BigInt(q.refundAmount) > 0n && { refundMethod: input.refundMethod, refundReference: input.refundReference,
+        refundPaymentId: input.refundPaymentId }),
+      reasonCode: input.reasonCode, reasonNote: input.reasonNote,
       shiftId: input.shiftId, actorId: input.actorId });
     await sql`SELECT sales.set_return_warehouse(${returnId}::uuid,${input.returnWarehouseId}::uuid,${input.actorId}::uuid)`.execute(trx);
     await sql`UPDATE sales.sale_return SET kind='exchange' WHERE id=${returnId}::uuid`.execute(trx);

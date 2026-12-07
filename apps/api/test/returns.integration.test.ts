@@ -511,17 +511,28 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
   test("تعویض هم‌قیمت اتمیک، replay هم‌زمان، بازیابی پاسخ و سقف مرجوعی جایگزین", async () => {
     const s = await loginAs(supervisor);
     const sold = await soldInvoice({ who: supervisor, qty: "2", paid: "2000000" });
-    const body = exchangeBody(sold.invoiceId, sold.lineId);
+    const sibling = await sql<{id: string}>`INSERT INTO catalog.variation(product_id,color,size,sku)
+      SELECT product_id,color,'34',${`SIZE-34-${suffix}`} FROM catalog.variation WHERE id=${variationId}::uuid RETURNING id`.execute(handle.db);
+    const newSize = sibling.rows[0]!.id;
+    await sql`INSERT INTO catalog.price(variation_id,price_list,amount) VALUES (${newSize}::uuid,'default',1000000)`.execute(handle.db);
+    await sql`SELECT inventory.apply_movement(${newSize}::uuid,${STORE_WH}::uuid,1,'purchase_receipt','test_receipt',${newSize}::uuid,${ids["admin"]}::uuid,400000)`.execute(handle.db);
+    const originalStock = await stockOf(STORE_WH);
+    const body = { ...exchangeBody(sold.invoiceId, sold.lineId), replacements: [{ variationId: newSize, qty: "1" }] };
     const preview = await exchangeQuote(body);
     assert.equal(preview.statusCode, 200, preview.body);
     assert.equal(preview.json().collectAmount, "0");
     const key = randomUUID();
     const request = { method: "POST" as const, url: "/exchanges", ...s,
-      headers: { ...s.headers, "idempotency-key": key }, payload: { ...body, token: preview.json().token, confirmed: true } };
+      headers: { ...s.headers, "idempotency-key": key }, payload: { ...body, token: preview.json().token, confirmed: true,
+        collectMethod: "cash", refundMethod: "digipay", refundReference: "", refundPaymentId: "" } };
     const [a, b] = await Promise.all([app.inject(request), app.inject(request)]);
     assert.equal(a.statusCode, 200, a.body); assert.equal(b.statusCode, 200, b.body);
     assert.equal(a.json().id, b.json().id);
     const posted = a.json();
+    const storedRefund = await handle.db.selectFrom("sales.sale_return")
+      .select(["refund_method", "refund_reference", "refund_payment_id"])
+      .where("id", "=", posted.returnId).executeTakeFirstOrThrow();
+    assert.deepEqual(storedRefund, { refund_method: null, refund_reference: null, refund_payment_id: null });
     const status = await app.inject({ method: "GET", url: `/exchanges/status/${key}`, ...s });
     assert.equal(status.json().id, posted.id);
     const changed = await app.inject({ ...request, payload: { ...request.payload, reasonNote: "بدنه دیگر" } });
@@ -532,6 +543,15 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
       (SELECT credit_applied::text FROM sales.sale_return WHERE id=${posted.returnId}::uuid) credit`.execute(handle.db);
     assert.deepEqual(evidence.rows[0], { payments: "0", movements: "2", credit: "0" });
     const replacement = await app.inject({ method: "GET", url: `/invoices/${posted.replacementInvoiceId}`, ...s });
+    const original = await app.inject({ method: "GET", url: `/invoices/${sold.invoiceId}`, ...s });
+    assert.equal(original.statusCode, 200, original.body);
+    assert.ok(original.json().number);
+    assert.equal(posted.number, original.json().number);
+    assert.equal(replacement.json().lines[0].variationId, newSize);
+    const siblingStock = await handle.db.selectFrom("inventory.stock_balance").select("on_hand")
+      .where("warehouse_id", "=", STORE_WH).where("variation_id", "=", newSize).executeTakeFirstOrThrow();
+    assert.equal(Number(siblingStock.on_hand), 0);
+    assert.equal(await stockOf(STORE_WH), originalStock + 1);
     assert.equal(replacement.json().settlement.dueAmount, "0");
     const adminSession = await loginAs(admin);
     const listing = await app.inject({method:"GET",url:`/invoices?branchId=${BRANCH}`,...adminSession});
@@ -661,6 +681,11 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     const body = exchangeBody(sold.invoiceId, sold.lineId, "1", "0.5");
     const q = await exchangeQuote(body); assert.equal(q.statusCode, 200, q.body);
     assert.equal(q.json().refundAmount, "500000"); assert.equal(q.json().fundedTransfer, "500000");
+    const noRef = await app.inject({ method: "POST", url: "/exchanges", ...s,
+      headers: { ...s.headers, "idempotency-key": randomUUID() },
+      payload: { ...body, token: q.json().token, confirmed: true, refundMethod: "digipay", refundReference: "", refundPaymentId: "" } });
+    assert.equal(noRef.statusCode, 422, noRef.body);
+    assert.equal(noRef.json().error.code, "refund_reference_required");
     const post = await app.inject({ method: "POST", url: "/exchanges", ...s,
       headers: { ...s.headers, "idempotency-key": randomUUID() },
       payload: { ...body, token: q.json().token, confirmed: true, refundMethod: "cash" } });

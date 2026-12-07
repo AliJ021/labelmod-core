@@ -78,12 +78,20 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
     } catch (e) { setError(e instanceof ApiError ? e.message : "پیش‌نمایش خوانده نشد"); }
     finally { setBusy(false); }
   }
-  const submission = currentQuote ? { ...body, token: currentQuote.token, confirmed: true, collectMethod, ...(split ? {splitRefund:split.payload} : refundMethod && {refundMethod}),
-          ...(collectReference.trim() ? { collectReference: collectReference.trim() } : {}),
-          ...(!split && refundReference.trim() && {refundReference:refundReference.trim()}),
-          ...(!split && (refundMethod === "snappay" || refundMethod === "digipay") ? { refundReference: refundReference.trim(), refundPaymentId } : {}) } : null;
-  const missingCollectRef = currentQuote && BigInt(currentQuote.collectAmount)>0n &&
-    methods.some(method=>method.code===collectMethod && method.requiresRef) && !collectReference.trim();
+  const hasCollection = currentQuote !== null && BigInt(currentQuote.collectAmount) > 0n;
+  const hasRefund = currentQuote !== null && BigInt(currentQuote.refundAmount) > 0n;
+  const providerRefund = refundMethod === "snappay" || refundMethod === "digipay";
+  const submission = currentQuote ? {
+    ...body, token: currentQuote.token, confirmed: true,
+    ...(hasCollection && { collectMethod, ...(collectReference.trim() && { collectReference: collectReference.trim() }) }),
+    ...(hasRefund && (split ? { splitRefund: split.payload } : {
+      refundMethod,
+      ...(refundReference.trim() && { refundReference: refundReference.trim() }),
+      ...(providerRefund && { refundPaymentId }),
+    })),
+  } : null;
+  const missingCollectRef = hasCollection &&
+    collectionMethods.some(method => method.code === collectMethod && method.requiresRef) && !collectReference.trim();
   return <section className="solid pad stack" aria-label="تعویض">
     <h3>تعویض — کالای جایگزین</h3>
     <label className="auth-field">انبار کالای جایگزین<select value={warehouseId} disabled={locked || busy} onChange={e => setWarehouseId(e.target.value)}>
@@ -134,29 +142,29 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
         <dt>بازپرداخت اختلاف</dt><dd><Money rial={currentQuote.refundAmount} /></dd>
       </dl>
       <p>{currentQuote.policy === "debt_first" ? "سیاست مدیر: ابتدا کاهش بدهی قبلی، سپس تسویه جایگزین." : "سیاست مدیر: بدهی قبلی حفظ می‌شود؛ فقط اختلاف قیمت تسویه می‌شود."}</p>
-      {BigInt(currentQuote.collectAmount)>0n ? <>
+      {hasCollection ? <>
         <label className="auth-field">روش دریافت اختلاف<select value={collectMethod} disabled={locked} onChange={e => setCollectMethod(e.target.value)}>
           {collectionMethods.map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
         </select></label>
         <label className="auth-field">پیگیری دریافت تأییدشده<input value={collectReference} disabled={locked} onChange={e => setCollectReference(e.target.value)} /></label>
       </> : null}
-      {BigInt(currentQuote.refundAmount)>0n ? split ? split.editor : <>
+      {hasRefund ? split ? split.editor : <>
         <label className="auth-field">روش بازپرداخت اختلاف<select value={refundMethod} disabled={locked} onChange={e => { setRefundMethod(e.target.value); setRefundPaymentId(""); setRefundReference(""); }}>
           <option value="">انتخاب روش بازپرداخت</option>
           {methods.filter(m => m.code !== "snappay" && m.code !== "digipay").map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
           {[...new Set(sources.map(s => s.methodCode ?? "snappay"))].map(code => <option key={code} value={code}>{code === "digipay" ? "دیجی‌پی" : "اسنپ‌پی"} — برگشت تأییدشده</option>)}
         </select></label>
         {originalMethods.length>0 && <p className="small">دریافت اولیه · {originalMethods.map(code=>methods.find(m=>m.code===code)?.name ?? code).join("، ")}</p>}
-        {methods.some(m=>m.code===refundMethod && m.requiresRef) && !["snappay","digipay"].includes(refundMethod) && <label className="auth-field">پیگیری برگشت بانکی<input value={refundReference} disabled={locked} onChange={e=>setRefundReference(e.target.value)} /></label>}
-        {(refundMethod === "snappay" || refundMethod === "digipay") ? <>
+        {methods.some(m=>m.code===refundMethod && m.requiresRef) && !providerRefund && <label className="auth-field">پیگیری برگشت بانکی<input value={refundReference} disabled={locked} onChange={e=>setRefundReference(e.target.value)} /></label>}
+        {providerRefund ? <>
           <label className="auth-field">پرداخت اصلی<select value={refundPaymentId} disabled={locked} onChange={e => setRefundPaymentId(e.target.value)}>
             <option value="">انتخاب کنید</option>{sources.filter(s => (s.methodCode ?? "snappay") === refundMethod).map(s => <option key={s.id} value={s.id}>{s.reference}</option>)}
           </select></label>
           <label className="auth-field">پیگیری برگشت تأییدشده<input value={refundReference} disabled={locked} onChange={e => setRefundReference(e.target.value)} /></label>
         </> : null}
       </> : null}
-      <SafeAction trigger="۲. بررسی نهایی تعویض" title="تأیید نهایی تعویض" triggerVariant="primary" disabled={locked || !!missingCollectRef || (BigInt(currentQuote.refundAmount)>0n &&
-        (split ? !split.ready : !refundMethod || (originalMethods.length>0 && !originalMethods.includes(refundMethod) && !reasonNote.trim()) ||
+      <SafeAction trigger="۲. بررسی نهایی تعویض" title="تأیید نهایی تعویض" triggerVariant="primary" disabled={locked || !!missingCollectRef || (hasRefund &&
+        (split ? !split.ready : !refundMethod || (providerRefund && (!refundReference.trim() || !refundPaymentId)) || (originalMethods.length>0 && !originalMethods.includes(refundMethod) && !reasonNote.trim()) ||
         (methods.some(m=>m.code===refundMethod && m.requiresRef) && !refundReference.trim())))}
         summary={<><p>دریافت: <Money rial={currentQuote.collectAmount} /></p><p>بازپرداخت: <Money rial={currentQuote.refundAmount} /></p>{split?.summary}</>}
         consequence="برای کالایی که نزد مشتری می‌ماند فقط تغییر تعداد در انبار ثبت می‌شود. وجه اختلاف را طبق پیش‌نمایش تأیید کنید."
