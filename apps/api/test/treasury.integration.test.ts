@@ -1134,6 +1134,86 @@ describe("خزانه و چک", { skip }, () => {
    * ⚠️ این آزمون آخر پرونده است: ۵۰۰ برگهٔ پیش‌نویسش نباید ادعای سررسیدِ
    *    آزمون‌های دیگر را عوض کند.
    */
+  test("تطبیق دو واریز واقعی، بدون تکرار تسویهٔ قدیمی یا پرداخت هم‌زمان", async () => {
+    const a=await loginAs(admin);
+    const shift=await openShift(a);
+    const wh="00000000-0000-7000-8000-000000000101";
+    const terminal="00000000-0000-7000-8000-000000000203";
+    const legacy = await handle.db.transaction().execute(async trx=>{
+      await sql`SELECT platform.set_actor(${ids.admin}::uuid)`.execute(trx);
+      const v=(await sql<{id:string}>`WITH p AS (INSERT INTO catalog.product(code,name_internal)
+          VALUES (${"D"+suffix},'آزمون واریز') RETURNING id)
+        INSERT INTO catalog.variation(product_id,sku,color,size) SELECT id,${"D"+suffix},'آبی','L' FROM p RETURNING id`.execute(trx)).rows[0]!.id;
+      await sql`SELECT inventory.apply_movement(${v}::uuid,${wh}::uuid,2,'opening',NULL,NULL,${ids.admin}::uuid,1000000)`.execute(trx);
+      for(const day of ["2026-09-10","2026-09-11"]){
+        const id=(await sql<{id:string}>`INSERT INTO sales.invoice(branch_id,warehouse_id,shift_id,customer_id,channel,created_by)
+          VALUES(${BRANCH}::uuid,${wh}::uuid,${shift}::uuid,${customerId}::uuid,'pos',${ids.admin}::uuid) RETURNING id`.execute(trx)).rows[0]!.id;
+        await sql`INSERT INTO sales.invoice_line(invoice_id,line_no,variation_id,qty,unit_price,net_amount)
+          VALUES(${id}::uuid,1,${v}::uuid,1,100000000,100000000)`.execute(trx);
+        await sql`INSERT INTO treasury.payment(invoice_id,shift_id,method_code,amount,occurred_at)
+          VALUES(${id}::uuid,${shift}::uuid,'card',100000000,platform.business_day_start(${day}::date))`.execute(trx);
+        await sql`SELECT sales.finalize_invoice(${id}::uuid,${ids.admin}::uuid)`.execute(trx);
+      }
+      const old=(await sql<{id:string}>`INSERT INTO treasury.settlement(branch_id,source_account_id,bank_account_id,period_from,period_to,created_by)
+        VALUES(${BRANCH}::uuid,${terminal}::uuid,${bank.id}::uuid,'2026-09-10','2026-09-10',${ids.admin}::uuid) RETURNING id`.execute(trx)).rows[0]!.id;
+      await sql`SELECT treasury.post_settlement(${old}::uuid,${ids.admin}::uuid)`.execute(trx);
+      return old;
+    });
+    const post = (url:string,payload:object,key=crypto.randomUUID(),jar=a) => app.inject({
+      method:"POST",url,remoteAddress:"10.9.2.50",...jar,headers:{...jar.headers,"idempotency-key":key},payload});
+    const snapshot = async () => (await sql<{balance:string;entries:number;payments:number;moves:number;old:unknown;drawer:unknown}>`
+      SELECT (SELECT coalesce(sum(debit-credit),0)::text FROM ledger.journal_line WHERE account_code='1102') balance,
+        (SELECT count(*)::int FROM ledger.journal_entry) entries,(SELECT count(*)::int FROM treasury.payment) payments,
+        (SELECT count(*)::int FROM inventory.stock_movement) moves,
+        (SELECT to_jsonb(s) FROM treasury.settlement s WHERE id=${legacy}::uuid) old,
+        (SELECT to_jsonb(c) FROM sales.cash_shift c WHERE id=${shift}::uuid) drawer`.execute(handle.db)).rows[0]!;
+    const manual = (refNo:string)=>post("/treasury/transactions",{purpose:"transfer",branchId:BRANCH,
+      fromAccountId:"00000000-0000-7000-8000-000000000205",toAccountId:bank.id,amount:"250000",refNo});
+    const prior=await manual("P-۱۲۳");
+    assert.equal(prior.statusCode,201,prior.body);
+    const before=await snapshot();
+    const url="/treasury/deposits";
+    const prepare=()=>post(url+"/prepare",{branchId:BRANCH});
+    const listing=async()=>{
+      const response=await app.inject({method:"GET",url:url+"?branchId="+BRANCH,...a});
+      assert.equal(response.statusCode,200,response.body);
+      return response.json().rows as {id:string;remaining:string;status:string;deposits:unknown[]}[];
+    };
+    const made=await Promise.all([prepare(),prepare()]);
+    assert.deepEqual(made.map(r=>r.json().prepared).sort(),[0,1],made.map(r=>r.body).join(" "));
+    assert.deepEqual(await snapshot(),before);
+    const rows=await listing();
+    const batch=rows.find(r=>r.status==="draft")!;
+    assert.equal(batch.remaining,"100000000");
+    const payload={branchId:BRANCH,remaining:batch.remaining,amount:"80000000",on:"2026-09-14",reference:"ABC-۱۲۳"};
+    const confirm=url+"/"+batch.id+"/confirm";
+    assert.equal((await post(url+"/"+legacy+"/confirm",payload)).statusCode,409);
+    assert.equal((await post(confirm,payload,crypto.randomUUID(),await loginAs(cashier))).statusCode,403);
+    assert.equal((await post(confirm,{...payload,reference:"p123"})).statusCode,409);
+    assert.equal((await post(confirm,{...payload,amount:"100000001"})).statusCode,409);
+    assert.equal((await post(confirm,{...payload,on:"2026-08-01"})).statusCode,409);
+    assert.deepEqual(await snapshot(),before);
+    const key=crypto.randomUUID();
+    const trials=await Promise.all([post(confirm,payload,key),post(confirm,payload,key)]);
+    assert.deepEqual(trials.map(r=>r.json().replayed).sort(),[false,true],trials.map(r=>r.body).join(" "));
+    const partial={...before,entries:before.entries+1,balance:String(BigInt(before.balance)+80000000n)};
+    assert.equal((await manual("abc123")).statusCode,409);
+    assert.deepEqual(await snapshot(),partial);
+    assert.equal((await listing()).find(r=>r.id===batch.id)!.remaining,"20000000");
+    const rest={...payload,remaining:"20000000",amount:"20000000",reference:"abc123"};
+    assert.equal((await post(confirm,rest)).statusCode,409);
+    assert.equal((await post(confirm,{...payload,reference:"STALE",amount:"1"})).statusCode,409);
+    assert.deepEqual(await snapshot(),partial);
+    const race=await Promise.all(["B2","B3"].map(reference=>post(confirm,{...rest,reference})));
+    assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,409],race.map(r=>r.body).join(" "));
+    assert.equal((await prepare()).json().prepared,0);
+    const done=(await listing()).find(r=>r.id===batch.id)!;
+    assert.equal(done.remaining,"0");
+    assert.equal(done.status,"posted");
+    assert.equal(done.deposits.length,2);
+    assert.deepEqual(await snapshot(),{...before,entries:before.entries+2,balance:String(BigInt(before.balance)+100000000n)});
+  });
+
   test("پروندهٔ چک به جایگاهش در فهرست وابسته نیست", async () => {
     const a = await loginAs(admin);
     const late = await app.inject({
