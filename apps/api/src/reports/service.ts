@@ -19,6 +19,7 @@
  * دسترسی دارد و نباید بداند؛ همان جدایی که در `treasury-routes.ts` هست.
  */
 import { sql } from "kysely";
+import { availabilityReason } from "./stock-availability.ts";
 import type { Db } from "../db/client.ts";
 
 /** یک بازه تاریخ — همیشه شامل هر دو سر. */
@@ -106,6 +107,7 @@ export interface ProfitRow {
 }
 
 export interface LowStockRow {
+  availabilityReason: string;
   warehouseId: string;
   warehouseName: string;
   variationId: string;
@@ -135,6 +137,7 @@ export interface LowStockResult {
 }
 
 export interface ValuationRow {
+  availabilityReason: string;
   warehouseId: string;
   warehouseName: string;
   variationId: string;
@@ -460,7 +463,7 @@ export class ReportService {
       pageSize: q.pageSize,
       pages: q.pageSize === null ? 1 : Math.max(1, Math.ceil(total / q.pageSize)),
       truncated: total > x.rows.length,
-      rows: x.rows.map(y => ({ ...y, color: y.color ?? "", size: y.size ?? "" })),
+      rows: x.rows.map(y => ({ ...y, color: y.color ?? "", size: y.size ?? "", availabilityReason: availabilityReason(y.onHand, y.reserved) })),
     };
   }
 
@@ -478,10 +481,15 @@ export class ReportService {
       on_hand: string;
       reserved: string;
       available: string;
+      product_status: string;
+      variation_status: string;
+      warehouse_active: boolean;
+      warehouse_kind: string;
       total_value: string;
       unit_cost: string | null;
     }>`SELECT w.id AS warehouse_id, w.name AS warehouse_name, v.id AS variation_id,
               v.sku, p.name_internal AS product_name, v.color, v.size,
+              p.status AS product_status, v.status AS variation_status, w.is_active AS warehouse_active, w.kind AS warehouse_kind,
               b.on_hand::text, b.reserved::text,
               (CASE WHEN p.status='active' AND v.status='active' AND w.is_active AND w.kind IN ('store','stock','outlet')
                 THEN greatest(b.on_hand-b.reserved,0) ELSE 0 END)::platform.qty::text AS available,
@@ -507,6 +515,7 @@ export class ReportService {
       onHand: x.on_hand,
       reserved: x.reserved,
       available: x.available,
+      availabilityReason: availabilityReason(x.on_hand, x.reserved, x),
       totalValue: x.total_value,
       unitCost: x.unit_cost,
     }));

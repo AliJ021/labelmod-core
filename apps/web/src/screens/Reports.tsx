@@ -27,6 +27,8 @@ import { JalaliInput } from "../components/ui/JalaliInput.tsx";
  * نداشتی»؛ «—» یعنی «اجازه دیدنش را نداری». یکی‌کردنشان یعنی سرپرست
  * فکر کند فروشگاه ضرر کرده.
  */
+import { Dialog } from "../components/ui/Dialog.tsx";
+import { lowStockCondition } from "../lib/low-stock.ts";
 import { valuationTotals } from "../lib/valuation-totals.ts";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { parseExportCsv } from "../lib/sheet-export.ts";
@@ -56,7 +58,7 @@ import { useLatestQuery } from "../lib/use-latest-query.ts";
 import { ApiError } from "../lib/api.ts";
 import { parseRial } from "../lib/money.ts";
 import { normalizeDigits } from "../lib/settings-value.ts";
-import { channelLabel, formatCount, formatHour, formatJalali, formatJalaliMoment, formatMoney, formatQty } from "../lib/format.ts";
+import { channelLabel, formatCount, formatHour, formatJalali, formatJalaliMoment, formatMoney } from "../lib/format.ts";
 import { jalaliInputOf, parseJalaliDate, periodLabel, readJalaliPeriod } from "../lib/report-filters.ts";
 import { pos, type Branch, type Warehouse } from "../lib/pos.ts";
 import {
@@ -562,6 +564,41 @@ function ProfitReport({ period }: { period: Period }) {
 
 // ── موجودی و کاردکس ──────────────────────────────────────────────────
 
+type StockLine = ValuationRow | LowStockRow;
+
+// Keep one dialog per report. A changed scope or refreshed result invalidates the selection.
+function useStockDetails<T extends StockLine>(rows: readonly T[] | null | undefined) {
+  const [picked, setPicked] = useState<T | null>(null);
+  const row = picked && rows?.includes(picked) ? picked : null;
+  const columns: Column<T>[] = [
+    { key: "warehouse", header: "انبار", cell: r => r.warehouseName },
+    { key: "product", header: "کالا", cell: r => <>{r.productName}
+      <span className="cell-sub">{r.color} · <bdi>{r.size}</bdi></span>
+      {r.availabilityReason && <span className="cell-sub">{r.availabilityReason}</span>}</> },
+    { key: "sku", header: "SKU", cell: r => <button type="button" className="stock-sku" aria-haspopup="dialog"
+      aria-label={`مشخصات ${r.sku} در ${r.warehouseName}`} onClick={() => setPicked(r)}><Ltr>{r.sku}</Ltr></button> },
+    { key: "onHand", header: "موجودی فیزیکی", numeric: true, cell: r => <Qty value={r.onHand} /> },
+    { key: "reserved", header: "رزروشده", numeric: true, cell: r => <Qty value={r.reserved} /> },
+    { key: "available", header: "قابل‌فروش", numeric: true, cell: r => <Qty value={r.available} /> },
+  ];
+  const dialog = <Dialog open={row !== null} onClose={() => setPicked(null)} title="مشخصات تنوع" size="sm">
+    {row && <div className="stock-details">
+      <strong>{row.productName}</strong>
+      <dl className="ops-dl">
+        <div className="ops-row"><dt>کد تنوع</dt><dd><Ltr>{row.sku}</Ltr></dd></div>
+        <div className="ops-row"><dt>رنگ</dt><dd>{row.color || "—"}</dd></div>
+        <div className="ops-row"><dt>سایز</dt><dd><bdi>{row.size || "—"}</bdi></dd></div>
+        <div className="ops-row"><dt>انبار</dt><dd>{row.warehouseName}</dd></div>
+        <div className="ops-row"><dt>موجودی فیزیکی</dt><dd><Qty value={row.onHand} /></dd></div>
+        <div className="ops-row"><dt>رزروشده</dt><dd><Qty value={row.reserved} /></dd></div>
+        <div className="ops-row"><dt>قابل‌فروش</dt><dd><Qty value={row.available} /></dd></div>
+      </dl>
+      <p>{row.availabilityReason || "دلیل در این نسخه از گزارش موجود نیست."}</p>
+    </div>}
+  </Dialog>;
+  return { columns, dialog };
+}
+
 function StockReport({ period, periodIssue, branches, allBranches, filters }: {
   period: Period; periodIssue: string | null; branches: Branch[]; allBranches: boolean; filters: PeriodFilters;
 }) {
@@ -582,13 +619,9 @@ function StockReport({ period, periodIssue, branches, allBranches, filters }: {
     return (await reports.valuation(scopeQuery, { signal })).rows;
   });
 
+  const details = useStockDetails<ValuationRow>(query.rows);
   const columns: Column<ValuationRow>[] = [
-    { key: "warehouse", header: "انبار", cell: r => r.warehouseName },
-    { key: "product", header: "کالا", cell: r => <>{r.productName}<span className="cell-sub">{r.color} · {r.size}</span></> },
-    { key: "sku", header: "SKU", cell: r => <Ltr>{r.sku}</Ltr> },
-    { key: "onHand", header: "موجودی فیزیکی", numeric: true, cell: r => <Qty value={r.onHand} /> },
-    { key: "reserved", header: "رزروشده", numeric: true, cell: r => <Qty value={r.reserved} /> },
-    { key: "available", header: "قابل‌فروش", numeric: true, cell: r => <Qty value={r.available} /> },
+    ...details.columns,
     { key: "unitCost", header: "بهای واحد", numeric: true, cell: r => <Money rial={r.unitCost} unit={false} exact /> },
     { key: "value", header: "ارزش", numeric: true, cell: r => <Money rial={r.totalValue} unit={false} exact /> },
   ];
@@ -604,7 +637,7 @@ function StockReport({ period, periodIssue, branches, allBranches, filters }: {
     <ReportFilters filters={filters} extra={extra} />
     <ReportSection title="موجودی و ارزش دفتری" query={query}
       empty={allBranches || warehouseId ? "موجودی فیزیکی، رزرو، قابل‌فروش و ارزش موجودی در این محدوده همگی صفر هستند." : "انباری در دسترس نیست."}
-      description={`${TOMAN} رزرو سفارش، موجودی قابل‌فروش را کم می‌کند؛ خروج فیزیکی و اثر مالی هنگام ثبت قطعی فروش انجام می‌شود. موجودی انبار معیوب، در راه یا غیرفعال قابل‌فروش نیست. «کاردکس» گردش همان کالا را در بازهٔ انتخابی زیر همین جدول باز می‌کند.`}
+      description={`${TOMAN} رزرو سفارش، موجودی قابل‌فروش را کم می‌کند؛ خروج فیزیکی و اثر مالی هنگام ثبت قطعی فروش انجام می‌شود. موجودی انبار معیوب، در راه یا غیرفعال قابل‌فروش نیست. با انتخاب کد تنوع (SKU) مشخصات آن را ببینید. «کاردکس» گردش همان تنوع را زیر ردیف باز می‌کند.`}
       csv={csvUrl("/reports/inventory-valuation", scopeQuery)}>
       {rows => {
         const totals = valuationTotals(rows);
@@ -631,6 +664,7 @@ function StockReport({ period, periodIssue, branches, allBranches, filters }: {
         </div>;
       }}
     </ReportSection>
+    {details.dialog}
     {inline.render(picked === null ? null : periodIssue !== null
       // کاردکس انتخاب‌شده می‌ماند و پس از اصلاح بازه خوانده می‌شود؛ تاریخ نیمه‌تایپ به سرور نمی‌رود.
       ? <Solid className="pad"><ResultState title={`کاردکس — ${picked.productName} · ${picked.color} ${picked.size}: بازهٔ تاریخ کامل نیست.`} description={periodIssue} /></Solid>
@@ -656,14 +690,7 @@ function LowStockReport({ branches, branchId, filters }: { branches: Branch[]; b
   const query = useReport<LowStockResult>([branchId, warehouseId, page], async signal =>
     [await reports.lowStock({ branchId: branchId === "" ? undefined : branchId, warehouseId: warehouseId === "" ? undefined : warehouseId, page }, { signal })]);
   const result = query.rows?.[0] ?? null;
-  const columns: Column<LowStockRow>[] = [
-    { key: "warehouse", header: "انبار", cell: r => r.warehouseName },
-    { key: "product", header: "کالا", cell: r => <>{r.productName}<span className="cell-sub">{r.color} · {r.size}</span></> },
-    { key: "sku", header: "SKU", cell: r => <Ltr>{r.sku}</Ltr> },
-    { key: "onHand", header: "موجودی فیزیکی", numeric: true, cell: r => <Qty value={r.onHand} /> },
-    { key: "reserved", header: "رزروشده", numeric: true, cell: r => <Qty value={r.reserved} /> },
-    { key: "available", header: "قابل‌فروش", numeric: true, cell: r => <Qty value={r.available} /> },
-  ];
+  const { columns, dialog } = useStockDetails<LowStockRow>(result?.rows);
   const scopeQuery = [branchId === "" ? "" : `branchId=${encodeURIComponent(branchId)}`,
     warehouseId === "" ? "" : `warehouseId=${encodeURIComponent(warehouseId)}`].filter(Boolean).join("&");
   const extra = sellable.length > 0 ? <Field label="انبار فروش">
@@ -674,16 +701,17 @@ function LowStockReport({ branches, branchId, filters }: { branches: Branch[]; b
   </Field> : null;
   return <>
     <ReportFilters filters={filters} extra={extra} />
+    {dialog}
     <ReportSection title="کمبود موجودی" query={query} empty="کمبود موجودی خوانده نشد."
       description={result?.threshold == null ? undefined
-        : `هر سطر یک تنوع در یک انبار فروش است که موجودی قابل‌فروشش (موجودی منهای رزرو) به آستانهٔ ${formatQty(result.threshold)} یا کمتر رسیده؛ ناموجود هم. تنوعی که هرگز به آن انبار نیامده، کالای بایگانی و تنوع متوقف شمرده نمی‌شوند. آستانه در تنظیمات انبار عوض می‌شود.`}
+        : `${lowStockCondition(result.threshold)}. هر ردیف یک تنوع فعال در یک انبار فروش است. رزرو کامل هم تعداد قابل‌فروش را صفر می‌کند. برای دیدن مشخصات، کد تنوع (SKU) را انتخاب کنید. تنوع‌های متوقف در گزارش موجودی و ارزش دفتری بررسی می‌شوند.`}
       {...(result && result.threshold !== null && ((result.total ?? 0) > 0 || result.rows.length > 0) ? { csv: csvUrl("/reports/low-stock", scopeQuery) } : {})}>
       {([r]) => r!.threshold === null
         ? <ResultState kind="error" title="آستانهٔ کمبود موجودی تعریف نشده است."
             description="شمار کمبود معلوم نیست؛ این به معنای «کمبودی نیست» نیست. آستانه را در تنظیمات انبار تعیین کنید." />
         // «صفر» فقط وقتی هیچ سطری هم نیامده؛ شمار و سطرها از یک snapshot سرورند، ولی سطرِ دیده‌شده هرگز پنهان نمی‌شود.
         : r!.total === 0 && r!.rows.length === 0 && r!.page === 1
-          ? <ResultState title={`موردی به آستانهٔ ${formatQty(r!.threshold)} یا کمتر نرسیده.`} />
+          ? <ResultState title="در این محدوده موردی با کمبود موجودی پیدا نشد." />
           : <>
               <p className="muted small" role="status">
                 {formatCount(r!.total ?? 0)} مورد{r!.pages > 1 ? ` — صفحهٔ ${formatCount(r!.page)} از ${formatCount(r!.pages)} (کمترین قابل‌فروش اول)؛ CSV همهٔ موارد همین دامنه را دارد.` : ""}

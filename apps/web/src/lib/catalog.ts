@@ -74,7 +74,7 @@ export interface ProductInventory {
   costVisible: boolean;
   unitCostMin: string | null;
   unitCostMax: string | null;
-  /** شمار (تنوع، انبار) زیر آستانه؛ `null` یعنی آستانه تعریف نشده. */
+  /** شمار (تنوع، انبار) با موجودی قابل‌فروش برابر یا کمتر از آستانه؛ `null` یعنی آستانه تعریف نشده. */
   lowStock: number | null;
 }
 
