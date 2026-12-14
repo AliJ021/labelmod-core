@@ -585,6 +585,10 @@
 }
 .ui-table--stack > tbody > .ui-table-detail > td::before { content: none; }
 
+.stock-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--s-3); margin-block: var(--s-3); }
+.stock-controls > *, .stock-controls :is(input, select) { min-inline-size: 0; max-inline-size: 100%; }
+.stock-pages { justify-content: space-between; margin-block-end: var(--s-2); }
+.stock-pages, .stock-pages nav { flex-wrap: wrap; }
 .stock-mobile-totals { display: none; }
 @media (min-width: 641px) {
   .stock-valuation > .table-scroll > table > tfoot { position: sticky; inset-block-end: 0; z-index: 1; }

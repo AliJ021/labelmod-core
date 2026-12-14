@@ -60,6 +60,12 @@ export interface ProfitRow {
   marginPercent: number | null;
 }
 
+export interface ValuationResult {
+  rows: ValuationRow[];
+  total?: number;
+  totals?: { onHand: string; reserved: string; available: string; value: string };
+}
+
 export interface ValuationRow {
   availabilityReason?: string;
   warehouseId: string;
@@ -273,7 +279,7 @@ export const reports = {
     api.get<{ rows: ProfitRow[] }>(`/reports/profit-by-product?${qs(p, { limit })}`, opts),
 
   valuation: (scopeQuery: string, opts?: RequestOptions) =>
-    api.get<{ rows: ValuationRow[] }>(
+    api.get<ValuationResult>(
       `/reports/inventory-valuation${scopeQuery ? `?${scopeQuery}` : ""}`, opts,
     ),
 

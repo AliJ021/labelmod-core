@@ -564,17 +564,26 @@ export function registerReportRoutes(app: FastifyInstance, deps: ReportRouteDeps
     const s = session(req);
     await requireForSession(db, s, "report.view");
     await requireForSession(db, s, "cost.view");
-    const q = z.object({ warehouseId: uuid.optional(), branchId: uuid.optional() }).parse(req.query);
+    const q = formatQuery.extend({
+      warehouseId: uuid.optional(), branchId: uuid.optional(),
+      search: z.string().trim().max(120).default(""),
+      state: z.enum(["all", "zero", "negative", "paused", "reserved"]).default("all"),
+      sort: z.enum(["name", "qtyAsc", "qtyDesc", "availableAsc", "availableDesc", "valueAsc", "valueDesc"]).default("name"),
+      page: z.coerce.number().int().min(1).max(1_000_000).optional(),
+      pageSize: z.coerce.number().int().min(1).max(200).optional(),
+    }).parse(req.query);
     if (q.branchId) await assertBranch(db, s.userId, q.branchId);
     const warehouseId = q.branchId && !q.warehouseId ? undefined : await resolveWarehouse(s.userId, q.warehouseId, q.branchId);
-    const { format } = formatQuery.parse(req.query);
-    const rows = await reports.valuation(warehouseId, q.branchId);
+    const { format } = q;
+    const result = await reports.valuation({ ...q, warehouseId, page: q.page ?? 1,
+      pageSize: format === "csv" || (!q.page && !q.pageSize) ? null : q.pageSize ?? 50 });
+    if (format !== "csv") return result;
     return respond(
       reply,
       format,
       { fa: "ارزش موجودی", ascii: "valuation" },
       VALUATION_COLUMNS,
-      rows,
+      result.rows,
     );
   });
 
