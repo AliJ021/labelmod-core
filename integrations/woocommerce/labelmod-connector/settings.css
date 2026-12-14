@@ -54,3 +54,18 @@
 .lmc-unlinked .widefat th, .lmc-unlinked .widefat td { text-align: start; vertical-align: middle; }
 .lmc-unlinked tbody small { display: block; margin-block-start: 3px; color: var(--muted); }
 .lmc-unlinked tbody th a { font-weight: 600; }
+
+.lmc-holds .lmc-review-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 14px; }
+.lmc-review-tabs a { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; }
+.lmc-review-tabs a[aria-current] { background: var(--accent); color: white; border-color: var(--accent); }
+.lmc-review-tabs a:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.lmc-review-table th, .lmc-review-table td { text-align: start; vertical-align: middle; line-height: 1.8; }
+.lmc-review-table form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lmc-review-table input[type=text] { flex: 1 1 10rem; min-width: 0; max-width: 100%; }
+@media (max-width: 782px) {
+    .lmc-review-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .lmc-review-table tbody, .lmc-review-table tr, .lmc-review-table td { display: block; width: auto; }
+    .lmc-review-table tr { padding: 10px; border-block-end: 1px solid var(--line); }
+    .lmc-review-table td { padding: 5px 0; }
+    .lmc-review-tabs a, .lmc-review-table .button { min-height: 44px; box-sizing: border-box; }
+}

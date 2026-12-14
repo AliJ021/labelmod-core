@@ -816,7 +816,7 @@ class LMC_Stock_Ledger
         update_option('lmc_proof_cursor', $next, false);
     }
 
-    public static function recover_pending_order(int $id): void
+    public static function recover_pending_order(int $id, ?float $deadline = null): void
     {
         global $wpdb;
         if (!self::ready() || lmc_setting('sync_stock') !== 'yes') { return; }
@@ -824,7 +824,7 @@ class LMC_Stock_Ledger
         if (!$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$table} WHERE order_id=%d AND confirmed=1
             AND ack_rev IS NULL AND release_after IS NULL LIMIT 1", $id))) { return; }
         $order = wc_get_order($id);
-        if ($order) { self::recover_order_proof($order, microtime(true) + 8); }
+        if ($order) { self::recover_order_proof($order, $deadline ?? microtime(true) + 8); }
     }
 
     private static function recover_order_proof($order, float $deadline): void
@@ -845,9 +845,31 @@ class LMC_Stock_Ledger
         $epoch = self::epoch();
         $query = ['branchId' => $branch, 'warehouseId' => $wh, 'externalId' => $external, 'invoiceId' => $invoice];
         $proof = LMC_Client::get('/web/order-stock-proof', $query, $deadline);
-        if (!is_array($proof) || !is_array($proof['lines'] ?? null)) { return; }
-        foreach ($query as $key => $value) { if (($proof[$key] ?? null) !== $value) { return; } }
-        $lines = array_column($proof['lines'], null, 'lineNo');
+        if (is_wp_error($proof)) {
+            LMC_Stock_Review::diagnostic((int) $external, 0, 'دریافت تأیید خروج از حسابداری ناموفق بود. بررسی خودکار تکرار می‌شود.');
+            return;
+        }
+        $invalid = 'تأیید حسابداری با اطلاعات این سفارش هم‌خوان نیست. فاکتور و اتصال انبار را بررسی کنید.';
+        if (!is_array($proof) || !is_array($proof['lines'] ?? null)) {
+            LMC_Stock_Review::diagnostic((int) $external, 0, $invalid);
+            return;
+        }
+        foreach ($query as $key => $value) {
+            if (($proof[$key] ?? null) !== $value) {
+                LMC_Stock_Review::diagnostic((int) $external, 0, $invalid);
+                return;
+            }
+        }
+        $lines = [];
+        foreach ($proof['lines'] as $entry) {
+            $no = $entry['lineNo'] ?? null;
+            if (!is_scalar($no) || !preg_match('/^[1-9][0-9]*$/D', (string) $no) || isset($lines[(int) $no])) {
+                LMC_Stock_Review::diagnostic((int) $external, 0, $invalid);
+                return;
+            }
+            $lines[(int) $no] = $entry;
+        }
+        LMC_Stock_Review::diagnostic((int) $external, 0, '');
         global $wpdb;
         $table = self::table();
         foreach ($order->get_items() as $item) {
@@ -856,6 +878,11 @@ class LMC_Stock_Ledger
             $line = $lines[$number] ?? null;
             $frozen = $payload['lines'][$number - 1] ?? null;
             $product = $item->get_product();
+            if (is_array($line) && is_array($frozen) && isset($line['qty'], $frozen['qty'])
+                && is_numeric($line['qty']) && (float) $line['qty'] !== (float) $frozen['qty']) {
+                LMC_Stock_Review::diagnostic((int) $external, $iid, 'تعداد ثبت‌شده در حسابداری با تعداد ارسالی یکسان نیست. قبل از هر تصمیم سفارش را بررسی کنید.');
+                continue;
+            }
             if (!$product || !is_array($line) || !is_array($frozen)
                 || !preg_match('/^[1-9][0-9]*(?:\.0+)?$/D', (string) ($line['qty'] ?? ''))
                 || !preg_match('/^[0-9]{1,18}$/D', (string) ($line['stockRev'] ?? ''))
@@ -863,7 +890,10 @@ class LMC_Stock_Ledger
                 || $line['sku'] === '' || !is_string($line['variationId']) || $line['variationId'] === ''
                 || (string) $product->get_sku() !== $line['sku'] || $frozen['sku'] !== $line['sku']
                 || (string) get_post_meta($product->get_id(), LMC_Stock_Sync::META_KEY, true) !== $line['variationId']
-                || (float) $frozen['qty'] !== (float) $line['qty']) { continue; }
+                || (float) $frozen['qty'] !== (float) $line['qty']) {
+                LMC_Stock_Review::diagnostic((int) $external, $iid, 'قلم متناظر تأیید نشد. کد، تنوع و ردیف فاکتور را بررسی کنید.');
+                continue;
+            }
             $pid = (int) $product->get_id();
             $done = $wpdb->query($wpdb->prepare(
                 "UPDATE {$table} SET ack_rev=%d, ack_wh=%s, ack_epoch=%d, ack_at=%d
@@ -871,7 +901,15 @@ class LMC_Stock_Ledger
                  AND ack_rev IS NULL AND release_after IS NULL AND
                  COALESCE((SELECT option_value+0 FROM {$wpdb->options} WHERE option_name=%s),1)=%d",
                 $line['stockRev'], $wh, $epoch, time(), $order->get_id(), $iid, $pid, (int) $line['qty'], self::EPOCH, $epoch));
-            if ($done === 1) { self::recompute($pid); }
+            if ($done === 1) {
+                self::recompute($pid);
+                LMC_Stock_Review::diagnostic((int) $external, $iid, '');
+            } elseif ($done === false) {
+                LMC_Stock_Review::diagnostic((int) $external, $iid, 'ذخیرهٔ تأیید انجام نشد. تطبیق دوباره لازم است.');
+            } elseif ($wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$table} WHERE order_id=%d AND item_id=%d AND qty<>%d AND ack_rev IS NULL",
+                $external, $iid, (int) $line['qty']))) {
+                LMC_Stock_Review::diagnostic((int) $external, $iid, 'تعداد فعلی سایت با تعداد فاکتور متفاوت است. تغییر تعداد یا مرجوعی را بررسی کنید.');
+            }
         }
     }
 
@@ -1001,7 +1039,9 @@ class LMC_Stock_Ledger
                 return ['legacy' => true] + self::legacy_locked($pid, $available, $version);
             }
             // فقط عکس Pull زنده که خواندنش پس از درخواست رها کردن آغاز شده، آن را تأیید می‌کند.
-            $bound = ($fetched_ms !== null && $epoch !== null) ? self::bind_releases($pid, $rev, $wh, $epoch, $fetched_ms) : 0;
+            // A late older warehouse snapshot cannot authorize a pending manual release.
+            $current = !$state || $state['w'] !== $wh || $rev >= $state['r'];
+            $bound = ($current && $fetched_ms !== null && $epoch !== null) ? self::bind_releases($pid, $rev, $wh, $epoch, $fetched_ms) : 0;
             if ($version !== null) {
                 $sv = self::version($pid);
                 if ($sv > 0 && $version <= $sv) {
@@ -1422,6 +1462,10 @@ class LMC_Stock_Ledger
         }
         $user = wp_get_current_user();
         try {
+            if (get_option(LMC_Stock_Review::VERSION) && (!is_string($_POST['lmc_review_token'] ?? null)
+                || !LMC_Stock_Review::matches_release($order, $item, wp_unslash($_POST['lmc_review_token'])))) {
+                wp_die('این اعلان تغییر کرده است. وضعیت فعلی را دوباره بررسی کنید.');
+            }
             $ok = self::release_hold($order, $item, $seen, $reason, (string) ($user->user_login ?? 'مدیر'));
         } catch (LMC_Stock_Ledger_Error $e) {
             wp_die(esc_html($e->getMessage()));
@@ -1445,6 +1489,7 @@ class LMC_Stock_Ledger
             $settled = $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$t} WHERE {$key}
                 AND confirmed = 1 AND release_after IS NULL AND ack_wh = %s AND ack_epoch = %d AND ack_rev IS NOT NULL",
                 $warehouse, $seen['epoch']));
+            LMC_Stock_Review::diagnostic($order, $item, $hint);
             if ($settled && $hint === '') {
                 $detail = 'کسر همین قلم با موجودی حسابداری تطبیق داده شد.';
                 $message = 'synced';
@@ -1462,13 +1507,13 @@ class LMC_Stock_Ledger
     {
         if (!function_exists('current_user_can') || !current_user_can('manage_woocommerce')) { return; }
         try {
-            $n = count(self::unresolved(50, false));
+            $n = LMC_Stock_Review::counts()['review'];
         } catch (Throwable $e) {
             return;
         }
         if ($n === 0) { return; }
         printf('<div class="notice notice-warning"><p>%s <a href="%s">%s</a></p></div>',
-            esc_html(sprintf('لیبل‌مد · کسر موجودی %d قلم سفارش بیش از یک ساعت در انتظار تطبیق است. این فهرست می‌تواند شامل سفارش‌های فاکتورشده هم باشد.', $n)),
+            esc_html(sprintf('لیبل‌مد · %d قلم سفارش بیش از یک ساعت در انتظار بررسی موجودی است. شمارهٔ فاکتور به‌تنهایی تأیید خروج از انبار نیست.', $n)),
             esc_url(admin_url('admin.php?page=labelmod-connector&lmc_section=holds#lmc-stuck')),
             esc_html__('رسیدگی', 'labelmod-connector'));
     }

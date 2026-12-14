@@ -114,13 +114,15 @@ class LMC_Stock_Sync
             return $out;
         }
         try {
-            return self::read_page($out, $manual, $scan_action);
+            $result = self::read_page($out, $manual, $scan_action);
+            LMC_Stock_Review::feed_result($result);
+            return $result;
         } finally {
             LMC_Push_Guard::release($lock);
         }
     }
 
-    public static function refresh_hold(int $pid, string $warehouse, int $epoch, int $requested_ms): string
+    public static function refresh_hold(int $pid, string $warehouse, int $epoch, int $requested_ms, ?float $deadline = null): string
     {
         if (lmc_setting('sync_stock') !== 'yes' || $warehouse === '') {
             return 'دریافت موجودی و انبار فروشگاه را در تنظیمات بررسی کنید.';
@@ -133,7 +135,7 @@ class LMC_Stock_Sync
         if ((int) floor(microtime(true) * 1000) <= $requested_ms) { usleep(2000); }
         $started = (int) floor(microtime(true) * 1000);
         if ($started <= $requested_ms) { return 'برای دریافت موجودی تازه دوباره تلاش کنید.'; }
-        $response = LMC_Client::get('/web/stock', ['warehouseId' => $warehouse, 'variationId' => $variation, 'limit' => 1]);
+        $response = LMC_Client::get('/web/stock', ['warehouseId' => $warehouse, 'variationId' => $variation, 'limit' => 1], $deadline);
         if (is_wp_error($response)) { return 'ارتباط با حسابداری برقرار نشد. دوباره تلاش کنید.'; }
         $items = $response['items'] ?? [];
         $item = $items[0] ?? [];
@@ -149,7 +151,8 @@ class LMC_Stock_Sync
             return 'شناسه، انبار یا کد تنوع هم‌خوان نیست. اتصال کالا را بررسی کنید.';
         }
         $result = LMC_Stock_Ledger::apply_snapshot($pid, $available, $item['active'],
-            (int) $item['stockRev'], $warehouse, 5, true, null, $epoch, $started);
+            (int) $item['stockRev'], $warehouse, $deadline === null ? 5 : 0, true, null, $epoch, $started);
+        if (!empty($result['stale'])) { return 'نسخهٔ موجودی قدیمی بود. منتظر دریافت تازه بمانید.'; }
         return !empty($result['ok']) ? '' : 'تطبیق موجودی کامل نشد. دوباره تلاش کنید.';
     }
 
@@ -233,6 +236,7 @@ class LMC_Stock_Sync
         $res = LMC_Client::get('/web/stock', $query);
         if (is_wp_error($res)) {
             $out['error'] = $res->get_error_message();
+            $out['network_error'] = $res->get_error_code() === 'lmc_network';
             lmc_log('همگام‌سازی موجودی ناموفق: ' . $out['error']);
             return $out;
         }

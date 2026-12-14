@@ -292,6 +292,7 @@ require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-client.php';
 require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-queue.php';
 // ارسال سفارش دورهٔ واترمارک را با خود درخواست یخ می‌کند (docs/STOCK-SYNC-PROTOCOL.md).
 function get_option($key, $default = false) { return $default; }
+function update_option($key, $value, $autoload = null) { return true; }
 // دورهٔ واترمارک موجودی از جدول گزینه‌ها با SQL خوانده می‌شود (نه Cache)؛ گزینه نیست = دورهٔ ۱.
 $GLOBALS['wpdb'] = new class {
     public string $prefix = 'wp_';
@@ -304,6 +305,7 @@ $GLOBALS['wpdb'] = new class {
 };
 require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-push-guard.php';
 require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-stock-ledger.php';
+require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-stock-review.php';
 require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-order-sync.php';
 require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-stock-sync.php';
 require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-instore.php';
