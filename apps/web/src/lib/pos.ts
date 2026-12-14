@@ -106,6 +106,7 @@ export interface Invoice {
   createdByName?: string | null;
   sellerName?: string | null;
   sellerId?: string | null;
+  stockHold?: { expiresAt: string | null; reviewAt: string | null } | null;
   reviewReason?: string | null;
   number: string | null;
   branchId: string;
@@ -450,6 +451,8 @@ export const pos = {
    * Reload بازیابی می‌شود «دریافتی صفر» نشان می‌داد و همان مبلغ
    * دوباره از مشتری گرفته می‌شد.
    */
+  checkoutHold: (id: string, minutes?: number | null) =>
+    api.post<{ stockHold: NonNullable<Invoice["stockHold"]> }>(`/invoices/${id}/checkout-hold`, minutes === undefined ? {} : { minutes }),
   invoice: (id: string) => api.get<Invoice & { receivedAmount: string }>(`/invoices/${id}`),
 
   /**

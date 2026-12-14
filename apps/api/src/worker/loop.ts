@@ -208,6 +208,11 @@ export async function runProducers(
   } catch (err) {
     opts.log(`✗ انقضای رزرو اینستاگرام: ${err instanceof Error ? err.message : String(err)}`);
   }
+  try {
+    await sql`SELECT sales.expire_checkout_holds()`.execute(opts.db);
+  } catch (err) {
+    opts.log(`✗ انقضای رزرو صندوق: ${err instanceof Error ? err.message : String(err)}`);
+  }
   return result;
 }
 

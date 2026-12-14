@@ -1468,6 +1468,20 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
 
   // ── نماها ─────────────────────────────────────────────────────────
 
+  const hold = invoice?.stockHold;
+  const [holdClock, setHoldClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hold?.expiresAt && !hold?.reviewAt) return;
+    const refresh = () => setHoldClock(Date.now());
+    refresh();
+    const due = Date.parse(hold.expiresAt ?? hold.reviewAt ?? "");
+    const timer = window.setTimeout(refresh, Math.max(0, Math.min(2147483647, due - Date.now() + 10)));
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [hold?.expiresAt, hold?.reviewAt]);
   if (!ready) return <Solid className="pad">در حال بارگذاری…</Solid>;
 
   if (branches.length === 0) {
@@ -1507,6 +1521,12 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const counts = cartCounts(lines);
   const countLabel = `${formatCount(counts.lines)} ردیف · ${formatCount(counts.units)} عدد`;
   const totals = checkoutTotals(invoice, received);
+  const expired = !!hold?.expiresAt && Date.parse(hold.expiresAt) <= holdClock && received === 0n;
+  const updateHold = (minutes?: number | null) => guarded(async () => {
+    if (!invoice) throw new Error("سبد در دسترس نیست.");
+    const { stockHold } = await pos.checkoutHold(invoice.id, minutes);
+    setInvoice(current => current?.id === invoice.id ? { ...current, stockHold } : current);
+  });
   const layout = paymentLayout(methods, { hasCustomer: (invoice?.customerId ?? null) !== null, instagram });
   const hasCart = invoice !== null && lines.length > 0;
   const payIdle = payPhase.kind === "idle";
@@ -1822,9 +1842,32 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
           </div>
           <div className="pay-body">
           {invoice && received > 0n ? <PaymentBreakdown invoiceId={invoice.id} received={received} /> : null}
-          <PaymentSelector layout={layout} remaining={totals.remaining} received={received} phase={payPhase}
+          {hold?.expiresAt && received === 0n && payIdle ? <div role="status">
+            {expired ? <>مهلت رزرو تمام شد. پیش از دریافت وجه، موجودی را بررسی کنید.
+              <button type="button" className="btn" disabled={busy} onClick={() => void updateHold()}>بررسی دوباره و رزرو</button></>
+              : <>رزرو پیش از دریافت تا {new Date(hold.expiresAt).toLocaleTimeString("fa-IR", {timeZone:"Asia/Tehran"})}</>}
+          </div> : null}
+          {invoice && invoice.stockHold !== undefined && received > 0n && totals.remaining > 0n ? (
+            <div className="checkout-reminder">
+              <label>رزرو پس از دریافت بخشی از مبلغ
+                <select value={hold?.reviewAt ? "saved" : "manual"} disabled={busy || !payIdle}
+                  onChange={e => void updateHold(e.target.value === "manual" ? null : Number(e.target.value))}>
+                  {hold?.reviewAt ? <option value="saved" disabled>یادآوری {new Date(hold.reviewAt).toLocaleString("fa-IR", { timeZone:"Asia/Tehran" })}</option> : null}
+                  <option value="manual">تا تعیین تکلیف، بدون یادآوری</option>
+                  <option value="30">یادآوری ۳۰ دقیقه دیگر</option>
+                  <option value="120">یادآوری ۲ ساعت دیگر</option>
+                  <option value="1440">یادآوری ۲۴ ساعت دیگر</option>
+                </select>
+              </label>
+              <small role="status">{hold?.reviewAt && Date.parse(hold.reviewAt) <= holdClock ? "زمان پیگیری رسیده است. " : ""}
+                {hold ? "کالا با رسیدن موعد آزاد نمی‌شود." : "این پرداخت قدیمی رزرو ندارد."}</small>
+              {!hold ? <button type="button" className="btn" disabled={busy || !payIdle} onClick={() => void updateHold(null)}>بررسی و رزرو تا تعیین تکلیف</button> : null}
+            </div>
+          ) : null}
+          <PaymentSelector key={invoice?.id} layout={layout}
+            {...(invoice && invoice.stockHold !== undefined ? { onPrepare: () => updateHold() } : {})} remaining={totals.remaining} received={received} phase={payPhase}
             {...(instagram && branchId ? { cashBranchId: branchId } : {})}
-            disabled={!hasCart || busy || customerGate} onPay={takePayment} onCheck={() => void checkPayment()}
+            disabled={!hasCart || busy || customerGate || expired} onPay={takePayment} onCheck={() => void checkPayment()}
             onRetry={retryPayment} onAbandon={() => void abandonPayment()} />
           </div>
           {hasCart ? <label className="receipt-auto"><input type="checkbox" checked={printOnComplete} disabled={busy || !payIdle}

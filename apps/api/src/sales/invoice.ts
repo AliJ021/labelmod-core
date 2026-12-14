@@ -84,6 +84,7 @@ export interface Invoice {
   createdByName: string | null;
   sellerName?: string | null;
   sellerId?: string | null;
+  stockHold?: { expiresAt: string | null; reviewAt: string | null } | null;
   reviewReason?: string | null;
   number: string | null;
   branchId: string;
@@ -168,6 +169,8 @@ export class InvoiceService {
     const inv = await ex
       .selectFrom("sales.invoice")
       .selectAll()
+      .select(sql<NonNullable<Invoice["stockHold"]> | null>`(SELECT json_build_object('expiresAt',h.expires_at,'reviewAt',h.review_at)
+        FROM sales.checkout_hold h WHERE h.invoice_id=sales.invoice.id AND h.state='active')`.as("stock_hold"))
       .select(sql<string | null>`(SELECT r.reason FROM sales.invoice_review r WHERE r.invoice_id=sales.invoice.id)`.as("review_reason"))
       .select(sql<string | null>`sales.invoice_display_number(id)`.as("display_number"))
       .select(sql<string | null>`(SELECT u.full_name FROM identity.app_user u WHERE u.id = sales.invoice.created_by)`.as("created_by_name"))
@@ -211,7 +214,7 @@ export class InvoiceService {
       id: inv.id,
       createdBy: inv.created_by,
       createdByName: inv.created_by_name,
-      sellerName: inv.seller_name, sellerId: inv.seller_id, reviewReason: inv.review_reason,
+      sellerName: inv.seller_name, sellerId: inv.seller_id, reviewReason: inv.review_reason, stockHold: inv.stock_hold,
       number: inv.display_number,
       branchId: inv.branch_id,
       warehouseId: inv.warehouse_id,
@@ -1160,6 +1163,7 @@ export class InvoiceService {
     }
     {
       await setActor(trx, input.actorId);
+      await sql`SELECT sales.prepare_checkout(${input.invoiceId}::uuid,'pay')`.execute(trx);
       const row = await trx
         .insertInto("treasury.payment")
         .values({
@@ -1462,14 +1466,17 @@ export class InvoiceService {
           AND (${excludeLineId ?? null}::uuid IS NULL OR id<>${excludeLineId ?? null}::uuid)
         UNION ALL SELECT ${variationId ?? null}::uuid, ${qty}::numeric WHERE ${variationId ?? null}::uuid IS NOT NULL
       ), totals AS (SELECT variation_id, sum(qty) AS requested FROM quantities GROUP BY variation_id)
-      SELECT concat_ws(' · ', p.name_internal, v.color, v.size) AS product_name, (greatest(coalesce(b.on_hand,0)-coalesce(b.reserved,0),0)+kept.qty)::text AS available, t.requested::text
+      SELECT concat_ws(' · ', p.name_internal, v.color, v.size) AS product_name, (greatest(coalesce(b.on_hand,0)-coalesce(b.reserved,0),0)+kept.qty+own.qty)::text AS available, t.requested::text
       FROM sales.invoice i JOIN totals t ON true JOIN catalog.variation v ON v.id=t.variation_id JOIN catalog.product p ON p.id=v.product_id
       LEFT JOIN inventory.stock_balance b ON b.variation_id=t.variation_id AND b.warehouse_id=i.warehouse_id
+      CROSS JOIN LATERAL (SELECT coalesce(sum(r.qty),0) qty FROM inventory.stock_reservation r
+        WHERE r.source='pos_checkout' AND r.source_ref=i.id::text AND r.variation_id=t.variation_id
+          AND r.warehouse_id=i.warehouse_id AND r.released_at IS NULL) own
       CROSS JOIN LATERAL (SELECT coalesce(sum(k.qty),0) qty FROM sales.exchange e
         JOIN sales.exchange_retained_line k ON k.exchange_id=e.id AND k.variation_id=t.variation_id
         WHERE e.replacement_invoice_id=i.id AND k.cost IS NOT NULL) kept
       WHERE i.id=${invoiceId}::uuid AND i.channel='pos' AND i.status='draft'
-        AND t.requested>greatest(coalesce(b.on_hand,0)-coalesce(b.reserved,0),0)+kept.qty
+        AND t.requested>greatest(coalesce(b.on_hand,0)-coalesce(b.reserved,0),0)+kept.qty+own.qty
       ORDER BY v.sku LIMIT 1`.execute(ex);
     const shortage = result.rows[0];
     if (shortage) throw new InvoiceError("insufficient_stock", `موجودی «${shortage.product_name}» کافی نیست. موجودی قابل‌فروش: ${shortage.available.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")}؛ تعداد قبلی حفظ شد.`, 409);
@@ -1544,7 +1551,7 @@ export function invoiceToJson(inv: Invoice) {
     id: inv.id,
     createdBy: inv.createdBy,
     createdByName: inv.createdByName,
-    sellerName: inv.sellerName, sellerId: inv.sellerId, reviewReason: inv.reviewReason,
+    sellerName: inv.sellerName, sellerId: inv.sellerId, reviewReason: inv.reviewReason, stockHold: inv.stockHold ?? null,
     number: inv.number,
     branchId: inv.branchId,
     warehouseId: inv.warehouseId,

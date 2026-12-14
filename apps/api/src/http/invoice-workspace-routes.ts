@@ -125,6 +125,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       i.occurred_at AS "occurredAt",i.last_activity_at AS "lastActivityAt",i.customer_total::text AS "payableAmount",
       i.received::text AS "receivedAmount",i.methods AS "paymentMethods",
       i.remaining::text AS "remainingAmount",
+      EXISTS(SELECT FROM sales.checkout_hold h WHERE h.invoice_id=i.id AND h.state='active' AND h.review_at<=now()) AS "checkoutDue",
       (i.status='draft' AND i.created_by=${s.userId}::uuid AND sh.user_id=${s.userId}::uuid AND i.channel='pos') AS "canResume",
       (EXISTS(SELECT 1 FROM sales.invoice_review r WHERE r.invoice_id=i.id) OR i.status='draft' AND i.last_activity_at < now()-make_interval(hours=>
         (SELECT value::text::int FROM platform.setting WHERE key='sale.draft_attention_hours'))) AS "needsReview"

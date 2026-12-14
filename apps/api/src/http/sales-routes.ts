@@ -1023,6 +1023,21 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     return { invoice: invoiceToJson(inv), replayed: out.replayed };
   });
 
+  app.post("/invoices/:id/checkout-hold", async (req) => {
+    const s = session(req);
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const { minutes } = z.object({ minutes: z.number().int().min(1).max(43200).nullable().optional() }).strict().parse(req.body);
+    await assertInvoiceInScope(db, s.userId, id, invoices);
+    await requireSaleFor(s, id);
+    return db.transaction().execute(async trx => {
+      await setActor(trx, s.userId);
+      await sql`SELECT sales.prepare_checkout(${id}::uuid,${minutes === undefined ? "prepare" : "review"},${minutes ?? null}::int)`.execute(trx);
+      const invoice = await invoices.byId(id, trx);
+      if (!invoice) throw new InvoiceError("invoice_not_found", "فاکتور یافت نشد", 404);
+      return { stockHold: invoice.stockHold };
+    });
+  });
+
   app.post("/invoices/:id/payments", async (req, reply) => {
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);
