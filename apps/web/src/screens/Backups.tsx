@@ -6,11 +6,11 @@ import { PageHeader, SectionHeader } from "../components/ui/PageHeader.tsx";
 import { Button, Field } from "../components/ui/Controls.tsx";
 import { StatusBadge, type StatusState } from "../components/ui/Status.tsx";
 import { Ltr } from "../components/ui/Bidi.tsx";
-import { formatJalali } from "../lib/format.ts";
+import { formatCount, formatJalali } from "../lib/format.ts";
 
 interface Manifest {id:string;createdAt:string;bytes:number;serverMajor:number;}
-interface Job {id:string;backupId:string;phase:string;createdAt:string;updatedAt:string;error?:string;safetyBackupId?:string;}
-interface Status {restoreEnabled?:boolean;available:boolean;backups:Array<{id:string;valid:boolean;manifest:Manifest|null}>;jobs:Job[];needsRecovery:boolean;busy?:boolean;}
+interface Job {id:string;backupId:string;phase:string;createdAt:string;updatedAt:string;error?:string;safetyBackupId?:string;rehearsedAt?:string;verifiedAt?:string;sourceCompared?:boolean;}
+interface Status {drill?:{attempt:string|null;success:string|null;status:string};restoreEnabled?:boolean;available:boolean;backups:Array<{id:string;valid:boolean;manifest:Manifest|null}>;jobs:Job[];needsRecovery:boolean;busy?:boolean;}
 const phases:Record<string,string>={queued:"در صف",verifying:"بررسی صحت فایل",rehearsing:"بازیابی آزمایشی و کنترل مالی",quiescing:"توقف ثبت‌های سامانه",safety_backup:"ساخت بکاپ بازگشت",swapping:"جایگزینی دیتابیس",validating:"کنترل نسخهٔ جایگزین",resuming:"راه‌اندازی مجدد",completed:"بازیابی کامل شد؛ اتصال‌های بیرونی منتظر بررسی مدیرند",failed:"متوقف شد؛ اصلی جایگزین نشده",rolled_back:"بازگشت به نسخهٔ قبل انجام شد",manual_recovery:"رسیدگی مدیر سامانه لازم است"};
 const backupDay=new Intl.DateTimeFormat("en-CA",{year:"numeric",month:"2-digit",day:"2-digit",timeZone:"Asia/Tehran"});
 const backupTime=new Intl.DateTimeFormat("fa-IR",{timeStyle:"medium",timeZone:"Asia/Tehran"});
@@ -22,6 +22,39 @@ const date=(s:string)=>{
 const message=(e:unknown)=>e instanceof ApiError?e.message:"ارتباط قطع شد؛ پیش از تلاش دوباره، تاریخچه را تازه‌سازی کنید.";
 const finished=(phase:string)=>["completed","failed","rolled_back","manual_recovery"].includes(phase);
 const phaseState=(phase:string):StatusState=>phase==="completed"?"completed":phase==="manual_recovery"?"attention":phase==="failed"?"failed":phase==="rolled_back"?"warning":Object.hasOwn(phases,phase)?"pending":"unknown";
+
+const milestones:Record<string,number>={queued:0,verifying:5,rehearsing:15,quiescing:40,safety_backup:50,swapping:70,validating:80,resuming:95,completed:100};
+
+function RestoreHealth({status,stale}:{status:Status;stale:boolean}) {
+  const running=status.jobs.find(j=>!finished(j.phase));
+  const last=status.jobs.find(j=>j.rehearsedAt);
+  const completed=status.jobs.find(j=>j.phase==="completed"&&j.verifiedAt);
+  const attempt=status.jobs[0];
+  const milestone=running ? milestones[running.phase] : undefined;
+  const drill=status.drill;
+  return <section className="solid pad operations-section" aria-label="آخرین آزمون سلامت و بازیابی">
+    <SectionHeader title="آخرین آزمون سلامت و بازیابی" />
+    {running && <div role="status" className="restore-progress">
+      <strong>{stale || status.needsRecovery ? "آخرین مرحلهٔ ثبت‌شده" : "بازیابی در حال اجرا"} · {phases[running.phase]??"مرحله نامعلوم"}</strong>
+      {typeof milestone==="number" && <>
+        <progress aria-label="پیشرفت مرحله‌ای بازیابی" max={100} value={milestone} />
+        <small className="muted">{formatCount(milestone)}٪ از مراحل · درصد تقریبی است و زمان باقی‌مانده را نشان نمی‌دهد.</small>
+      </>}
+    </div>}
+    {attempt && finished(attempt.phase) && attempt.phase!=="completed" && <p className="operations-error">
+      آخرین درخواست بازیابی کامل نشد. {attempt.error??"تاریخچهٔ بازیابی را بررسی کنید."}
+    </p>}
+    <dl className="ops-dl">
+      <div className="ops-row"><dt>آخرین تمرین مستقل ثبت‌شده</dt><dd>{drill?.attempt?formatJalali(drill.attempt):"سابقه‌ای در دسترس نیست"}</dd></div>
+      {drill?.attempt&&<div className="ops-row"><dt>آخرین تمرین مستقل موفق</dt><dd>{drill.success?formatJalali(drill.success):"ثبت نشده"}{drill.status==="overdue"?" · موعد تمرین بعدی گذشته است":""}</dd></div>}
+      <div className="ops-row"><dt>آخرین بازسازی آزمایشی موفق پیش از جایگزینی</dt><dd>{last?.rehearsedAt?date(last.rehearsedAt):"ثبت نشده"}</dd></div>
+      <div className="ops-row"><dt>آخرین بازیابی کامل با کنترل مالی</dt><dd>{completed?.verifiedAt?date(completed.updatedAt):"ثبت نشده"}</dd></div>
+    </dl>
+    {last && <small className="muted break-anywhere">شناسهٔ بکاپ آزمایش‌شده <Ltr>{last.backupId}</Ltr> · {last.sourceCompared
+      ?"فاکتورها، انبار، حساب‌ها و دفتر با زمان ساخت بکاپ تطبیق داده شدند."
+      :"این بکاپ قدیمی است. مبنای مقایسه فقط نسخهٔ آزمایشی است."}</small>}
+  </section>;
+}
 
 export function Backups() {
   const [version,refresh]=useState(0),[error,setError]=useState(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
@@ -75,8 +108,9 @@ export function Backups() {
     {error&&<p className="solid pad" role="alert">{error}</p>}{notice&&<p role="status" className="solid pad break-anywhere">{notice}</p>}
     {query.loading&&!status?<ResultState kind="loading" title="در حال بررسی سرویس بکاپ…"/>:query.error&&!status?<ResultState kind="error" title={message(query.error)} actionLabel="تلاش دوباره" onAction={()=>refresh(v=>v+1)}/>:status&&!status.available?<ResultState title="سرویس مستقل بکاپ هنوز متصل نشده است." description="اتصال API به مدیر بکاپ در این نصب تنظیم نشده است. مدیر سرور می‌تواند در فهرست سرویس‌های انتشار، panel-backup و اتصال آن به API را بررسی کند. پس از راه‌اندازی سرویس، «تازه‌سازی تاریخچه» را بزنید."/>:status&&<>
       {query.error&&<p role="alert">{message(query.error)} وضعیت نمایش‌داده‌شده از آخرین پاسخ تأییدشده است؛ عملیات تا تازه‌سازی موفق متوقف است.</p>}
-      {active&&!status.needsRecovery&&<p role="status">عملیات بکاپ در حال اجراست؛ تاریخچه خودکار تازه می‌شود.</p>}
-      {status.needsRecovery&&<p role="alert">عملیات فعال یا ناقص وجود دارد؛ ابتدا وضعیت آن را بررسی کنید.</p>}
+      <RestoreHealth status={status} stale={!!query.error} />
+      {active&&!status.needsRecovery&&!status.jobs.some(j=>!finished(j.phase))&&<p role="status">عملیات بکاپ در حال اجراست؛ تاریخچه خودکار تازه می‌شود.</p>}
+      {status.needsRecovery&&<p role="alert">ادامهٔ عملیات به بررسی مدیر سامانه نیاز دارد. تا بررسی تاریخچه دوباره تلاش نکنید.</p>}
       <section className="solid pad operations-section">
       <SectionHeader title="بکاپ‌های سامانه" description="صحت فایل هنگام دانلود یا بازیابی دوباره بررسی می‌شود. فایل دلخواه در این بخش پذیرفته نمی‌شود." />
       {!status.backups.length?<ResultState title="هنوز بکاپی در این سرویس ثبت نشده است." description={permissions.has("create")?"برای تهیهٔ نخستین نسخه، از «ساخت بکاپ تازه» استفاده کنید.":"ساخت نسخهٔ تازه به دسترسی پشتیبان‌گیری نیاز دارد."}/>:<ul className="operations-list">{status.backups.map(b=><li key={b.id} className="operations-entry">
@@ -100,7 +134,7 @@ export function Backups() {
       </section>
 
       <section className="solid pad operations-section"><SectionHeader title="تاریخچهٔ بازیابی" description="وضعیت هر درخواست و شناسهٔ پیگیری آن؛ وجود بکاپ به‌تنهایی به معنای آزموده‌شدن بازیابی نیست." />
-      {status.jobs.length?<ul className="operations-list">{status.jobs.map(j=><li key={j.id} className="operations-entry"><div className="operations-entry-head"><StatusBadge state={phaseState(j.phase)} label={phases[j.phase]??"وضعیت ناشناخته؛ با مدیر سامانه بررسی کنید"}/><span className="muted small">{date(j.updatedAt)}</span></div><small className="muted break-anywhere">شناسهٔ پیگیری: <Ltr>{j.id}</Ltr></small>{j.error&&<p className="operations-error" role="alert">{j.error}</p>}{j.safetyBackupId&&<p>بکاپ بازگشت جداگانه ثبت شده است.</p>}</li>)}</ul>:<ResultState title="عملیات بازیابی ثبت نشده است."/>}</section>
+      {status.jobs.length?<ul className="operations-list">{status.jobs.map(j=><li key={j.id} className="operations-entry"><div className="operations-entry-head"><StatusBadge state={phaseState(j.phase)} label={phases[j.phase]??"وضعیت ناشناخته؛ با مدیر سامانه بررسی کنید"}/><span className="muted small">{date(j.updatedAt)}</span></div><small className="muted break-anywhere">شناسهٔ پیگیری: <Ltr>{j.id}</Ltr></small>{j.phase==="completed"&&j.verifiedAt&&<small>۱۰۰٪ · کنترل مالی تکمیل شد.</small>}{j.error&&<p className="operations-error" role="alert">{j.error}</p>}{j.safetyBackupId&&<p>بکاپ بازگشت جداگانه ثبت شده است.</p>}</li>)}</ul>:<ResultState title="عملیات بازیابی ثبت نشده است."/>}</section>
     </>}
     {bale.data&&<details className="solid pad"><summary>پشتیبان خصوصی بله · {bale.data.schedule.enabled?"فعال":"خاموش"}</summary>
       <p>ساعت {String(bale.data.schedule.hour).padStart(2,"0")}:{String(bale.data.schedule.minute).padStart(2,"0")} به وقت تهران. زمان و فعال‌سازی در تنظیمات عمومی، گروه بکاپ قابل تغییر است.</p>

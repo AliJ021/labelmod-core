@@ -40,3 +40,28 @@ test("incomplete recovery prevents another restore and denied download is absent
   await expect(page.getByRole("link",{name:"دانلود بکاپ"})).toHaveCount(0);
   await expect(page.getByText("رسیدگی مدیر سامانه لازم است",{exact:true})).toBeVisible();
 });
+
+test("phase progress, latest drill and financial verification stay distinct",async({page,api})=>{
+  const stamp="2026-09-26T08:30:00.000Z";
+  const job={id:"operation-1",backupId:"11111111-1111-4111-8111-111111111111",createdAt:stamp,updatedAt:stamp};
+  const base={available:true,backups:[],needsRecovery:false,restoreEnabled:false,
+    drill:{status:"overdue",success:"2026-08-01",attempt:"2026-09-01"}};
+  api.defaults["GET /backups"]={...base,busy:true,jobs:[{...job,phase:"rehearsing"}]};
+  await page.goto("/?page=settings&settings.tab=backups");
+  const section=page.getByRole("region",{name:"آخرین آزمون سلامت و بازیابی"});
+  await expect(section.getByRole("progressbar")).toHaveAttribute("value","15");
+  await expect(section).toContainText("موعد تمرین بعدی گذشته است");
+  await expect(page.getByRole("button",{name:"ساخت بکاپ تازه"})).toBeDisabled();
+  await expect(section).not.toContainText("۱۰۰٪");
+  api.defaults["GET /backups"]={...base,jobs:[{...job,phase:"rolled_back",rehearsedAt:stamp,error:"مغایرت فاکتور"}]};
+  await page.getByRole("button",{name:"تازه‌سازی تاریخچه"}).click();
+  await expect(section).toContainText("مغایرت فاکتور");
+  await expect(section).toContainText("این بکاپ قدیمی است");
+  await expect(section.getByRole("progressbar")).toHaveCount(0);
+  await expect(page.getByText(/۱۰۰٪/)).toHaveCount(0);
+  api.defaults["GET /backups"]={...base,jobs:[{...job,phase:"completed",sourceCompared:true,rehearsedAt:stamp,verifiedAt:stamp}]};
+  await page.getByRole("button",{name:"تازه‌سازی تاریخچه"}).click();
+  await expect(section).toContainText("با زمان ساخت بکاپ تطبیق داده شدند");
+  await expect(page.getByText(/۱۰۰٪/)).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+});

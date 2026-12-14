@@ -89,6 +89,11 @@ test("backup routes enforce independent permissions, global scope, password and 
     await sql`UPDATE identity.permission_rule SET allowed=false WHERE role_code='admin' AND operation='backup.download'`.execute(handle.db);
     const deniedDownload=await management.inject({method:"GET",url:`/download/${backup.id}`,headers:channel});assert.equal(deniedDownload.statusCode,403);
     const stillVisible=await management.inject({method:"GET",url:"/status",headers:channel});assert.equal(stillVisible.statusCode,200);
+    const status=stillVisible.json();
+    assert.equal(status.drill.status,"never");
+    assert.ok(status.jobs[0].rehearsedAt && status.jobs[0].verifiedAt);
+    assert.equal(status.jobs[0].phase,"completed");
+    assert.ok(!("originalOid" in status.jobs[0]) && !("actorId" in status.jobs[0]));
   } finally {
     await management.close();await app.close();await owner.close();await handle.close();disposable.drop();
     assert.equal(path.dirname(root),tmpdir());assert.ok(path.basename(root).startsWith("labelmod-backup-access-"));await rm(root,{recursive:true});

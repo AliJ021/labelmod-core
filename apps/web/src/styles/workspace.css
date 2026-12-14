@@ -478,6 +478,8 @@ a[role="tab"] { display: inline-flex; align-items: center; text-decoration: none
 
 /* سلامت و بکاپ: هر بخش یک سطح، جزئیات با خط جداکننده. */
 .operations-screen { display: grid; gap: var(--s-4); min-inline-size: 0; }
+.restore-progress { display: grid; gap: var(--s-2); min-inline-size: 0; }
+.restore-progress progress { display: block; inline-size: 100%; max-inline-size: 100%; }
 .operations-section { display: grid; gap: var(--s-3); min-inline-size: 0; }
 .operations-screen p { margin-block: 0; }
 .operations-list { list-style: none; padding: 0; margin: 0; min-inline-size: 0; }
