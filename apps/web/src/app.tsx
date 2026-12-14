@@ -329,7 +329,7 @@ export function App() {
           ) : zone === "purchasing" ? (
             <Warehouse />
           ) : zone === "treasury" ? (
-            <Treasury />
+            <Treasury access={access} />
           ) : zone === "reports" ? (
             <Reports />
           ) : zone === "customers" ? (

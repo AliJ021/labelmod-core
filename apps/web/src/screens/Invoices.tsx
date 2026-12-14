@@ -1,3 +1,4 @@
+import { CreditSettlement } from "../components/CreditSettlement.tsx";
 import { printReceipt } from "../lib/receipt-print.ts";
 import { isMobileRegister } from "../lib/mobile-receipt.ts";
 import { JalaliInput } from "../components/ui/JalaliInput.tsx";
@@ -295,7 +296,9 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
 }
 
 function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBack: () => void; onResume: (row:Pick<Row,"id"|"branchId">)=>Promise<void>; resumeError:string }) {
-  const load = useCallback((signal: AbortSignal) => api.get<{ invoice: Invoice; smsReceipt?: {state:string;reference:string|null;rendered?:string|null;pattern?:number|null}|null; payments: DraftPayment[]; exchanges?: {id:string; number:string; source:boolean; transfer:string}[]; canManage?:boolean; canEditLines?:boolean; canVoidTogether?:boolean; exchangeHistory?: {id:string; at:string; removed:string; added:string; collect:string; refund:string}[]; exchangesOnly?:boolean; remaining?:string }>(`/invoices/${encodeURIComponent(id)}/overview`, { signal }), [id]);
+  const load = useCallback((signal: AbortSignal) => api.get<{ invoice: Invoice; canSettle?:boolean; linkedReceipts?:Array<{number:string;amount:string;at:string}>; smsReceipt?: {state:string;reference:string|null;rendered?:string|null;pattern?:number|null}|null; payments: DraftPayment[]; exchanges?: {id:string; number:string; source:boolean; transfer:string}[]; canManage?:boolean; canEditLines?:boolean; canVoidTogether?:boolean; exchangeHistory?: {id:string; at:string; removed:string; added:string; collect:string; refund:string}[]; exchangesOnly?:boolean; remaining?:string }>(`/invoices/${encodeURIComponent(id)}/overview`, { signal }), [id]);
+  const [settling,setSettling] = useState(false);
+  const [settledNote,setSettledNote] = useState("");
   const [revision,setRevision] = useState(0);
   const [reason,setReason] = useState("");
   const [pending,setPending] = useState(false);
@@ -359,6 +362,19 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
           </div>)}</details> : null}
         {links.map(link => <p key={link.id}><a href={`/?page=invoices&invoices.id=${link.id}`}>{link.source ? "فاکتور جایگزین" : "فاکتور اولیه"} {link.number}</a> · انتقال از تعویض <Money rial={link.transfer} /></p>)}
       </header>
+      {settledNote && <p role="status">{settledNote}</p>}
+      {!!q.data?.linkedReceipts?.length && <section className="solid pad stack"><h2>دریافت‌های خزانه بابت این فاکتور</h2>
+        {q.data.linkedReceipts.map(r => <div key={r.number} className="row">
+          <span>رسید <bdi>{r.number}</bdi> · {date(r.at)}</span><Money rial={r.amount} />
+        </div>)}
+      </section>}
+      {inv.customerId && q.data?.canSettle && q.data.remaining && BigInt(q.data.remaining)>0n &&
+        <section className="solid pad stack">
+          <button type="button" className="btn btn--primary" aria-expanded={settling}
+            onClick={()=>{setSettling(v=>!v);setSettledNote("");}}>{settling ? "بستن فرم تسویه" : "تسویه فاکتور"}</button>
+          {settling && <CreditSettlement branchId={inv.branchId} customerId={inv.customerId} invoiceId={id}
+            onDone={text=>{setSettling(false);setSettledNote(text);setRevision(n=>n+1);}} />}
+        </section>}
       <section className="solid pad stack"><h2>اقلام فاکتور</h2>
       {editable && <button className="btn" onClick={()=>setEditing(!editing)}>{editing ? "پایان ویرایش" : "ویرایش اقلام"}</button>}
       {editable && editing && <PosProductPicker warehouseId={inv.warehouseId} busy={pending} onPick={pick} />}
@@ -409,7 +425,7 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
         <p style={{whiteSpace:"pre-line"}}>{q.data.smsReceipt.rendered}</p>
         {q.data.smsReceipt.pattern && <small>رونوشت پترن {q.data.smsReceipt.pattern.toLocaleString("fa-IR")} هنگام ارسال</small>}</details>}
       <h2>گردش پرداخت</h2>
-      <p className="muted">کاربر صادرکننده · {inv.createdByName ?? "نامشخص"}</p>{q.data?.payments.length ? q.data.payments.map(p => <p key={p.id}>{p.name} · {toman(BigInt(p.amount))} تومان · {p.direction === "in" ? "دریافت" : "برگشت"} · {({succeeded:"موفق",settled:"تسویه‌شده",reconciled:"تطبیق‌شده",reversed:"برگشت‌خورده",failed:"ناموفق",pending:"در انتظار",unknown:"نامشخص"} as Record<string,string>)[p.status] ?? p.status}</p>) : <p>پرداختی ثبت نشده است.</p>}
+      <p className="muted">کاربر صادرکننده · {inv.createdByName ?? "نامشخص"}</p>{q.data?.payments.length ? q.data.payments.map(p => <p key={p.id}>{p.name} · {toman(BigInt(p.amount))} تومان · {p.direction === "in" ? "دریافت" : "برگشت"} · {({succeeded:"موفق",settled:"تسویه‌شده",reconciled:"تطبیق‌شده",reversed:"برگشت‌خورده",failed:"ناموفق",pending:"در انتظار",unknown:"نامشخص"} as Record<string,string>)[p.status] ?? p.status}</p>) : q.data?.linkedReceipts?.length ? <p>وصول این فاکتور در بخش دریافت‌های خزانه آمده است.</p> : <p>پرداختی ثبت نشده است.</p>}
       {["finalized", "paid", "partially_returned", "returned"].includes(inv.status) && <>{isMobileRegister() && <MobileReceiptButton id={inv.id}/>}<a className="btn" href={`/api/invoices/${inv.id}/print`} target="_blank" rel="noopener">چاپ فاکتور / ذخیره PDF</a></>}</section>
     </>}
   </section>;

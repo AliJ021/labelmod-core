@@ -593,3 +593,15 @@
   .stock-mobile-totals dt { font-size: var(--text-xs); color: var(--ink-2); }
   .stock-mobile-totals dd { margin: 0; overflow-wrap: anywhere; }
 }
+
+.credit-settlement {
+  margin: 0;
+  min-inline-size: 0;
+  border: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.credit-settlement legend { font-weight: 700; margin-block-end: var(--s-2); }
+.credit-settlement .row { flex-wrap: wrap; gap: var(--s-2); }
+.credit-settlement label, .credit-settlement select, .credit-settlement input { min-inline-size: 0; max-inline-size: 100%; }
+.credit-settlement input[type="checkbox"] { inline-size: 1.25rem; block-size: 1.25rem; flex: none; }

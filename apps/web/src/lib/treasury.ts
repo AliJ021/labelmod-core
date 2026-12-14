@@ -282,6 +282,7 @@ export const treasury = {
       toAccountId?: string;
       partyType?: string;
       partyId?: string;
+      allocations?: Array<{ invoiceId:string; expectedDue:string; amount:string }>;
       expenseAccountCode?: string;
       shiftId?: string;
       refNo?: string;

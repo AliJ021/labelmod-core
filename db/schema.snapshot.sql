@@ -7184,8 +7184,8 @@ CREATE FUNCTION sales.exchanged_receipt_totals(p_root uuid) RETURNS TABLE(payabl
     LANGUAGE sql STABLE STRICT
     SET search_path TO 'pg_catalog'
     AS $$
-  SELECT sum(i.payable_amount-r.value),sum(p.amount-r.refunds),
-    sum(greatest(i.payable_amount-i.paid_amount-sales.exchange_in(i.id)-r.debt,0)),
+  SELECT sum(i.payable_amount-r.value),sum(p.amount+sales.receipt_allocated(i.id)-r.refunds),
+    sum(greatest(i.payable_amount-i.paid_amount-sales.exchange_in(i.id)-sales.receipt_allocated(i.id)-r.debt,0)),
     sum(i.shipping_amount-r.shipping)
   FROM sales.receipt_members(p_root) member JOIN sales.invoice i ON i.id=member.id
   CROSS JOIN LATERAL (SELECT coalesce(sum(net_amount+tax_amount+shipping_amount),0) AS value,
@@ -8786,6 +8786,7 @@ BEGIN
     FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
    WHERE p.invoice_id=inv.id AND m.kind<>'credit'
      AND p.status IN ('succeeded','settled','reconciled');
+  v_received := v_received + sales.receipt_allocated(inv.id);
 
   SELECT coalesce(sum(refund_amount),0),
          coalesce(sum(net_amount + tax_amount + shipping_amount),0)
@@ -9002,6 +9003,17 @@ BEGIN
  THEN RAISE EXCEPTION 'نوشتن قصد فقط از توابع کانونی مجاز است'; END IF;
  RETURN NEW;
 END $$;
+
+
+--
+-- Name: receipt_allocated(uuid); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.receipt_allocated(p_invoice uuid) RETURNS numeric
+    LANGUAGE sql STABLE STRICT
+    AS $$
+  SELECT coalesce(sum(a.amount),0) FROM treasury.receipt_allocation a WHERE a.invoice_id=p_invoice
+$$;
 
 
 --
@@ -9487,6 +9499,7 @@ BEGIN
     FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
    WHERE p.invoice_id=inv.id AND m.kind<>'credit'
      AND p.status IN ('succeeded','settled','reconciled');
+  v_received := v_received + sales.receipt_allocated(inv.id);
 
   SELECT coalesce(sum(refund_amount),0), coalesce(sum(net_amount + tax_amount + shipping_amount),0)
     INTO v_refunded_before, v_returned_before
@@ -10155,6 +10168,55 @@ COMMENT ON FUNCTION sales.unposted_receivable() IS 'پیش‌نمایش سطر �
 
 
 --
+-- Name: allocate_receipt(uuid, uuid, uuid, numeric, jsonb, uuid); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.allocate_receipt(p_receipt uuid, p_branch uuid, p_customer uuid, p_expected numeric, p_items jsonb, p_actor uuid) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  item record;
+  part record;
+  left_to_apply numeric;
+  matched numeric;
+BEGIN
+  PERFORM FROM treasury.transaction WHERE id=p_receipt AND branch_id=p_branch AND party_id=p_customer FOR UPDATE;
+  IF NOT FOUND OR NOT EXISTS (SELECT FROM treasury.customer_receipt_source WHERE id=p_receipt AND available=p_expected)
+    THEN RAISE EXCEPTION 'ماندهٔ رسید تغییر کرده یا رسید در دسترس نیست. اطلاعات را تازه کنید.'; END IF;
+  IF jsonb_typeof(p_items) IS DISTINCT FROM 'array' OR jsonb_array_length(p_items) NOT BETWEEN 1 AND 100
+    THEN RAISE EXCEPTION 'فاکتور را انتخاب کنید.'; END IF;
+  IF (SELECT count(DISTINCT x."invoiceId") FROM jsonb_to_recordset(p_items) x("invoiceId" uuid))<>jsonb_array_length(p_items)
+    THEN RAISE EXCEPTION 'فاکتور تکراری یا نامعتبر است.'; END IF;
+
+  -- Lock roots in a stable order before inspecting the current exchange membership.
+  PERFORM i.id FROM sales.invoice i JOIN jsonb_to_recordset(p_items) x("invoiceId" uuid) ON i.id=x."invoiceId"
+    WHERE i.branch_id=p_branch AND i.customer_id=p_customer ORDER BY i.id FOR UPDATE OF i;
+  FOR item IN SELECT * FROM jsonb_to_recordset(p_items) x("invoiceId" uuid,amount numeric,"expectedDue" numeric) ORDER BY x."invoiceId" LOOP
+    left_to_apply:=item.amount;
+    IF item.amount IS NULL OR item.amount<=0 OR item.amount<>trunc(item.amount)
+       OR NOT EXISTS (SELECT FROM sales.credit_balance WHERE id=item."invoiceId" AND root_id=id
+           AND branch_id=p_branch AND customer_id=p_customer)
+      THEN RAISE EXCEPTION 'مبلغ یا فاکتور معتبر نیست.'; END IF;
+    PERFORM i.id FROM sales.invoice i JOIN sales.credit_balance b ON i.id=b.id
+     WHERE b.root_id=item."invoiceId" ORDER BY i.id FOR UPDATE OF i;
+    IF item."expectedDue" IS DISTINCT FROM (SELECT sum(due) FROM sales.credit_balance
+        WHERE root_id=item."invoiceId" AND branch_id=p_branch AND customer_id=p_customer) THEN
+      RAISE EXCEPTION 'ماندهٔ فاکتور تغییر کرده است. پیش از دریافت دوباره مانده را بررسی کنید.';
+    END IF;
+    FOR part IN SELECT id,due FROM sales.credit_balance WHERE root_id=item."invoiceId" AND due>0
+         AND branch_id=p_branch AND customer_id=p_customer ORDER BY (id=root_id) DESC,id LOOP
+      matched:=least(left_to_apply,part.due);
+      INSERT INTO treasury.receipt_allocation(receipt_id,invoice_id,amount,actor_id)
+        VALUES(p_receipt,part.id,matched,p_actor);
+      left_to_apply:=left_to_apply-matched;
+      EXIT WHEN left_to_apply=0;
+    END LOOP;
+    IF left_to_apply<>0 THEN RAISE EXCEPTION 'مبلغ از ماندهٔ فاکتور بیشتر است. مانده را دوباره بررسی کنید.'; END IF;
+  END LOOP;
+END $$;
+
+
+--
 -- Name: assert_cheque_status_from_events(); Type: FUNCTION; Schema: treasury; Owner: -
 --
 
@@ -10326,6 +10388,33 @@ END $$;
 
 
 --
+-- Name: check_receipt_allocation(); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.check_receipt_allocation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  src treasury.customer_receipt_source%ROWTYPE;
+  sale sales.credit_balance%ROWTYPE;
+BEGIN
+  IF TG_OP <> 'INSERT' THEN RAISE EXCEPTION 'ارتباط ثبت‌شده قابل تغییر نیست.'; END IF;
+  PERFORM FROM treasury.transaction WHERE id=NEW.receipt_id FOR UPDATE;
+  PERFORM FROM sales.invoice WHERE id=NEW.invoice_id FOR UPDATE;
+  SELECT * INTO src FROM treasury.customer_receipt_source WHERE id=NEW.receipt_id;
+  SELECT * INTO sale FROM sales.credit_balance WHERE id=NEW.invoice_id;
+  IF sale.id IS NULL OR src.id IS NULL OR src.branch_id<>sale.branch_id OR src.party_id<>sale.customer_id
+     OR NEW.amount>sale.due OR NEW.amount>src.available THEN
+    RAISE EXCEPTION 'مشتری، شعبه یا ماندهٔ رسید و فاکتور سازگار نیست.';
+  END IF;
+  IF NEW.actor_id IS DISTINCT FROM platform.current_actor() THEN RAISE EXCEPTION 'ثبت‌کننده معتبر نیست.'; END IF;
+  PERFORM platform.audit('treasury.receipt_allocate','treasury_transaction',src.id::text,
+    jsonb_build_object('invoice',sale.id,'amount',NEW.amount,'allocation',NEW.id),NEW.actor_id,NULL);
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: cheque_event_immutable(); Type: FUNCTION; Schema: treasury; Owner: -
 --
 
@@ -10423,6 +10512,28 @@ BEGIN
         SELECT account_code FROM ledger.posting_rule WHERE event_type='purchase_receipt'
           AND leg='other_payable' AND is_active)))) THEN
     RAISE EXCEPTION 'برای هزینه باید حساب هزینه فعال و قابل ثبت انتخاب شود';
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_allocated_receipt(); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.guard_allocated_receipt() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  receipt uuid;
+BEGIN
+  IF TG_TABLE_SCHEMA='ledger' THEN
+    SELECT id INTO receipt FROM treasury.transaction WHERE entry_id=NEW.reverses_id FOR UPDATE;
+  ELSE
+    receipt:=OLD.id;
+  END IF;
+  IF EXISTS (SELECT FROM treasury.receipt_allocation WHERE receipt_id=receipt) THEN
+    RAISE EXCEPTION 'این دریافت به فاکتور وصل شده است و تغییر مستقیم آن مجاز نیست.';
   END IF;
   RETURN NEW;
 END $$;
@@ -13926,36 +14037,6 @@ COMMENT ON COLUMN sales.cash_shift.opening_note IS 'دلیل اختلاف موج
 
 
 --
--- Name: customer_branch; Type: TABLE; Schema: sales; Owner: -
---
-
-CREATE TABLE sales.customer_branch (
-    customer_id uuid NOT NULL,
-    branch_id uuid NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-
---
--- Name: customer_measure; Type: TABLE; Schema: sales; Owner: -
---
-
-CREATE TABLE sales.customer_measure (
-    customer_id uuid NOT NULL,
-    key text NOT NULL,
-    value_cm numeric(6,1) NOT NULL,
-    measured_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-
---
--- Name: TABLE customer_measure; Type: COMMENT; Schema: sales; Owner: -
---
-
-COMMENT ON TABLE sales.customer_measure IS 'اندازه بدن مشتری. اختیاری و قابل حذف — بند ۳ SECURITY.md.';
-
-
---
 -- Name: exchange; Type: TABLE; Schema: sales; Owner: -
 --
 
@@ -13987,6 +14068,102 @@ CREATE TABLE sales.exchange (
     CONSTRAINT exchange_returned_value_check CHECK (((returned_value)::numeric > (0)::numeric)),
     CONSTRAINT exchange_transfer_amount_check CHECK (((transfer_amount)::numeric >= (0)::numeric))
 );
+
+
+--
+-- Name: invoice_archive; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.invoice_archive (
+    invoice_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    reason text NOT NULL,
+    archived_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT invoice_archive_reason_check CHECK (((length(TRIM(BOTH FROM reason)) >= 1) AND (length(TRIM(BOTH FROM reason)) <= 200)))
+);
+
+
+--
+-- Name: sale_return; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.sale_return (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    number text,
+    branch_id uuid NOT NULL,
+    invoice_id uuid NOT NULL,
+    warehouse_id uuid NOT NULL,
+    shift_id uuid,
+    kind text DEFAULT 'return'::text NOT NULL,
+    net_amount platform.money DEFAULT 0 NOT NULL,
+    tax_amount platform.money DEFAULT 0 NOT NULL,
+    refund_amount platform.money DEFAULT 0 NOT NULL,
+    cogs_amount platform.money DEFAULT 0 NOT NULL,
+    reason_code text NOT NULL,
+    reason_note text,
+    status text DEFAULT 'draft'::text NOT NULL,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by uuid,
+    approved_by uuid,
+    refund_method text,
+    receivable_applied platform.money DEFAULT 0 NOT NULL,
+    credit_applied platform.money DEFAULT 0 NOT NULL,
+    shipping_amount platform.money DEFAULT 0 NOT NULL,
+    refund_reference text,
+    refund_payment_id uuid,
+    CONSTRAINT sale_return_kind_check CHECK ((kind = ANY (ARRAY['return'::text, 'exchange'::text]))),
+    CONSTRAINT sale_return_shipping_amount_check CHECK (((shipping_amount)::numeric >= (0)::numeric)),
+    CONSTRAINT sale_return_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'posted'::text, 'cancelled'::text])))
+);
+
+
+--
+-- Name: credit_balance; Type: VIEW; Schema: sales; Owner: -
+--
+
+CREATE VIEW sales.credit_balance AS
+ SELECT i.id,
+    COALESCE(e.receipt_root_id, i.id) AS root_id,
+    i.customer_id,
+    i.branch_id,
+    GREATEST((0)::numeric, (((((i.payable_amount)::numeric - (i.paid_amount)::numeric) - COALESCE((e.transfer_amount)::numeric, (0)::numeric)) - COALESCE(( SELECT sum((r.receivable_applied)::numeric) AS sum
+           FROM sales.sale_return r
+          WHERE ((r.invoice_id = i.id) AND (r.status = 'posted'::text))), (0)::numeric)) - sales.receipt_allocated(i.id))) AS due
+   FROM (sales.invoice i
+     LEFT JOIN sales.exchange e ON ((e.replacement_invoice_id = i.id)))
+  WHERE ((i.status = ANY (ARRAY['finalized'::text, 'paid'::text, 'partially_returned'::text, 'returned'::text])) AND (i.customer_id IS NOT NULL) AND (NOT (EXISTS ( SELECT
+           FROM sales.invoice_archive ar
+          WHERE (ar.invoice_id = COALESCE(e.receipt_root_id, i.id))))));
+
+
+--
+-- Name: customer_branch; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.customer_branch (
+    customer_id uuid NOT NULL,
+    branch_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: customer_measure; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.customer_measure (
+    customer_id uuid NOT NULL,
+    key text NOT NULL,
+    value_cm numeric(6,1) NOT NULL,
+    measured_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: TABLE customer_measure; Type: COMMENT; Schema: sales; Owner: -
+--
+
+COMMENT ON TABLE sales.customer_measure IS 'اندازه بدن مشتری. اختیاری و قابل حذف — بند ۳ SECURITY.md.';
 
 
 --
@@ -14102,19 +14279,6 @@ CREATE TABLE sales.instagram_payment (
     verified_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT instagram_payment_amount_check CHECK (((amount)::numeric > (0)::numeric)),
     CONSTRAINT instagram_payment_ref_no_check CHECK (((length(btrim(ref_no)) >= 1) AND (length(btrim(ref_no)) <= 64)))
-);
-
-
---
--- Name: invoice_archive; Type: TABLE; Schema: sales; Owner: -
---
-
-CREATE TABLE sales.invoice_archive (
-    invoice_id uuid NOT NULL,
-    actor_id uuid NOT NULL,
-    reason text NOT NULL,
-    archived_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT invoice_archive_reason_check CHECK (((length(TRIM(BOTH FROM reason)) >= 1) AND (length(TRIM(BOTH FROM reason)) <= 200)))
 );
 
 
@@ -14310,40 +14474,6 @@ CREATE TABLE sales.return_approval (
     invoice_id uuid NOT NULL,
     branch_id uuid NOT NULL,
     consumed_by uuid
-);
-
-
---
--- Name: sale_return; Type: TABLE; Schema: sales; Owner: -
---
-
-CREATE TABLE sales.sale_return (
-    id uuid DEFAULT platform.uuid_v7() NOT NULL,
-    number text,
-    branch_id uuid NOT NULL,
-    invoice_id uuid NOT NULL,
-    warehouse_id uuid NOT NULL,
-    shift_id uuid,
-    kind text DEFAULT 'return'::text NOT NULL,
-    net_amount platform.money DEFAULT 0 NOT NULL,
-    tax_amount platform.money DEFAULT 0 NOT NULL,
-    refund_amount platform.money DEFAULT 0 NOT NULL,
-    cogs_amount platform.money DEFAULT 0 NOT NULL,
-    reason_code text NOT NULL,
-    reason_note text,
-    status text DEFAULT 'draft'::text NOT NULL,
-    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
-    created_by uuid,
-    approved_by uuid,
-    refund_method text,
-    receivable_applied platform.money DEFAULT 0 NOT NULL,
-    credit_applied platform.money DEFAULT 0 NOT NULL,
-    shipping_amount platform.money DEFAULT 0 NOT NULL,
-    refund_reference text,
-    refund_payment_id uuid,
-    CONSTRAINT sale_return_kind_check CHECK ((kind = ANY (ARRAY['return'::text, 'exchange'::text]))),
-    CONSTRAINT sale_return_shipping_amount_check CHECK (((shipping_amount)::numeric >= (0)::numeric)),
-    CONSTRAINT sale_return_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'posted'::text, 'cancelled'::text])))
 );
 
 
@@ -14604,6 +14734,77 @@ CREATE VIEW treasury.cheque_ledger AS
 
 
 --
+-- Name: receipt_allocation; Type: TABLE; Schema: treasury; Owner: -
+--
+
+CREATE TABLE treasury.receipt_allocation (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    receipt_id uuid NOT NULL,
+    invoice_id uuid NOT NULL,
+    amount platform.money NOT NULL,
+    actor_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT receipt_allocation_amount_check CHECK (((amount)::numeric > (0)::numeric))
+);
+
+
+--
+-- Name: transaction; Type: TABLE; Schema: treasury; Owner: -
+--
+
+CREATE TABLE treasury.transaction (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    number text,
+    branch_id uuid NOT NULL,
+    purpose text NOT NULL,
+    from_account_id uuid,
+    to_account_id uuid,
+    party_type text,
+    party_id uuid,
+    expense_account_code text,
+    amount platform.money NOT NULL,
+    shift_id uuid,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    entry_id uuid,
+    client_event_id text,
+    ref_no text,
+    note text,
+    created_by uuid,
+    CONSTRAINT expense_needs_account CHECK (((purpose <> 'expense'::text) OR (expense_account_code IS NOT NULL))),
+    CONSTRAINT party_required CHECK (((purpose <> ALL (ARRAY['supplier_payment'::text, 'customer_receipt'::text])) OR (party_id IS NOT NULL))),
+    CONSTRAINT transaction_amount_check CHECK (((amount)::numeric > (0)::numeric)),
+    CONSTRAINT transaction_direction_shape CHECK ((((purpose = 'transfer'::text) AND (from_account_id IS NOT NULL) AND (to_account_id IS NOT NULL) AND (from_account_id <> to_account_id)) OR ((purpose = ANY (ARRAY['supplier_payment'::text, 'expense'::text])) AND (from_account_id IS NOT NULL) AND (to_account_id IS NULL)) OR ((purpose = ANY (ARRAY['customer_receipt'::text, 'capital'::text])) AND (to_account_id IS NOT NULL) AND (from_account_id IS NULL)))),
+    CONSTRAINT transaction_party_type_check CHECK ((party_type = ANY (ARRAY['supplier'::text, 'customer'::text, 'user'::text, 'other'::text]))),
+    CONSTRAINT transaction_purpose_check CHECK ((purpose = ANY (ARRAY['supplier_payment'::text, 'customer_receipt'::text, 'expense'::text, 'capital'::text, 'transfer'::text]))),
+    CONSTRAINT transaction_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'posted'::text, 'cancelled'::text])))
+);
+
+
+--
+-- Name: customer_receipt_source; Type: VIEW; Schema: treasury; Owner: -
+--
+
+CREATE VIEW treasury.customer_receipt_source AS
+ SELECT t.id,
+    t.number,
+    t.branch_id,
+    t.party_id,
+    t.amount,
+    t.occurred_at,
+    t.ref_no,
+    t.to_account_id,
+    ((t.amount)::numeric - COALESCE(( SELECT sum((a.amount)::numeric) AS sum
+           FROM treasury.receipt_allocation a
+          WHERE (a.receipt_id = t.id)), (0)::numeric)) AS available
+   FROM (treasury.transaction t
+     JOIN ledger.journal_entry e ON ((e.id = t.entry_id)))
+  WHERE ((t.purpose = 'customer_receipt'::text) AND (t.status = 'posted'::text) AND (t.party_type = 'customer'::text) AND (e.ref_type = 'treasury_transaction'::text) AND (e.ref_id = t.id) AND (e.branch_id = t.branch_id) AND (e.reverses_id IS NULL) AND (e.status <> 'draft'::text) AND (NOT (EXISTS ( SELECT
+           FROM ledger.journal_entry r
+          WHERE (r.reverses_id = e.id)))));
+
+
+--
 -- Name: payment; Type: TABLE; Schema: treasury; Owner: -
 --
 
@@ -14721,39 +14922,6 @@ CREATE VIEW treasury.terminal_driver AS
 --
 
 COMMENT ON VIEW treasury.terminal_driver IS 'هر پایانه و درایورش. driver_code تهی یعنی هنوز دستگاهی وصل نشده.';
-
-
---
--- Name: transaction; Type: TABLE; Schema: treasury; Owner: -
---
-
-CREATE TABLE treasury.transaction (
-    id uuid DEFAULT platform.uuid_v7() NOT NULL,
-    number text,
-    branch_id uuid NOT NULL,
-    purpose text NOT NULL,
-    from_account_id uuid,
-    to_account_id uuid,
-    party_type text,
-    party_id uuid,
-    expense_account_code text,
-    amount platform.money NOT NULL,
-    shift_id uuid,
-    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
-    status text DEFAULT 'draft'::text NOT NULL,
-    entry_id uuid,
-    client_event_id text,
-    ref_no text,
-    note text,
-    created_by uuid,
-    CONSTRAINT expense_needs_account CHECK (((purpose <> 'expense'::text) OR (expense_account_code IS NOT NULL))),
-    CONSTRAINT party_required CHECK (((purpose <> ALL (ARRAY['supplier_payment'::text, 'customer_receipt'::text])) OR (party_id IS NOT NULL))),
-    CONSTRAINT transaction_amount_check CHECK (((amount)::numeric > (0)::numeric)),
-    CONSTRAINT transaction_direction_shape CHECK ((((purpose = 'transfer'::text) AND (from_account_id IS NOT NULL) AND (to_account_id IS NOT NULL) AND (from_account_id <> to_account_id)) OR ((purpose = ANY (ARRAY['supplier_payment'::text, 'expense'::text])) AND (from_account_id IS NOT NULL) AND (to_account_id IS NULL)) OR ((purpose = ANY (ARRAY['customer_receipt'::text, 'capital'::text])) AND (to_account_id IS NOT NULL) AND (from_account_id IS NULL)))),
-    CONSTRAINT transaction_party_type_check CHECK ((party_type = ANY (ARRAY['supplier'::text, 'customer'::text, 'user'::text, 'other'::text]))),
-    CONSTRAINT transaction_purpose_check CHECK ((purpose = ANY (ARRAY['supplier_payment'::text, 'customer_receipt'::text, 'expense'::text, 'capital'::text, 'transfer'::text]))),
-    CONSTRAINT transaction_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'posted'::text, 'cancelled'::text])))
-);
 
 
 --
@@ -16105,6 +16273,14 @@ ALTER TABLE ONLY treasury.payment
 
 
 --
+-- Name: receipt_allocation receipt_allocation_pkey; Type: CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.receipt_allocation
+    ADD CONSTRAINT receipt_allocation_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: settlement settlement_branch_id_number_key; Type: CONSTRAINT; Schema: treasury; Owner: -
 --
 
@@ -16782,6 +16958,20 @@ CREATE INDEX payment_status_idx ON treasury.payment USING btree (status) WHERE (
 
 
 --
+-- Name: receipt_allocation_sale; Type: INDEX; Schema: treasury; Owner: -
+--
+
+CREATE INDEX receipt_allocation_sale ON treasury.receipt_allocation USING btree (invoice_id);
+
+
+--
+-- Name: receipt_allocation_source; Type: INDEX; Schema: treasury; Owner: -
+--
+
+CREATE INDEX receipt_allocation_source ON treasury.receipt_allocation USING btree (receipt_id);
+
+
+--
 -- Name: transaction_branch_id_occurred_at_idx; Type: INDEX; Schema: treasury; Owner: -
 --
 
@@ -17115,6 +17305,13 @@ CREATE TRIGGER assert_postable_account_t BEFORE INSERT ON ledger.journal_line FO
 --
 
 CREATE CONSTRAINT TRIGGER entry_balanced AFTER INSERT OR DELETE OR UPDATE ON ledger.journal_line DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ledger.assert_entry_balanced();
+
+
+--
+-- Name: journal_entry linked_reversal_guard; Type: TRIGGER; Schema: ledger; Owner: -
+--
+
+CREATE TRIGGER linked_reversal_guard BEFORE INSERT OR UPDATE OF reverses_id ON ledger.journal_entry FOR EACH ROW WHEN ((new.reverses_id IS NOT NULL)) EXECUTE FUNCTION treasury.guard_allocated_receipt();
 
 
 --
@@ -17594,6 +17791,13 @@ CREATE TRIGGER invoice_payment_activity AFTER INSERT OR UPDATE ON treasury.payme
 
 
 --
+-- Name: transaction linked_receipt_guard; Type: TRIGGER; Schema: treasury; Owner: -
+--
+
+CREATE TRIGGER linked_receipt_guard BEFORE UPDATE OF status, amount, party_id, party_type, purpose, branch_id, to_account_id, entry_id ON treasury.transaction FOR EACH ROW EXECUTE FUNCTION treasury.guard_allocated_receipt();
+
+
+--
 -- Name: payment payment_fill_terminal; Type: TRIGGER; Schema: treasury; Owner: -
 --
 
@@ -17668,6 +17872,13 @@ CREATE TRIGGER used_charge_account_branch_t BEFORE UPDATE OF branch_id ON treasu
 --
 
 CREATE TRIGGER used_transaction_account_branch_t BEFORE UPDATE OF branch_id ON treasury.account FOR EACH ROW EXECUTE FUNCTION treasury.guard_used_transaction_account_branch();
+
+
+--
+-- Name: receipt_allocation validate_receipt_allocation; Type: TRIGGER; Schema: treasury; Owner: -
+--
+
+CREATE TRIGGER validate_receipt_allocation BEFORE INSERT OR DELETE OR UPDATE ON treasury.receipt_allocation FOR EACH ROW EXECUTE FUNCTION treasury.check_receipt_allocation();
 
 
 --
@@ -19372,6 +19583,30 @@ ALTER TABLE ONLY treasury.payment
 
 ALTER TABLE ONLY treasury.payment
     ADD CONSTRAINT payment_shift_id_fkey FOREIGN KEY (shift_id) REFERENCES sales.cash_shift(id);
+
+
+--
+-- Name: receipt_allocation receipt_allocation_actor_id_fkey; Type: FK CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.receipt_allocation
+    ADD CONSTRAINT receipt_allocation_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: receipt_allocation receipt_allocation_invoice_id_fkey; Type: FK CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.receipt_allocation
+    ADD CONSTRAINT receipt_allocation_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES sales.invoice(id);
+
+
+--
+-- Name: receipt_allocation receipt_allocation_receipt_id_fkey; Type: FK CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.receipt_allocation
+    ADD CONSTRAINT receipt_allocation_receipt_id_fkey FOREIGN KEY (receipt_id) REFERENCES treasury.transaction(id);
 
 
 --
