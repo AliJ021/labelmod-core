@@ -58,6 +58,10 @@ export function registerPostingRoutes(app: FastifyInstance, deps: PostingRouteDe
     const s = session(req);
     await requireForSession(db, s, "cost.view");
     const scope = await branchesOf(db, s.userId);
+    const query = z.object({
+      batch: uuid.optional(), page: z.coerce.number().int().min(0).max(10000).default(0),
+    }).parse(req.query);
+    if (query.batch) return batches.pendingInvoices(scope, query.batch, query.page);
     return { rows: unpostedToJson(await batches.unposted(scope)) };
   });
 

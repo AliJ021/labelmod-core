@@ -920,6 +920,15 @@ describe("یک روز کامل فروشگاه", { skip, timeout: 300_000 }, () =
       `پیش از بستن، درآمد سایت باید ثبت‌نشده باشد: ${unposted.body}`,
     );
 
+    const pending = unposted.json().rows.find((r: { channel: string }) => r.channel === "web");
+    assert.ok(pending.firstDay && pending.lastDay);
+    const details = await call("GET", `/posting-batches/unposted?batch=${pending.batchId}`, admin);
+    assert.equal(details.statusCode, 200, details.body);
+    assert.equal(details.json().invoices.length, Math.min(50, pending.invoiceCount));
+    assert.equal(details.json().invoices[0].day, pending.firstDay);
+    assert.equal(typeof details.json().invoices[0].amount, "string");
+    assert.deepEqual(Object.keys(details.json().invoices[0]).sort(), ["amount", "day", "number"]);
+
     const date = await sql<{ d: string }>`
       SELECT platform.business_date()::text AS d`.execute(handle.db);
     const closed = await call("POST", "/posting-batches/close-channel-day", admin, {

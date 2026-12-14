@@ -40,17 +40,29 @@ export interface AttentionItem {
  */
 export function attentionItems(rows: readonly UnpostedRow[], today: string, mayClose: boolean, posHref: string | null): AttentionItem[] {
   const items = rows.map((r): AttentionItem => {
-    const isToday = r.businessDate === today;
+    const historical = r.batchKind === "shift" && r.firstDay && (r.firstDay !== r.businessDate || r.lastDay !== r.firstDay);
+    const isToday = r.businessDate === today && !historical && !r.review;
     const title = `${formatCount(r.invoiceCount)} فاکتور ${channelLabel(r.channel)} در ${formatJalali(r.businessDate)} هنوز به دفتر نرفته`;
     // یادداشت «چرا دکمه‌ای نیست» یک تعریف دارد: `periodNote` (test/posting.test.ts).
     const note = periodNote(r, today, mayClose) ?? null;
     if (r.batchKind !== "channel_day") {
-      // دورهٔ شیفت: با شمارش و بستن کشو بسته می‌شود، نه از داشبورد.
+      if (historical || r.review) {
+        const when = r.firstDay && r.lastDay && r.firstDay !== r.lastDay
+          ? `از ${formatJalali(r.firstDay)} تا ${formatJalali(r.lastDay)}` : formatJalali(r.firstDay ?? r.businessDate);
+        return {
+          key: r.batchId, tone: "attention", row: r,
+          title: `${formatCount(r.invoiceCount)} فاکتور ${channelLabel(r.channel)} ${when} هنوز به دفتر نرفته`,
+          cause: historical
+            ? "تاریخ فروش‌ها با شروع شیفت متفاوت است. حسابدار باید اسناد هر روز را جداگانه بررسی کند."
+            : r.review!,
+          action: null, note: historical ? (r.review ?? null) : null,
+        };
+      }
       const link = !isToday && posHref ? { kind: "link" as const, href: posHref, label: "رفتن به صندوق" } : null;
       return {
         key: r.batchId, tone: isToday ? "info" : "attention", row: r, title,
         cause: isToday
-          ? "فاکتورهای شیفت باز صندوق؛ با شمارش کشو و بستن شیفت به دفتر می‌روند. کاری لازم نیست."
+          ? "فروش‌های قطعی در پایان شیفت ثبت می‌شوند. برای ثبت امروز فعلاً کاری لازم نیست."
           : "شیفت صندوقِ این فاکتورها هنوز بسته نشده؛ تا صندوق‌دار کشو را نشمارد و شیفت را نبندد، فروش و بهای تمام‌شده‌شان در دفتر نیست.",
         action: link, note: link ? null : note,
       };
