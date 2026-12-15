@@ -11,6 +11,9 @@ import { loginWithMfa } from "./helpers/login-with-mfa.ts";
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { sql } from "kysely";
+import pg from "pg";
+import { readFile } from "node:fs/promises";
+import { financialProof, compareProof } from "../src/operations/restore-checks.ts";
 import type { FastifyInstance } from "fastify";
 import { createDb, type DbHandle } from "../src/db/client.ts";
 import { createDisposableDb, type DisposableDb } from "./helpers/disposable-db.ts";
@@ -1169,6 +1172,12 @@ describe("خزانه و چک", { skip }, () => {
         (SELECT to_jsonb(c) FROM sales.cash_shift c WHERE id=${shift}::uuid) drawer`.execute(handle.db)).rows[0]!;
     const manual = (refNo:string)=>post("/treasury/transactions",{purpose:"transfer",branchId:BRANCH,
       fromAccountId:"00000000-0000-7000-8000-000000000205",toAccountId:bank.id,amount:"250000",refNo});
+    const receive=(refNo:string)=>post("/treasury/transactions",{
+      branchId:BRANCH,partyType:"customer",partyId:customerId,purpose:"customer_receipt",
+      toAccountId:bank.id,amount:"80000000",refNo,
+    });
+    const paid=await receive("D-٤۵۶");
+    assert.equal(paid.statusCode,201,paid.body);
     const prior=await manual("P-۱۲۳");
     assert.equal(prior.statusCode,201,prior.body);
     const before=await snapshot();
@@ -1190,6 +1199,9 @@ describe("خزانه و چک", { skip }, () => {
     assert.equal((await post(url+"/"+legacy+"/confirm",payload)).statusCode,409);
     assert.equal((await post(confirm,payload,crypto.randomUUID(),await loginAs(cashier))).statusCode,403);
     assert.equal((await post(confirm,{...payload,reference:"p123"})).statusCode,409);
+    assert.equal((await post(confirm,{...payload,reference:"d456"})).statusCode,409);
+    assert.equal((await manual("d456")).statusCode,409);
+    assert.equal((await receive("p123")).statusCode,409);
     assert.equal((await post(confirm,{...payload,amount:"100000001"})).statusCode,409);
     assert.equal((await post(confirm,{...payload,on:"2026-08-01"})).statusCode,409);
     assert.deepEqual(await snapshot(),before);
@@ -1198,6 +1210,7 @@ describe("خزانه و چک", { skip }, () => {
     assert.deepEqual(trials.map(r=>r.json().replayed).sort(),[false,true],trials.map(r=>r.body).join(" "));
     const partial={...before,entries:before.entries+1,balance:String(BigInt(before.balance)+80000000n)};
     assert.equal((await manual("abc123")).statusCode,409);
+    assert.equal((await receive("ABC-۱۲۳")).statusCode,409);
     assert.deepEqual(await snapshot(),partial);
     assert.equal((await listing()).find(r=>r.id===batch.id)!.remaining,"20000000");
     const rest={...payload,remaining:"20000000",amount:"20000000",reference:"abc123"};
@@ -1212,6 +1225,13 @@ describe("خزانه و چک", { skip }, () => {
     assert.equal(done.status,"posted");
     assert.equal(done.deposits.length,2);
     assert.deepEqual(await snapshot(),{...before,entries:before.entries+2,balance:String(BigInt(before.balance)+100000000n)});
+    // Distinct requests through two screens must never book the same bank event twice.
+    const competing=await Promise.all([manual("R-۱۲۳"),receive("r123")]);
+    assert.deepEqual(competing.map(r=>r.statusCode).sort(),[201,409],competing.map(r=>r.body).join(" "));
+    const final=await snapshot();
+    assert.equal(final.entries,before.entries+3);
+    const winner=competing[0].statusCode===201?250000n:80000000n;
+    assert.equal(BigInt(final.balance),BigInt(before.balance)+100000000n+winner);
   });
 
   test("پروندهٔ چک به جایگاهش در فهرست وابسته نیست", async () => {
@@ -1261,7 +1281,7 @@ describe("خزانه و چک", { skip }, () => {
       app.inject({method:"POST",url,...session,remoteAddress:"10.9.1.50",headers:{...session.headers,"idempotency-key":key},payload});
     const tx = "/treasury/transactions";
     const base = {branchId:BRANCH,partyType:"customer",partyId:customerId,purpose:"customer_receipt",toAccountId:bank.id};
-    const old = await post(tx,{...base,amount:"6000000",refNo:"old"});
+    const old = await post(tx,{...base,amount:"6000000",refNo:"۱۲۳۴۵۶"});
     assert.equal(old.statusCode,201,old.body);
     const url = `/treasury/customer-receipts/${old.json().id}/allocate`;
     const detail = async (id:string) => {
@@ -1282,6 +1302,27 @@ describe("خزانه و چک", { skip }, () => {
     assert.equal((await post(url,{...body,customerId:crypto.randomUUID()})).statusCode,409);
     assert.equal((await post(url,{...body,allocations:body.allocations.map(item=>({...item,amount:"4000000"}))})).statusCode,409);
     assert.equal(await detail(first),"4000000");
+    for (const refNo of ["123456","١٢٣-٤٥٦","۱۲۳۴۵۶"]) {
+      const duplicate=await post(tx,{...base,refNo,amount:"6000000",allocations:[
+        {invoiceId:first,expectedDue:"4000000",amount:"4000000"},
+        {invoiceId:second,expectedDue:"4000000",amount:"2000000"},
+      ]});
+      assert.equal(duplicate.statusCode,409,duplicate.body);
+      assert.match(duplicate.body,/ماندهٔ قابل تخصیص ۶٬۰۰۰٬۰۰۰ ریال/);
+      assert.equal(await detail(first),"4000000");
+      assert.deepEqual(await snapshot(),before);
+    }
+    const proof=async(legacy=false)=>{
+      const client=new pg.Client({connectionString:disposable!.ownerUrl});
+      await client.connect();
+      try {
+        await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        return await financialProof(client,legacy);
+      } finally { await client.end(); }
+    };
+    const unallocated=await proof();
+    assert.equal(unallocated.version,2);
+    const oldManifest=await proof(true);
     const key = crypto.randomUUID();
     const results = await Promise.all([post(url,body,key),post(url,body,key)]);
     assert.deepEqual(results.map(r=>r.statusCode),[200,200],results.map(r=>r.body).join(" "));
@@ -1296,10 +1337,26 @@ describe("خزانه و چک", { skip }, () => {
     const race = await Promise.all([post(url,pending),post(url,pending)]);
     assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,409]);
     assert.deepEqual(await snapshot(),before);
+    const allocated=await proof();
+    compareProof(oldManifest,await proof(true));
+    assert.equal(allocated.ledger,unallocated.ledger);
+    assert.notEqual(allocated.accounts,unallocated.accounts);
+    assert.throws(()=>compareProof(unallocated,allocated),/حساب/);
+    await handle.db.transaction().execute(async trx=>{
+      await sql`SELECT platform.set_actor(${ids.admin}::uuid)`.execute(trx);
+      await sql`SELECT platform.set_setting(key,'true'::jsonb,'test',platform.current_actor())
+        FROM platform.setting WHERE key IN ('notify.invoice_sms','notify.sms_enabled')`.execute(trx);
+      for (const id of [first,second]) {
+        const blocked=id===first ? null : "فاکتور کامل تسویه نشده است";
+        const decision=await sql`SELECT platform.receipt_sms_block(i) sms,platform.receipt_sms_block(i,true) hook
+          FROM sales.invoice i WHERE id=${id}::uuid`.execute(trx);
+        assert.deepEqual(decision.rows,[{sms:blocked,hook:blocked}]);
+      }
+    });
     const fresh = {...base,amount:"2000000",refNo:"fresh",allocations:[{invoiceId:second,expectedDue:"2000000",amount:"2000000"}]};
     assert.equal((await post(tx,{...fresh,amount:"1000000"})).statusCode,409);
     assert.equal((await post(tx,{...fresh,allocations:pending.allocations})).statusCode,409);
-    assert.equal((await post(tx,{...fresh,refNo:"old"})).statusCode,409);
+    assert.equal((await post(tx,{...fresh,refNo:"123456"})).statusCode,409);
     assert.equal((await post(tx,{...fresh,allocations:[{...fresh.allocations[0],amount:"abc"}]})).statusCode,400);
     assert.deepEqual(await snapshot(),before);
     const freshKey = crypto.randomUUID();
@@ -1326,5 +1383,45 @@ describe("خزانه و چک", { skip }, () => {
       FROM sales.return_account_preview(${first}::uuid,
         (SELECT jsonb_agg(jsonb_build_object('invoiceLineId',id,'qty',1)) FROM sales.invoice_line WHERE invoice_id=${first}::uuid),NULL)`.execute(handle.db);
     assert.deepEqual(preview.rows[0],{outstanding:"0",max_refund:"4000000"});
+  });
+
+  test("ارتقای سبد با بیعانه، آخرین کالا را بدون جابه‌جایی فیزیکی نگه می‌دارد", async () => {
+    const migration = await readFile(new URL("../../../db/migrations/162_checkout_reconciliation.sql", import.meta.url), "utf8");
+    // Run the actual data step twice against pre-hold drafts, rolling everything back.
+    const backfill = migration.match(/LOCK TABLE sales\.invoice[^;]+;\s*INSERT INTO sales\.checkout_hold[^;]+;/)?.[0];
+    assert.ok(backfill);
+    const client = new pg.Client({connectionString:disposable!.ownerUrl});
+    await client.connect();
+    try {
+      await client.query("BEGIN");
+      const actor = ids.admin;
+      await client.query("SELECT platform.set_actor($1)",[actor]);
+      const wh = "00000000-0000-7000-8000-000000000101";
+      const sku = (await client.query(`WITH p AS (INSERT INTO catalog.product(code,name_internal)
+        VALUES ($1,'سبد قدیمی') RETURNING id)
+        INSERT INTO catalog.variation(product_id,sku,color,size) SELECT id,$1,'سبز','M' FROM p RETURNING id`,
+        ["L"+suffix])).rows[0].id;
+      await client.query("SELECT inventory.apply_movement($1,$2,1,'opening',NULL,NULL,$3,700000)",[sku,wh,actor]);
+      const cart = async () => {
+        const id = (await client.query(`INSERT INTO sales.invoice(branch_id,warehouse_id,channel,created_by)
+          VALUES($1,$2,'pos',$3) RETURNING id`,[BRANCH,wh,actor])).rows[0].id;
+        await client.query(`INSERT INTO sales.invoice_line(invoice_id,line_no,variation_id,qty,unit_price,net_amount)
+          VALUES($1,1,$2,1,1000000,1000000)`,[id,sku]);
+        return id;
+      };
+      const paid = await cart(), rival = await cart();
+      await client.query("INSERT INTO treasury.payment(invoice_id,method_code,amount) VALUES($1,'cash',600000)",[paid]);
+      await client.query(backfill);
+      await client.query(backfill);
+      await client.query("SELECT sales.expire_checkout_holds()");
+      const holds = await client.query(`SELECT h.invoice_id,h.state,h.expires_at,b.on_hand::int,b.reserved::int
+        FROM sales.checkout_hold h JOIN inventory.stock_balance b ON b.variation_id=$1
+        WHERE h.invoice_id IN ($2,$3)`,[sku,paid,rival]);
+      assert.deepEqual(holds.rows,[{invoice_id:paid,state:"active",expires_at:null,on_hand:1,reserved:1}]);
+      await assert.rejects(client.query("SELECT sales.prepare_checkout($1,'pay')",[rival]),/موجودی قابل فروش کافی نیست/);
+    } finally {
+      await client.query("ROLLBACK");
+      await client.end();
+    }
   });
 });

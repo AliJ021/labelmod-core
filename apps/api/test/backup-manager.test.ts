@@ -101,6 +101,7 @@ test("only one recovery is allowed and an uncertain writer restart cannot be rol
 test("each financial group must match independently and failures disclose only the category",()=>{
   const proof:FinancialProof={invoices:"a",stock:"b",accounts:"c",ledger:"d"};
   compareProof(proof,{...proof});
+  assert.throws(()=>compareProof({...proof,version:2},proof),/نسخه/);
   for(const [key,label] of Object.entries({invoices:/فاکتور/,stock:/موجودی/,accounts:/حساب/,ledger:/اسناد/})) {
     assert.throws(()=>compareProof(proof,{...proof,[key]:"changed"}),label);
   }

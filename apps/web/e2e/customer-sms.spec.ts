@@ -102,6 +102,7 @@ test("invoice shows why SMS was skipped, distinguishes acceptance from delivery"
   await page.goto("/?page=invoices&invoices.id=test");
   const receipt=page.getByRole("region",{name:"وضعیت پیامک رسید"});
   await expect(receipt).toContainText("ارسال نشد");
+  await expect(receipt).toContainText("علت در زمان بررسی ارسال");
   await expect(receipt).toContainText("ارسال پیامک فروشگاه خاموش است");
   api.defaults[key]={invoice,payments:[],smsReceipt:{state:"accepted",provider:"melipayamak",reference:"456123"}};
   await page.reload();

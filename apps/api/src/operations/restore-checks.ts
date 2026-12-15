@@ -39,21 +39,30 @@ export function failureMessage(phase:RestorePhase,error:unknown) {
 
 // Fixed, internal table list. Stream bounded batches of ordered row hashes. No business data
 // is included in the manifest. The source transaction is the same snapshot used by pg_dump.
-const groups = {
+const legacyGroups = {
   invoices:["sales.invoice","sales.invoice_line","sales.sale_return","sales.sale_return_line","sales.exchange"],
   stock:["inventory.stock_balance","inventory.stock_movement"],
   accounts:["treasury.account_balance","treasury.payment","treasury.transaction"],
   ledger:["ledger.journal_entry","ledger.journal_line"],
 } as const;
-export type FinancialProof = Record<keyof typeof groups,string>;
-export async function financialProof(client:pg.Client):Promise<FinancialProof> {
-  const proof={} as FinancialProof;
+const currentGroups = {
+  invoices:[...legacyGroups.invoices,"sales.invoice_review","sales.checkout_hold"],
+  stock:[...legacyGroups.stock,"inventory.stock_reservation"],
+  accounts:[...legacyGroups.accounts,"treasury.receipt_allocation","treasury.bank_deposit","treasury.settlement"],
+  ledger:legacyGroups.ledger,
+} as const;
+type Group = keyof typeof currentGroups;
+export type FinancialProof = Record<Group,string> & {version?:2};
+export async function financialProof(client:pg.Client,legacy=false):Promise<FinancialProof> {
+  const groups=legacy?legacyGroups:currentGroups;
+  const proof=(legacy?{}:{version:2}) as FinancialProof;
   await client.query("SET LOCAL TIME ZONE 'UTC'; SET LOCAL DateStyle='ISO, YMD'; SET LOCAL IntervalStyle='postgres'");
-  for(const key of Object.keys(groups) as (keyof FinancialProof)[]) {
+  for(const key of Object.keys(groups) as Group[]) {
     const hash=createHash("sha256");
     for(const table of groups[key]) {
       hash.update(table+"\n");
-      const order=table==="inventory.stock_balance"?"variation_id,warehouse_id":"id";
+      const order=table==="inventory.stock_balance"?"variation_id,warehouse_id"
+        : table==="sales.invoice_review" || table==="sales.checkout_hold"?"invoice_id":"id";
       await client.query(`DECLARE proof_rows NO SCROLL CURSOR FOR
         SELECT encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') AS digest
         FROM ${table} t ORDER BY ${order}`);
@@ -69,7 +78,9 @@ export async function financialProof(client:pg.Client):Promise<FinancialProof> {
   return proof;
 }
 export function compareProof(expected:FinancialProof,actual:FinancialProof) {
-  for(const key of Object.keys(groups) as (keyof FinancialProof)[]) {
+  if(expected.version!==actual.version) throw new RestoreCheckError("version");
+  const groups=currentGroups;
+  for(const key of Object.keys(groups) as Group[]) {
     if(expected[key]!==actual[key]) throw new RestoreCheckError(key);
   }
 }

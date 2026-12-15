@@ -90,14 +90,19 @@ export class PostgresBackupDriver implements RestoreDriver {
       }catch(error){await client.query("ROLLBACK");throw error;}
       await this.checkFinancial(client);
       const proof=await this.readProof(client);
-      if(backup.financialProof) compareProof(backup.financialProof,proof);
+      // An older signed manifest covers fewer tables. Verify its original groups but
+      // retain the complete staged proof for the swap. Schema compatibility still applies.
+      if(backup.financialProof) {
+        const source=backup.financialProof;
+        compareProof(source,source.version===undefined ? await this.readProof(client,true) : proof);
+      }
       job.financialProof=proof;
     });
   }
-  private async readProof(client:pg.Client) {
+  private async readProof(client:pg.Client,legacy=false) {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     try {
-      const result=await financialProof(client);
+      const result=await financialProof(client,legacy);
       await client.query("COMMIT");
       return result;
     } catch(error) {await client.query("ROLLBACK");throw error;}

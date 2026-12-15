@@ -534,9 +534,22 @@ export function registerTreasuryRoutes(
       run: async (trx) => {
         if (body.purpose === "customer_receipt" && body.refNo) {
           await sql`SELECT id FROM treasury.account WHERE id=${body.toAccountId}::uuid FOR UPDATE`.execute(trx);
-          const prior = await sql`SELECT id FROM treasury.transaction WHERE purpose='customer_receipt' AND status='posted'
-            AND to_account_id=${body.toAccountId}::uuid AND ref_no=${body.refNo} LIMIT 1`.execute(trx);
-          if (prior.rows.length) throw new TreasuryError("duplicate_receipt","این شماره پیگیری قبلاً ثبت شده است. دریافت قبلی را انتخاب کنید.");
+          const prior = await sql<{number:string|null; available:string|null}>`
+            SELECT r.number,r.available::text FROM treasury.transaction t
+            LEFT JOIN treasury.customer_receipt_source r ON r.id=t.id AND r.branch_id=${body.branchId}::uuid
+              AND r.party_id=${body.allocations ? body.partyId : null}::uuid
+            WHERE t.purpose='customer_receipt' AND t.status='posted'
+              AND t.to_account_id=${body.toAccountId}::uuid
+              AND treasury.deposit_reference(t.ref_no)=treasury.deposit_reference(${body.refNo})
+            ORDER BY r.available DESC NULLS LAST,t.id LIMIT 1`.execute(trx);
+          const match = prior.rows[0];
+          if (match) {
+            // Only allocation requests passed report.view. Never disclose another customer's receipt.
+            const detail = match.number && match.available !== null
+              ? `رسید ${match.number} با ماندهٔ قابل تخصیص ${BigInt(match.available).toLocaleString("fa-IR")} ریال قبلاً ثبت شده است.`
+              : "این شماره پیگیری قبلاً برای این حساب ثبت شده است.";
+            throw new TreasuryError("duplicate_receipt",detail+" دریافت‌های قبلی را بررسی کنید.");
+          }
         }
         const id = await treasury.createAndPostIn(trx, {
           ...input,

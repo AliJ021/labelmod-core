@@ -312,7 +312,7 @@ function ReceiptStatus({ receipt }: { receipt: InvoiceSms }) {
   };
   return <section className="solid pad stack" aria-label="وضعیت پیامک رسید">
     <strong>پیامک رسید · {labels[receipt.state] ?? "وضعیت مشخص نیست"}</strong>
-    {receipt.reason && <span>{receipt.reason}</span>}
+    {receipt.reason && <span>{receipt.state === "skipped" && "علت در زمان بررسی ارسال · "}{receipt.reason}</span>}
     {receipt.provider && providers[receipt.provider] && <span>{providers[receipt.provider]}</span>}
     {receipt.reference && <span>شمارهٔ پیگیری <bdi dir="ltr">{receipt.reference}</bdi></span>}
     {receipt.state === "accepted" && <small>تحویل به گوشی هنوز تأیید نشده است.</small>}
