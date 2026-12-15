@@ -39,6 +39,7 @@ import { formatQty } from "../lib/format.ts";
  */
 import { useCallback, useEffect, useState } from "react";
 import { Solid } from "../components/Glass.tsx";
+import { BankDeposits } from "../components/BankDeposits.tsx";
 import { TreasuryBalances } from "../components/TreasuryBalances.tsx";
 import { TreasuryDesk, TreasuryTerminals } from "../components/TreasuryDesk.tsx";
 import { ApiError } from "../lib/api.ts";
@@ -73,9 +74,10 @@ const TABS = [
   { key: "cash", label: "حرکت پول" },
   { key: "cheques", label: "چک‌ها" },
   { key: "due", label: "سررسیدها" },
+  { key: "deposits", label: "تطبیق واریزی بانک" },
 ] as const;
 /** آیکون تزئینی زبانه‌ها (طرح ۱۰). */
-const TAB_ITEMS = TABS.map(t => ({ ...t, icon: <Icon name={t.key === "cash" ? "wallet" : t.key === "cheques" ? "doc" : "calendar"} size="sm" /> }));
+const TAB_ITEMS = TABS.map(t => ({ ...t, icon: <Icon name={t.key === "cash" || t.key === "deposits" ? "wallet" : t.key === "cheques" ? "doc" : "calendar"} size="sm" /> }));
 
 
 function message(err: unknown): string {
@@ -124,7 +126,7 @@ export function Treasury({ access }: { access: NavAccess }) {
       <TabList hrefFor={key => routeUrl("treasury", key)} id={tabsId} items={TAB_ITEMS} value={tab} onChange={setTab} label="بخش‌های خزانه" />
       <TabPanels id={tabsId} items={TABS} value={tab} className="stack section-stack">
 
-      {tab === "cash" ? <CashMoves matchReceipts={matchReceipts} /> : tab === "cheques" ? <Cheques /> : <DueList />}
+      {tab === "cash" ? <CashMoves matchReceipts={matchReceipts} /> : tab === "cheques" ? <Cheques /> : tab === "deposits" ? <BankDeposits /> : <DueList />}
       </TabPanels>
     </div>
   );

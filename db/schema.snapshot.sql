@@ -4496,7 +4496,8 @@ CREATE FUNCTION platform.health_alerts() RETURNS TABLE(code text, severity text,
             JOIN treasury.payment_method m ON m.code = p.method_code
             LEFT JOIN treasury.account a ON a.id = p.account_id
            WHERE m.kind IN ('card_reader','gateway') AND p.status = 'succeeded'
-             AND p.settlement_id IS NULL) x
+             AND (p.settlement_id IS NULL OR EXISTS (SELECT FROM treasury.settlement st
+               WHERE st.id=p.settlement_id AND st.requires_deposit AND st.status='draft'))) x
    WHERE x.day < platform.business_date() - coalesce(x.sd, 0) - 2
 
   UNION ALL
@@ -10444,56 +10445,10 @@ END $$;
 CREATE FUNCTION treasury.auto_settle_due(p_user uuid, p_today date DEFAULT platform.business_date()) RETURNS TABLE(account_code text, period_from date, period_to date, settlement_id uuid, gross platform.money, fee platform.money, net platform.money, skipped text)
     LANGUAGE plpgsql
     AS $$
-DECLARE
-  a        treasury.account%ROWTYPE;
-  v_cutoff date;
-  v_from   date;
-  v_id     uuid;
-  s        treasury.settlement%ROWTYPE;
 BEGIN
-  IF p_user IS NULL THEN RAISE EXCEPTION 'تسویهٔ خودکار بدون کاربر عامل مجاز نیست'; END IF;
-  IF NOT coalesce((SELECT value::boolean FROM platform.setting WHERE key = 'treasury.auto_settlement'), false) THEN
-    RETURN;
+  IF coalesce((SELECT value::boolean FROM platform.setting WHERE key='treasury.auto_settlement'),false) THEN
+    RETURN QUERY SELECT * FROM treasury.prepare_deposits(p_user,p_today,NULL);
   END IF;
-  -- دو اجرای هم‌زمان (زمان‌بند و دستی) یک پایانه را دو بار نمی‌سنجند.
-  PERFORM pg_advisory_xact_lock(hashtextextended('treasury.auto_settle_due', 0));
-
-  FOR a IN SELECT * FROM treasury.account
-            WHERE is_active AND kind IN ('card_terminal','gateway') AND settlement_account_id IS NOT NULL
-            ORDER BY code
-  LOOP
-    account_code := a.code; period_from := NULL; period_to := NULL; settlement_id := NULL;
-    gross := NULL; fee := NULL; net := NULL; skipped := NULL;
-
-    IF a.branch_id IS NULL THEN
-      skipped := 'پایانهٔ مشترک میان شعبه‌ها خودکار تسویه نمی‌شود';
-      RETURN NEXT; CONTINUE;
-    END IF;
-
-    -- فقط روزهای کامل‌شده‌ای که موعد واریزشان رسیده.
-    v_cutoff := least(p_today - a.settlement_days, p_today - 1);
-    SELECT min(platform.business_date(p.occurred_at)) INTO v_from
-      FROM treasury.payment p
-     WHERE p.account_id = a.id AND p.direction IN ('in','out') AND p.status = 'succeeded'
-       AND p.settlement_id IS NULL AND platform.business_date(p.occurred_at) <= v_cutoff;
-    IF v_from IS NULL THEN CONTINUE; END IF;   -- چیزی برای تسویه نیست
-    period_from := v_from; period_to := v_cutoff;
-
-    BEGIN
-      INSERT INTO treasury.settlement
-        (branch_id, source_account_id, bank_account_id, period_from, period_to, occurred_at, note, created_by)
-      VALUES (a.branch_id, a.id, a.settlement_account_id, v_from, v_cutoff,
-              platform.business_day_start(v_cutoff + a.settlement_days),
-              'تسویهٔ خودکار با کارمزد قراردادی', p_user)
-      RETURNING id INTO v_id;
-      PERFORM treasury.post_settlement(v_id, p_user);
-      SELECT * INTO s FROM treasury.settlement WHERE id = v_id;
-      settlement_id := v_id; gross := s.gross_amount; fee := s.fee_amount; net := s.net_amount;
-    EXCEPTION WHEN others THEN
-      skipped := SQLERRM;
-    END;
-    RETURN NEXT;
-  END LOOP;
 END $$;
 
 
@@ -10501,7 +10456,7 @@ END $$;
 -- Name: FUNCTION auto_settle_due(p_user uuid, p_today date); Type: COMMENT; Schema: treasury; Owner: -
 --
 
-COMMENT ON FUNCTION treasury.auto_settle_due(p_user uuid, p_today date) IS 'تسویهٔ خودکار پایانه‌ها با کارمزد قراردادی؛ هر پایانه یک برگ برای همهٔ روزهای سررسیده';
+COMMENT ON FUNCTION treasury.auto_settle_due(p_user uuid, p_today date) IS 'محاسبهٔ سررسیدها بدون افزایش بانک تا تأیید واریز';
 
 
 --
@@ -10529,6 +10484,23 @@ END $$;
 
 
 --
+-- Name: check_transfer_reference(); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.check_transfer_reference() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  PERFORM FROM treasury.account WHERE id=NEW.to_account_id AND kind='bank' FOR UPDATE;
+  IF FOUND AND EXISTS (SELECT FROM treasury.bank_deposit d WHERE d.bank_id=NEW.to_account_id
+      AND d.bank_ref=treasury.deposit_reference(NEW.ref_no)) THEN
+    RAISE EXCEPTION 'این واریز قبلاً در تطبیق بانک ثبت شده است.';
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: cheque_event_immutable(); Type: FUNCTION; Schema: treasury; Owner: -
 --
 
@@ -10538,6 +10510,109 @@ CREATE FUNCTION treasury.cheque_event_immutable() RETURNS trigger
 BEGIN
   RAISE EXCEPTION 'رویداد چک قابل تغییر یا حذف نیست. اصلاح فقط با رویداد بعدی.';
 END $$;
+
+
+--
+-- Name: confirm_deposit(uuid, uuid, numeric, numeric, text, date, uuid); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.confirm_deposit(p_id uuid, p_branch uuid, p_remaining numeric, p_amount numeric, p_ref text, p_on date, p_actor uuid) RETURNS uuid
+    LANGUAGE plpgsql
+    AS $_$
+DECLARE
+  s treasury.settlement%ROWTYPE;
+  src treasury.account%ROWTYPE;
+  bank treasury.account%ROWTYPE;
+  paid numeric;
+  charge numeric;
+  total numeric;
+  entry uuid;
+  deposit uuid:=platform.uuid_v7();
+  reference text;
+  doc text;
+  fy smallint;
+BEGIN
+  IF p_actor IS NULL OR p_actor IS DISTINCT FROM platform.current_actor() THEN
+    RAISE EXCEPTION 'ثبت‌کنندهٔ واریز معتبر نیست.';
+  END IF;
+  SELECT * INTO s FROM treasury.settlement WHERE id=p_id AND branch_id=p_branch AND requires_deposit FOR UPDATE;
+  IF NOT FOUND OR s.status<>'draft' OR s.entry_id IS NOT NULL THEN
+    RAISE EXCEPTION 'این دوره باز نیست. فهرست را تازه کنید.';
+  END IF;
+  SELECT * INTO src FROM treasury.account WHERE id=s.source_account_id FOR SHARE;
+  SELECT * INTO bank FROM treasury.account WHERE id=s.bank_account_id FOR UPDATE;
+  IF src.branch_id IS DISTINCT FROM s.branch_id OR src.kind NOT IN ('card_terminal','gateway')
+     OR bank.kind<>'bank' OR (bank.branch_id IS NOT NULL AND bank.branch_id<>p_branch)
+     OR NOT bank.is_active OR src.ledger_account_code=bank.ledger_account_code THEN
+    RAISE EXCEPTION 'پایانه یا حساب مقصد معتبر نیست.';
+  END IF;
+  SELECT coalesce(sum(d.amount),0) INTO paid FROM treasury.bank_deposit d WHERE d.settlement_id=s.id;
+  IF paid IS DISTINCT FROM s.bank_reported_amount OR p_remaining IS DISTINCT FROM s.net_amount-paid THEN
+    RAISE EXCEPTION 'مانده تغییر کرده است. پیش از ثبت، واریزهای قبلی را بررسی کنید.';
+  END IF;
+  IF p_amount IS NULL OR p_amount<>trunc(p_amount) OR p_amount<=0 OR p_amount>p_remaining THEN
+    RAISE EXCEPTION 'مبلغ واریز باید مثبت و حداکثر برابر مانده باشد.';
+  END IF;
+  IF p_on IS NULL OR p_on<s.period_from OR p_on>platform.business_date() THEN
+    RAISE EXCEPTION 'تاریخ واریز نمی‌تواند قبل از شروع دوره یا در آینده باشد.';
+  END IF;
+  reference:=treasury.deposit_reference(p_ref);
+  IF reference IS NULL OR reference !~ '^[A-Z0-9]{1,60}$' THEN RAISE EXCEPTION 'شماره پیگیری بانکی معتبر نیست.'; END IF;
+  IF EXISTS (SELECT FROM treasury.transaction t WHERE t.purpose='transfer' AND t.status='posted'
+      AND t.to_account_id=bank.id AND treasury.deposit_reference(t.ref_no)=reference) THEN
+    RAISE EXCEPTION 'این شماره پیگیری قبلاً در انتقال خزانه ثبت شده است. گردش بانک را بررسی کنید.';
+  END IF;
+  IF EXISTS (SELECT FROM treasury.bank_deposit WHERE bank_id=bank.id AND bank_ref=reference) THEN
+    RAISE EXCEPTION 'این شماره پیگیری برای همین بانک قبلاً ثبت شده است.';
+  END IF;
+  PERFORM p.id FROM treasury.payment p WHERE p.settlement_id=s.id ORDER BY p.id FOR UPDATE;
+  IF EXISTS (SELECT FROM treasury.payment WHERE settlement_id=s.id AND platform.business_date(occurred_at)>p_on)
+     OR EXISTS (SELECT FROM treasury.bank_deposit WHERE settlement_id=s.id AND deposit_date>p_on) THEN
+    RAISE EXCEPTION 'تاریخ واریز پیش از آخرین پرداخت یا واریز این دوره است.';
+  END IF;
+  SELECT sum(CASE WHEN direction='in' THEN amount ELSE -amount END) INTO total
+    FROM treasury.payment WHERE settlement_id=s.id AND account_id=src.id AND status='succeeded';
+  IF total IS DISTINCT FROM s.gross_amount OR s.gross_amount<>s.net_amount+s.fee_amount OR EXISTS (
+      SELECT FROM treasury.payment WHERE settlement_id=s.id AND (status<>'succeeded' OR account_id IS DISTINCT FROM src.id)) THEN
+    RAISE EXCEPTION 'پرداخت‌های این دوره تغییر کرده‌اند. بررسی حسابداری لازم است.';
+  END IF;
+  charge:=CASE WHEN paid=0 THEN s.fee_amount ELSE 0 END;
+  doc:=s.number;
+  IF doc IS NULL THEN
+    SELECT id INTO fy FROM ledger.fiscal_year WHERE p_on BETWEEN starts_on AND ends_on;
+    IF fy IS NULL THEN RAISE EXCEPTION 'تاریخ واریز سال مالی ندارد.'; END IF;
+    doc:=platform.next_document_no(s.branch_id,'settlement',fy);
+  END IF;
+  entry:=ledger.post_entry('settlement',s.branch_id,p_on,'تطبیق واریز '||doc||' · '||reference,
+    jsonb_build_array(
+      jsonb_build_object('leg','bank','amount',p_amount,'account_code',bank.ledger_account_code),
+      jsonb_build_object('leg','fee','amount',charge),
+      jsonb_build_object('leg','clearing','amount',p_amount+charge,'account_code',src.ledger_account_code)),
+    'bank_deposit',deposit,p_actor);
+  INSERT INTO treasury.bank_deposit(id,settlement_id,bank_id,bank_ref,deposit_date,amount,fee,entry_id,actor_id)
+    VALUES(deposit,s.id,bank.id,reference,p_on,p_amount,charge,entry,p_actor);
+  UPDATE treasury.settlement SET number=doc, bank_reported_amount=paid+p_amount WHERE id=s.id;
+  IF p_amount=p_remaining THEN
+    UPDATE treasury.payment SET status='settled',settled_at=platform.business_day_start(p_on)
+      WHERE settlement_id=s.id;
+    UPDATE treasury.settlement SET status='posted',entry_id=entry,occurred_at=platform.business_day_start(p_on)
+      WHERE id=s.id;
+  END IF;
+  PERFORM platform.audit('settlement.confirm','treasury_settlement',s.id::text,
+    jsonb_build_object('deposit',deposit,'amount',p_amount,'entry',entry,'remaining',p_remaining-p_amount),p_actor,NULL);
+  RETURN deposit;
+END $_$;
+
+
+--
+-- Name: deposit_reference(text); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.deposit_reference(raw text) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT
+    AS $$
+  SELECT upper(translate(trim(raw),'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩ -','01234567890123456789'))
+$$;
 
 
 --
@@ -10632,6 +10707,18 @@ END $$;
 
 
 --
+-- Name: guard_deposit(); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.guard_deposit() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'واریز ثبت‌شده قابل تغییر یا حذف نیست.';
+END $$;
+
+
+--
 -- Name: guard_digipay_manual(); Type: FUNCTION; Schema: treasury; Owner: -
 --
 
@@ -10687,6 +10774,24 @@ BEGIN
   IF v_account IS NULL THEN RAISE EXCEPTION 'حساب معتبر دیجی‌پی برای این شعبه تنظیم نشده است'; END IF;
   IF NEW.account_id IS NOT NULL AND NEW.account_id<>v_account THEN RAISE EXCEPTION 'حساب دیجی‌پی نامعتبر است'; END IF;
   NEW.account_id:=v_account;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_pending_mapping(); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.guard_pending_mapping() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF (NEW.branch_id,NEW.ledger_account_code,NEW.kind) IS DISTINCT FROM
+     (OLD.branch_id,OLD.ledger_account_code,OLD.kind) AND EXISTS (
+      SELECT FROM treasury.settlement s WHERE s.requires_deposit AND s.status='draft'
+        AND OLD.id IN (s.source_account_id,s.bank_account_id)) THEN
+    RAISE EXCEPTION 'ابتدا واریزهای باز این حساب را بررسی کنید.';
+  END IF;
   RETURN NEW;
 END $$;
 
@@ -11177,6 +11282,7 @@ BEGIN
   SELECT * INTO s FROM treasury.settlement WHERE id = p_settlement FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'برگ تسویه یافت نشد'; END IF;
   IF s.status = 'posted'    THEN RETURN s.entry_id; END IF;      -- Idempotent
+  IF s.requires_deposit THEN RAISE EXCEPTION 'این دوره فقط با تأیید واریز بانک ثبت می‌شود.'; END IF;
   IF s.status = 'cancelled' THEN RAISE EXCEPTION 'برگ تسویه باطل‌شده ثبت نمی‌شود'; END IF;
 
   SELECT * INTO src  FROM treasury.account WHERE id = s.source_account_id FOR UPDATE;
@@ -11354,6 +11460,64 @@ BEGIN
     p_user, t.note);
 
   RETURN v_entry;
+END $$;
+
+
+--
+-- Name: prepare_deposits(uuid, date, uuid); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.prepare_deposits(p_user uuid, p_today date, p_branch uuid) RETURNS TABLE(account_code text, period_from date, period_to date, settlement_id uuid, gross platform.money, fee platform.money, net platform.money, skipped text)
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  a treasury.account%ROWTYPE;
+  ids uuid[];
+  batch uuid;
+BEGIN
+  IF p_user IS NULL OR p_today IS NULL OR p_today>platform.business_date() THEN
+    RAISE EXCEPTION 'کاربر یا تاریخ محاسبه معتبر نیست.';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('treasury.auto_settle_due', 0));
+  FOR a IN SELECT t.* FROM treasury.account t
+      WHERE t.is_active AND t.kind IN ('card_terminal','gateway') AND t.settlement_account_id IS NOT NULL
+        AND (p_branch IS NULL OR t.branch_id=p_branch) ORDER BY t.id FOR UPDATE LOOP
+    account_code:=a.code; period_from:=NULL; period_to:=NULL; settlement_id:=NULL;
+    gross:=NULL; fee:=NULL; net:=NULL; skipped:=NULL;
+    IF a.branch_id IS NULL THEN
+      skipped:='پایانهٔ مشترک میان شعبه‌ها خودکار تسویه نمی‌شود'; RETURN NEXT; CONTINUE;
+    END IF;
+    period_to:=least(p_today-a.settlement_days,p_today-1);
+    SELECT array_agg(x.id),min(x.day),sum(x.signed_amount) INTO ids,period_from,gross FROM (
+      SELECT p.id,platform.business_date(p.occurred_at) AS day,
+        CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END AS signed_amount
+      FROM treasury.payment p
+      LEFT JOIN sales.invoice i ON i.id=p.invoice_id
+      LEFT JOIN sales.sale_return r ON r.id=p.return_id
+      WHERE p.account_id=a.id AND p.status='succeeded' AND p.settlement_id IS NULL AND p.settled_at IS NULL
+        AND platform.business_date(p.occurred_at)<=period_to
+        AND ((i.branch_id=a.branch_id AND i.status IN ('finalized','paid','partially_returned','returned'))
+          OR (r.branch_id=a.branch_id AND r.status='posted'))
+      ORDER BY p.id FOR UPDATE OF p
+    ) x;
+    IF ids IS NULL THEN CONTINUE; END IF;
+    fee:=round(gross*a.fee_percent/100); net:=gross-fee;
+    IF net<=0 THEN skipped:='خالص صفر یا منفی است و به دورهٔ بعد می‌ماند.'; RETURN NEXT; CONTINUE; END IF;
+    IF NOT EXISTS (SELECT FROM treasury.account b WHERE b.id=a.settlement_account_id AND b.kind='bank'
+      AND b.is_active AND (b.branch_id IS NULL OR b.branch_id=a.branch_id)
+      AND b.ledger_account_code<>a.ledger_account_code) THEN
+      skipped:='حساب مقصد پایانه معتبر نیست.'; RETURN NEXT; CONTINUE;
+    END IF;
+    INSERT INTO treasury.settlement(branch_id,source_account_id,bank_account_id,period_from,period_to,
+        gross_amount,fee_amount,net_amount,bank_reported_amount,requires_deposit,created_by)
+      VALUES (a.branch_id,a.id,a.settlement_account_id,period_from,period_to,gross,fee,net,0,true,p_user)
+      RETURNING id INTO batch;
+    UPDATE treasury.payment SET settlement_id=batch WHERE id=ANY(ids);
+    settlement_id:=batch;
+    PERFORM platform.audit('settlement.prepare','treasury_settlement',batch::text,
+      jsonb_build_object('expected',net,'fee',fee,'payments',cardinality(ids)),p_user,NULL);
+    RETURN NEXT;
+  END LOOP;
 END $$;
 
 
@@ -14639,6 +14803,27 @@ CREATE VIEW treasury.account_balance AS
 
 
 --
+-- Name: bank_deposit; Type: TABLE; Schema: treasury; Owner: -
+--
+
+CREATE TABLE treasury.bank_deposit (
+    id uuid NOT NULL,
+    settlement_id uuid NOT NULL,
+    bank_id uuid NOT NULL,
+    bank_ref text NOT NULL,
+    deposit_date date NOT NULL,
+    amount platform.money NOT NULL,
+    fee platform.money NOT NULL,
+    entry_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT bank_deposit_amount_check CHECK (((amount)::numeric > (0)::numeric)),
+    CONSTRAINT bank_deposit_bank_ref_check CHECK ((bank_ref ~ '^[A-Z0-9]{1,60}$'::text)),
+    CONSTRAINT bank_deposit_fee_check CHECK (((fee)::numeric >= (0)::numeric))
+);
+
+
+--
 -- Name: cheque; Type: TABLE; Schema: treasury; Owner: -
 --
 
@@ -14888,6 +15073,7 @@ CREATE TABLE treasury.settlement (
     occurred_at timestamp with time zone DEFAULT now() NOT NULL,
     note text,
     created_by uuid,
+    requires_deposit boolean DEFAULT false NOT NULL,
     CONSTRAINT settlement_check CHECK ((period_to >= period_from)),
     CONSTRAINT settlement_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'posted'::text, 'cancelled'::text]))),
     CONSTRAINT source_is_not_bank CHECK ((source_account_id <> bank_account_id))
@@ -16266,6 +16452,30 @@ ALTER TABLE ONLY treasury.account
 
 
 --
+-- Name: bank_deposit bank_deposit_bank_id_bank_ref_key; Type: CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.bank_deposit
+    ADD CONSTRAINT bank_deposit_bank_id_bank_ref_key UNIQUE (bank_id, bank_ref);
+
+
+--
+-- Name: bank_deposit bank_deposit_entry_id_key; Type: CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.bank_deposit
+    ADD CONSTRAINT bank_deposit_entry_id_key UNIQUE (entry_id);
+
+
+--
+-- Name: bank_deposit bank_deposit_pkey; Type: CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.bank_deposit
+    ADD CONSTRAINT bank_deposit_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: cheque cheque_branch_id_number_key; Type: CONSTRAINT; Schema: treasury; Owner: -
 --
 
@@ -16965,6 +17175,13 @@ CREATE INDEX cheque_status_direction_idx ON treasury.cheque USING btree (status,
 
 
 --
+-- Name: deposit_match; Type: INDEX; Schema: treasury; Owner: -
+--
+
+CREATE INDEX deposit_match ON treasury.bank_deposit USING btree (settlement_id);
+
+
+--
 -- Name: payment_account_id_occurred_at_idx; Type: INDEX; Schema: treasury; Owner: -
 --
 
@@ -17018,6 +17235,13 @@ CREATE INDEX payment_shift_id_method_code_idx ON treasury.payment USING btree (s
 --
 
 CREATE INDEX payment_status_idx ON treasury.payment USING btree (status) WHERE (status = ANY (ARRAY['unknown'::text, 'pending'::text]));
+
+
+--
+-- Name: pending_deposits; Type: INDEX; Schema: treasury; Owner: -
+--
+
+CREATE INDEX pending_deposits ON treasury.settlement USING btree (branch_id, period_to) WHERE (requires_deposit AND (status = 'draft'::text));
 
 
 --
@@ -17798,6 +18022,13 @@ CREATE TRIGGER check_marketplace_statement BEFORE INSERT OR UPDATE ON treasury.s
 
 
 --
+-- Name: transaction check_transfer_reference; Type: TRIGGER; Schema: treasury; Owner: -
+--
+
+CREATE TRIGGER check_transfer_reference BEFORE INSERT OR UPDATE OF status, ref_no, to_account_id, purpose ON treasury.transaction FOR EACH ROW WHEN (((new.status = 'posted'::text) AND (new.purpose = 'transfer'::text) AND (new.ref_no IS NOT NULL))) EXECUTE FUNCTION treasury.check_transfer_reference();
+
+
+--
 -- Name: cheque_event cheque_event_immutable_t; Type: TRIGGER; Schema: treasury; Owner: -
 --
 
@@ -17840,10 +18071,24 @@ CREATE TRIGGER guard_digipay_manual BEFORE INSERT OR UPDATE ON treasury.payment 
 
 
 --
+-- Name: account guard_pending_mapping; Type: TRIGGER; Schema: treasury; Owner: -
+--
+
+CREATE TRIGGER guard_pending_mapping BEFORE UPDATE OF branch_id, ledger_account_code, kind ON treasury.account FOR EACH ROW EXECUTE FUNCTION treasury.guard_pending_mapping();
+
+
+--
 -- Name: payment guard_snappay_manual; Type: TRIGGER; Schema: treasury; Owner: -
 --
 
 CREATE TRIGGER guard_snappay_manual BEFORE INSERT OR UPDATE ON treasury.payment FOR EACH ROW EXECUTE FUNCTION treasury.guard_snappay_manual();
+
+
+--
+-- Name: bank_deposit immutable_deposit; Type: TRIGGER; Schema: treasury; Owner: -
+--
+
+CREATE TRIGGER immutable_deposit BEFORE DELETE OR UPDATE ON treasury.bank_deposit FOR EACH ROW EXECUTE FUNCTION treasury.guard_deposit();
 
 
 --
@@ -19519,6 +19764,38 @@ ALTER TABLE ONLY treasury.account
 
 ALTER TABLE ONLY treasury.account
     ADD CONSTRAINT account_settlement_account_id_fkey FOREIGN KEY (settlement_account_id) REFERENCES treasury.account(id);
+
+
+--
+-- Name: bank_deposit bank_deposit_actor_id_fkey; Type: FK CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.bank_deposit
+    ADD CONSTRAINT bank_deposit_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: bank_deposit bank_deposit_bank_id_fkey; Type: FK CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.bank_deposit
+    ADD CONSTRAINT bank_deposit_bank_id_fkey FOREIGN KEY (bank_id) REFERENCES treasury.account(id);
+
+
+--
+-- Name: bank_deposit bank_deposit_entry_id_fkey; Type: FK CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.bank_deposit
+    ADD CONSTRAINT bank_deposit_entry_id_fkey FOREIGN KEY (entry_id) REFERENCES ledger.journal_entry(id);
+
+
+--
+-- Name: bank_deposit bank_deposit_settlement_id_fkey; Type: FK CONSTRAINT; Schema: treasury; Owner: -
+--
+
+ALTER TABLE ONLY treasury.bank_deposit
+    ADD CONSTRAINT bank_deposit_settlement_id_fkey FOREIGN KEY (settlement_id) REFERENCES treasury.settlement(id);
 
 
 --

@@ -610,3 +610,10 @@
 .credit-settlement .row { flex-wrap: wrap; gap: var(--s-2); }
 .credit-settlement label, .credit-settlement select, .credit-settlement input { min-inline-size: 0; max-inline-size: 100%; }
 .credit-settlement input[type="checkbox"] { inline-size: 1.25rem; block-size: 1.25rem; flex: none; }
+.bank-match, .bank-match article, .bank-match .stack { min-inline-size: 0; overflow-wrap: anywhere; }
+.bank-match .row { flex-wrap: wrap; gap: var(--s-2); }
+.deposit-values { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap: var(--s-3); }
+.deposit-values dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.deposit-form { min-inline-size: 0; margin: 0; border: 0; padding: 0; max-inline-size: 36rem; }
+.deposit-form legend { font-weight: 700; margin-block-end: var(--s-3); }
+.deposit-form input[type="checkbox"] { inline-size: 1.25rem; block-size: 1.25rem; flex: none; }

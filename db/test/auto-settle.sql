@@ -44,7 +44,7 @@ DECLARE
   GW   uuid := '00000000-0000-7000-8000-000000000204';
   v_user uuid; v_sup uuid; v_prod uuid; v_var uuid; v_rcpt uuid; v_shift uuid;
   v_inv1 uuid; v_line1 uuid; v_inv2 uuid; v_inv3 uuid; v_inv4 uuid; v_pay uuid; v_ret uuid; v_pos2 uuid;
-  v_n int; r record;
+  v_n int; r record; batch uuid;
 BEGIN
 
 INSERT INTO identity.app_user (username, full_name) VALUES ('autosettle','تست تسویهٔ خودکار')
@@ -150,6 +150,28 @@ FOR r IN SELECT * FROM treasury.auto_settle_due(v_user, '2026-08-11') LOOP
   RAISE NOTICE '    % % تا % → % %', r.account_code, r.period_from, r.period_to,
     coalesce(r.gross::text, '-'), coalesce(r.skipped, '');
 END LOOP;
+SELECT id INTO STRICT batch FROM treasury.settlement WHERE source_account_id=POS;
+PERFORM pg_temp.assert_eq('بدون تأیید، بانک صفر است',pg_temp.bal('1102'),'0');
+PERFORM pg_temp.assert_eq('تا تأیید پول در واسط می‌ماند',pg_temp.bal('1103'),'2000000');
+PERFORM treasury.auto_settle_due(v_user,'2026-08-11');
+PERFORM pg_temp.assert_eq('تهیه دوباره، دوره تازه نمی‌سازد',
+  (SELECT count(*)::text FROM treasury.settlement WHERE source_account_id=POS),'1');
+BEGIN
+  PERFORM treasury.post_settlement(batch,v_user);
+  RAISE EXCEPTION 'legacy posting allowed';
+EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE '%تأیید واریز%' THEN RAISE; END IF;
+END;
+PERFORM treasury.confirm_deposit(batch,BR,1970000,1500000,'ABC-۱۲۳','2026-08-11',v_user);
+PERFORM pg_temp.assert_eq('فقط واریز واقعی روی بانک',pg_temp.bal('1102'),'1500000');
+PERFORM pg_temp.assert_eq('کسری واریز در واسط',pg_temp.bal('1103'),'470000');
+PERFORM pg_temp.assert_eq('کارمزد فقط قرارداد',pg_temp.bal('6101'),'30000');
+BEGIN
+  PERFORM treasury.confirm_deposit(batch,BR,470000,470000,'abc123','2026-08-11',v_user);
+  RAISE EXCEPTION 'duplicate accepted';
+EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE '%قبلاً%' THEN RAISE; END IF;
+END;
+PERFORM treasury.confirm_deposit(batch,BR,470000,470000,'R2','2026-08-11',v_user);
+PERFORM pg_temp.assert_eq('دو واریز، یک کارمزد',pg_temp.bal('6101'),'30000');
 PERFORM pg_temp.assert_eq('برگ تسویهٔ کارت‌خوان: ناخالص، کارمزد، خالص',
   (SELECT gross_amount || ' ' || fee_amount || ' ' || net_amount || ' ' || period_from || ' ' || period_to
      FROM treasury.settlement WHERE source_account_id = POS),
@@ -183,6 +205,8 @@ PERFORM pg_temp.assert_eq('جمع خالص صفر رد شد و دلیلش برگ
 PERFORM pg_temp.assert_eq('برگ درگاه: ناخالص، کارمزد، خالص',
   (SELECT gross_amount || ' ' || fee_amount || ' ' || net_amount
      FROM treasury.settlement WHERE source_account_id = GW), '3000000 60000 2940000');
+PERFORM treasury.confirm_deposit((SELECT id FROM treasury.settlement WHERE source_account_id=GW),
+  BR,2940000,2940000,'R3','2026-08-13',v_user);
 PERFORM pg_temp.assert_eq('واسط درگاه صفر شد', pg_temp.bal('1104'), '0');
 PERFORM pg_temp.assert_eq('واسط کارت‌خوان: دریافت و برگشت هم‌دیگر را خنثی کردند', pg_temp.bal('1103'), '0');
 
@@ -203,6 +227,8 @@ PERFORM pg_temp.assert_eq('برگ دوم کارت‌خوان: ۱ − ۱ + ۴ م�
   (SELECT gross_amount || ' ' || fee_amount || ' ' || period_from || ' ' || period_to
      FROM treasury.settlement WHERE source_account_id = POS AND period_to = '2026-08-14'),
   '4000000 60000 2026-08-11 2026-08-14');
+PERFORM treasury.confirm_deposit((SELECT id FROM treasury.settlement WHERE source_account_id=POS AND period_to='2026-08-14'),
+  BR,3940000,3940000,'R4','2026-08-15',v_user);
 PERFORM pg_temp.assert_eq('همهٔ پرداخت‌های کارتی و برگشت تسویه شدند',
   (SELECT count(*)::text FROM treasury.payment WHERE account_id = POS AND settlement_id IS NULL), '0');
 PERFORM pg_temp.assert_eq('واسط کارت‌خوان صفر', pg_temp.bal('1103'), '0');
@@ -248,6 +274,10 @@ PERFORM pg_temp.assert_eq('خاموش: پرداخت تسویه‌نشده مان
   (SELECT count(*)::text FROM treasury.payment WHERE invoice_id = v_inv2 AND settlement_id IS NULL), '1');
 PERFORM platform.set_setting('treasury.auto_settlement', 'true', 'آزمون', v_user);
 PERFORM treasury.auto_settle_due(v_user, platform.business_date());
+PERFORM pg_temp.assert_eq('تا واریز واقعی هشدار باقی می‌ماند',
+  (SELECT n::text FROM platform.health_alerts() WHERE code = 'unsettled_terminal'), '1');
+SELECT id INTO STRICT batch FROM treasury.settlement WHERE source_account_id=POS AND status='draft';
+PERFORM treasury.confirm_deposit(batch,BR,985000,985000,'R5',platform.business_date(),v_user);
 PERFORM pg_temp.assert_eq('روشن: تسویه شد و زنگ خاموش شد',
   (SELECT n::text FROM platform.health_alerts() WHERE code = 'unsettled_terminal'), '0');
 

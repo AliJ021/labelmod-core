@@ -205,6 +205,76 @@ export function registerTreasuryRoutes(
 
   // ── حساب‌های خزانه ─────────────────────────────────────────────────
 
+  app.get("/treasury/deposits", async req => {
+    const s = session(req);
+    const { branchId } = z.object({branchId:uuid}).parse(req.query);
+    await requireForSession(db, s, "treasury.manage");
+    await requireForSession(db, s, "report.view");
+    await assertBranch(db, s.userId, branchId);
+    const rows = await sql`
+      WITH batches AS (
+        SELECT * FROM treasury.settlement WHERE branch_id=${branchId}::uuid AND requires_deposit AND status='draft'
+        UNION ALL
+        (SELECT * FROM treasury.settlement WHERE branch_id=${branchId}::uuid AND status='posted'
+          ORDER BY occurred_at DESC,id DESC LIMIT 30)
+      )
+      SELECT s.id,s.number,s.status,s.requires_deposit AS "matchedWorkflow",
+        a.name AS terminal,b.name AS bank,s.period_from::text AS "from",s.period_to::text AS "to",
+        s.gross_amount::text AS gross,s.fee_amount::text AS fee,s.net_amount::text AS expected,
+        s.bank_reported_amount::text AS received,
+        CASE WHEN s.status='posted' THEN '0' ELSE (s.net_amount-s.bank_reported_amount)::text END AS remaining,
+        coalesce((SELECT jsonb_agg(jsonb_build_object('amount',d.amount::text,'ref',d.bank_ref,'on',d.deposit_date)
+          ORDER BY d.deposit_date,d.id) FROM treasury.bank_deposit d WHERE d.settlement_id=s.id),'[]') AS deposits
+      FROM batches s JOIN treasury.account a ON a.id=s.source_account_id JOIN treasury.account b ON b.id=s.bank_account_id
+      ORDER BY (s.status='posted'),s.period_to DESC,s.id`.execute(db);
+    const today = await sql<{day:string}>`SELECT platform.business_date()::text AS day`.execute(db);
+    return { rows:rows.rows, today:today.rows[0]!.day };
+  });
+
+  // Refresh only prepares eligible payments. Neither the scheduler nor this route posts money.
+  app.post("/treasury/deposits/prepare", {config:MONEY_LIMIT}, async req => {
+    const s = session(req);
+    const {branchId} = z.object({branchId:uuid}).strict().parse(req.body);
+    await requireForSession(db, s, "treasury.manage");
+    await requireForSession(db, s, "report.view");
+    await assertBranch(db,s.userId,branchId);
+    return db.transaction().execute(async trx => {
+      await setActor(trx,s.userId,req.ip);
+      const result = await sql<{account:string;skipped:string|null}>`
+        SELECT account_code AS account, skipped FROM treasury.prepare_deposits(
+          ${s.userId}::uuid,platform.business_date(),${branchId}::uuid)`.execute(trx);
+      return {prepared:result.rows.filter(r=>!r.skipped).length, skipped:result.rows.filter(r=>r.skipped)};
+    });
+  });
+
+  app.post("/treasury/deposits/:id/confirm", {config:MONEY_LIMIT}, async req => {
+    const s = session(req);
+    const {id} = z.object({id:uuid}).parse(req.params);
+    const body = z.object({
+      branchId:uuid, remaining:moneyString, amount:moneyString, on:isoDate,
+      reference:text(60).refine(v=>/^[A-Za-z0-9۰-۹٠-٩ -]+$/.test(v),"شماره پیگیری معتبر نیست"),
+    }).strict().parse(req.body);
+    const key = idempotencyKey(req);
+    if (!key || parseMoney(body.amount)<=0n)
+      throw new TreasuryError("invalid_deposit","مبلغ مثبت و شناسه یکتای درخواست لازم است.",400);
+    await requireForSession(db,s,"treasury.manage",{amount:parseMoney(body.amount)});
+    await requireForSession(db,s,"report.view");
+    await assertBranch(db,s.userId,body.branchId);
+    const out = await runOnce<string>(db,{
+      key,source:"api.treasury.confirm-deposit",payload:{actorId:s.userId,id,...body},
+      run:async trx=>{
+        await setActor(trx,s.userId,req.ip);
+        const row = await sql<{deposit:string}>`SELECT treasury.confirm_deposit(
+          ${id}::uuid,${body.branchId}::uuid,${body.remaining}::numeric,${body.amount}::numeric,
+          ${body.reference},${body.on}::date,${s.userId}::uuid) AS deposit`.execute(trx);
+        const deposit = row.rows[0]!.deposit;
+        return {value:deposit,ref:deposit};
+      },
+      replay:async ref=>ref,
+    });
+    return {id:out.value,replayed:out.replayed};
+  });
+
   app.get("/treasury/accounts", async (req) => {
     const s = session(req);
     await requireForSession(db, s, "treasury.manage");
