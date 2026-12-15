@@ -10,6 +10,7 @@ import { requireForSession, ForbiddenError } from "../auth/permission.ts";
 import { branchesOf } from "../sales/scope.ts";
 import type { Db } from "../db/client.ts";
 import { RestoreManager } from "./restore-manager.ts";
+import { RestoreCheckError } from "./restore-checks.ts";
 import { terminalPhase } from "./backup-store.ts";
 
 const restoreInput=z.object({backupId:z.string().uuid(),operationId:z.string().uuid(),confirmedTimestamp:z.string().datetime(),password:z.string().min(1).max(1024),factorKind:z.enum(["totp","recovery"]),code:z.string().trim().min(6).max(100)}).strict();
@@ -24,6 +25,7 @@ export async function buildManagementApp(deps:{db:Db;manager:RestoreManager;rpcT
     reply.header("Cache-Control","no-store");
   });
   app.setErrorHandler((error,_req,reply)=>{
+    if(error instanceof RestoreCheckError) return reply.code(409).send({error:{code:"backup_check",message:error.message}});
     if(error instanceof z.ZodError) return reply.code(400).send({error:{code:"invalid",message:"ورودی عملیات کامل و معتبر نیست."}});
     if(error instanceof AuthError || error instanceof ForbiddenError) return reply.code(403).send({error:{code:"backup_forbidden",message:error.message}});
     if((error as {statusCode?:number}).statusCode===429) return reply.code(429).send({error:{code:"rate_limited",message:"تعداد تلاش‌ها زیاد است؛ بعداً دوباره تلاش کنید."}});
@@ -49,9 +51,14 @@ export async function buildManagementApp(deps:{db:Db;manager:RestoreManager;rpcT
   }
   app.get("/status",async req=>{
     await guard(req.headers["x-labelmod-session"],"backup.view");
-    const jobs=await store.jobs();
+    const jobs=(await store.jobs()).map(({id,backupId,createdAt,updatedAt,phase,error,safetyBackupId,rehearsedAt,verifiedAt,sourceCompared})=>
+      ({id,backupId,createdAt,updatedAt,phase,error,safetyBackupId,rehearsedAt,verifiedAt,sourceCompared}));
+    const drill=await sql<{attempt:string|null;success:string|null;status:string}>`
+      SELECT last_attempt::text AS attempt,last_ok_drill::text AS success,status
+        FROM platform.restore_drill_status`.execute(deps.db);
     const operation=await store.operationState();
-    return {available:true,restoreEnabled:deps.restoreEnabled !== false,backups:await store.backups(),jobs,busy:operation.busy,needsRecovery:operation.abandoned||jobs.some(j=>!terminalPhase(j.phase)||j.phase==="manual_recovery")};
+    return {available:true,restoreEnabled:deps.restoreEnabled !== false,backups:await store.backups(),jobs,drill:drill.rows[0],busy:operation.busy,
+      needsRecovery:operation.abandoned||jobs.some(j=>j.phase==="manual_recovery"||(!operation.busy&&!terminalPhase(j.phase)))};
   });
   app.post("/backup",{config:{rateLimit:{max:4,timeWindow:"1 hour"}}},async req=>{
     const session=await guard(req.headers["x-labelmod-session"],"backup.create");

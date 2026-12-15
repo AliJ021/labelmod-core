@@ -1,4 +1,4 @@
-import { readFile, unlink } from "node:fs/promises";
+import { open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { terminalPhase, type BackupStore } from "./backup-store.ts";
 import type { RestoreDriver } from "./restore-manager.ts";
@@ -18,6 +18,18 @@ export async function recoverAbandonedBackupLock(store:BackupStore) {
 
 /** فقط CLI مدیر میزبان؛ از HTTP قابل فراخوانی نیست. */
 export async function recoverInterruptedRestore(store:BackupStore,driver:RestoreDriver,jobId:string) {
+  // Two recovery commands must never both reach writer control. A hard crash during
+  // recovery leaves this guard for host-side inspection rather than guessing ownership.
+  const guard=path.join(store.root,"recovery.lock");
+  const handle=await open(guard,"wx",0o600);
+  try {
+    await handle.writeFile(JSON.stringify({pid:process.pid,jobId}));
+    await handle.sync();
+    return await recoverExclusive(store,driver,jobId);
+  } finally {await handle.close();await unlink(guard);}
+}
+
+async function recoverExclusive(store:BackupStore,driver:RestoreDriver,jobId:string) {
   const job=await store.job(jobId);
   if(!["queued","verifying","rehearsing","quiescing","safety_backup","swapping","validating"].includes(job.phase)) throw new Error("این مرحله بازگشت خودکار امن ندارد؛ وضعیت ثبت‌های تازه باید توسط مدیر بررسی شود.");
   const lockPath=path.join(store.root,"operation.lock");
@@ -30,13 +42,16 @@ export async function recoverInterruptedRestore(store:BackupStore,driver:Restore
     catch(error){if((error as NodeJS.ErrnoException).code!=="ESRCH")throw error;}
   }
   const touched=["quiescing","safety_backup","swapping","validating"].includes(job.phase);
+  job.failedAt=job.phase;
   if(touched) {
     await driver.stopWriters();
     if(["swapping","validating"].includes(job.phase)) await driver.rollback(job);
+    job.phase="resuming";job.updatedAt=new Date().toISOString();
+    await store.saveJob(job);
     await driver.startWriters(false);
   }
   job.phase=touched?"rolled_back":"failed";job.updatedAt=new Date().toISOString();
-  job.error="عملیات قطع‌شده با ابزار بازیابی مدیر بررسی و بسته شد.";
+  job.error="سرویس پیش از پایان عملیات قطع شد. وضعیت پیش از بازیابی با ابزار مدیر بررسی شد.";
   await store.saveJob(job);
   if(raw) {
     if(await readFile(lockPath,"utf8")!==raw) throw new Error("قفل هم‌زمان تغییر کرده؛ حذف نشد.");

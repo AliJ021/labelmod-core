@@ -3,9 +3,11 @@ import { createHash, createHmac, timingSafeEqual, randomUUID } from "node:crypto
 import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, unlink, stat } from "node:fs/promises";
 import path from "node:path";
+import { RestoreCheckError, type FinancialProof } from "./restore-checks.ts";
 
 export interface BackupManifest {
   version: 1; id: string; instance: string; createdAt: string; database: string;
+  financialProof?: FinancialProof;
   serverMajor: number; schemaHash: string; bytes: number; sha256: string;
 }
 export type RestorePhase = "queued" | "verifying" | "rehearsing" | "quiescing" | "safety_backup" | "swapping" | "validating" | "resuming" | "completed" | "failed" | "rolled_back" | "manual_recovery";
@@ -13,6 +15,9 @@ export interface RestoreJob {
   id: string; backupId: string; actorId: string; createdAt: string; updatedAt: string;
   phase: RestorePhase; safetyBackupId?: string; error?: string;
   originalOid?: number; stagedOid?: number;
+  sourceCompared?: boolean;
+  rehearsedAt?: string; verifiedAt?: string; failedAt?: RestorePhase;
+  financialProof?: FinancialProof;
 }
 export const terminalPhase = (p: RestorePhase) => ["completed","failed","rolled_back","manual_recovery"].includes(p);
 export function checkedId(id: string): string {
@@ -72,7 +77,7 @@ export class BackupStore {
   }
   async verify(id:string) {
     const manifest=await this.manifest(id), actual=await hashFile(this.file(id,"dump"));
-    if(actual.sha256!==manifest.sha256 || actual.bytes!==manifest.bytes) throw new Error("فایل بکاپ ناقص یا تغییرکرده است.");
+    if(actual.sha256!==manifest.sha256 || actual.bytes!==manifest.bytes) throw new RestoreCheckError("file");
     return manifest;
   }
   async backups() {
@@ -85,11 +90,39 @@ export class BackupStore {
     }
     return rows.sort((a,b)=>(b.manifest?.createdAt??"").localeCompare(a.manifest?.createdAt??""));
   }
-  async saveJob(job:RestoreJob) {await this.atomic(this.file(job.id,"job"),job);}
-  async job(id:string):Promise<RestoreJob> {return JSON.parse(await readFile(this.file(id,"job"),"utf8")) as RestoreJob;}
+  // A polling reader can hold the old file open without delete sharing on Windows.
+  // The operation lock serializes writers. Never replace a published checkpoint.
+  // Legacy .job files remain readable as revision zero. Ignore uncommitted .tmp files.
+  private async revisions() {
+    const latest=new Map<string,number>();
+    for(const filename of await readdir(this.root)) {
+      const match=/^(.+)\.job(?:\.(\d+))?$/.exec(filename);
+      if(!match) continue;
+      const id=checkedId(match[1]!);
+      const revision=Number(match[2]??0);
+      if(!Number.isSafeInteger(revision)) throw new Error("شمارهٔ مرحلهٔ بازیابی نامعتبر است.");
+      latest.set(id,Math.max(latest.get(id)??0,revision));
+    }
+    return latest;
+  }
+  private checkpoint(id:string,revision:number) {
+    return this.file(id,"job")+(revision===0?"":"."+revision);
+  }
+  async saveJob(job:RestoreJob) {
+    const next=((await this.revisions()).get(job.id)??-1)+1;
+    await this.atomic(this.checkpoint(job.id,next),job);
+  }
+  private async readJob(id:string,revision:number) {
+    const job=JSON.parse(await readFile(this.checkpoint(id,revision),"utf8")) as RestoreJob;
+    if(job.id!==id) throw new Error("شناسهٔ عملیات با سابقه یکسان نیست.");
+    return job;
+  }
+  async job(id:string):Promise<RestoreJob> {
+    return this.readJob(id,(await this.revisions()).get(id)??0);
+  }
   async jobs() {
     const rows:RestoreJob[]=[];
-    for(const name of await readdir(this.root)) if(name.endsWith(".job")) rows.push(await this.job(name.slice(0,-4)));
+    for(const [id,revision] of await this.revisions()) rows.push(await this.readJob(id,revision));
     return rows.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   }
   async consumeFactor(actorId:string,code:string) {
@@ -101,8 +134,11 @@ export class BackupStore {
     await this.atomic(file,Date.now());
   }
   async operationState() {
+    if((await readdir(this.root)).includes("recovery.lock")) return {busy:true,abandoned:true};
     try {
-      const lock=JSON.parse(await readFile(path.join(this.root,"operation.lock"),"utf8")) as {pid:number};
+      const raw=await readFile(path.join(this.root,"operation.lock"),"utf8");
+      if(!raw) return {busy:true,abandoned:true};
+      const lock=JSON.parse(raw) as {pid:number};
       if(!Number.isSafeInteger(lock.pid)||lock.pid<=0)return {busy:true,abandoned:true};
       try {process.kill(lock.pid,0);return {busy:true,abandoned:false};}
       catch(error){return {busy:true,abandoned:(error as NodeJS.ErrnoException).code==="ESRCH"};}
@@ -110,12 +146,14 @@ export class BackupStore {
   }
   /** قفل بین فرایندها؛ پس از مرگ فرایند خودکار حذف نمی‌شود. */
   async lock():Promise<()=>Promise<void>> {
+    if((await readdir(this.root)).includes("recovery.lock")) throw new Error("عملیات بازیابی نیازمند بررسی مدیر است.");
     const file=path.join(this.root,"operation.lock");
     let fd;
     try {fd=await open(file,"wx",0o600);} catch {throw new Error("عملیات دیگری فعال است یا عملیات قبلی به بررسی بازیابی نیاز دارد.");}
     try {await fd.writeFile(JSON.stringify({pid:process.pid,createdAt:new Date().toISOString()}));await fd.sync();} finally {await fd.close();}
     if((await this.jobs()).some(j=>!terminalPhase(j.phase)||j.phase==="manual_recovery")) {
-      // قفل حفظ می‌شود؛ حذف فایل قفل به‌تنهایی مجوز عبور از عملیات ناقص نیست.
+      // The persisted unfinished job blocks new operations. Do not impersonate its dead owner.
+      await unlink(file);
       throw new Error("عملیات ناقص قبلی نیازمند بررسی مدیر سامانه است.");
     }
     return async()=>{await unlink(file);};

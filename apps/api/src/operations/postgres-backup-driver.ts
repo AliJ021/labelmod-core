@@ -1,4 +1,5 @@
 import pg from "pg";
+import { financialProof, compareProof, RestoreCheckError } from "./restore-checks.ts";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -34,7 +35,7 @@ export class PostgresBackupDriver implements RestoreDriver {
   }
   private async command(tool:"pg_dump"|"pg_restore",args:string[],database:string) {
     try {await execute(path.join(this.config.pgBin,tool+(process.platform==="win32"?".exe":"")),args,{env:this.environment(database),timeout:60*60*1000,maxBuffer:1024*1024,windowsHide:true});}
-    catch {throw new Error("ابزار پستگرس عملیات را کامل نکرد؛ بکاپ یا بازیابی معتبر اعلام نشد.");}
+    catch {throw new RestoreCheckError(tool==="pg_dump"?"dump":"restore");}
   }
   private async metadata(client:pg.Client) {
     const rows=await client.query("SELECT filename,checksum FROM public.schema_migration ORDER BY filename");
@@ -48,18 +49,19 @@ export class PostgresBackupDriver implements RestoreDriver {
       try {
         const snapshot=await client.query("SELECT pg_export_snapshot() AS snapshot,clock_timestamp() AS created_at");
         const meta=await this.metadata(client);
+        const proof=await financialProof(client);
         const file=this.store.file(id,"dump");
         await this.command("pg_dump",["--format=custom","--no-password","--snapshot="+snapshot.rows[0].snapshot,"--file="+file],this.primary);
         await chmod(file,0o600);
         const digest=await hashFile(file);
         await client.query("COMMIT");
-        return {version:1,id,instance:this.store.instance,database:this.primary,createdAt:new Date(snapshot.rows[0].created_at).toISOString(),...meta,...digest};
+        return {version:1,id,instance:this.store.instance,database:this.primary,createdAt:new Date(snapshot.rows[0].created_at).toISOString(),...meta,...digest,financialProof:proof};
       } catch(error) {await client.query("ROLLBACK");throw error;}
     });
   }
   async compatible(backup:BackupManifest) {
     const current=await this.using(this.primary,c=>this.metadata(c));
-    if(backup.database!==this.primary || backup.serverMajor!==current.serverMajor || backup.schemaHash!==current.schemaHash) throw new Error("نسخهٔ پستگرس یا مهاجرت‌های بکاپ با سامانهٔ فعلی یکسان نیست.");
+    if(backup.database!==this.primary || backup.serverMajor!==current.serverMajor || backup.schemaHash!==current.schemaHash) throw new RestoreCheckError("version");
   }
   async rehearse(job:RestoreJob,backup:BackupManifest) {
     await this.store.verify(backup.id);
@@ -75,7 +77,7 @@ export class PostgresBackupDriver implements RestoreDriver {
     await this.command("pg_restore",["--exit-on-error","--single-transaction","--no-password","--dbname="+stage,this.store.file(backup.id,"dump")],stage);
     await this.using(stage,async client=>{
       const meta=await this.metadata(client);
-      if(meta.schemaHash!==backup.schemaHash) throw new Error("مهاجرت‌های نسخهٔ آزمایشی با بکاپ یکسان نیست.");
+      if(meta.schemaHash!==backup.schemaHash) throw new RestoreCheckError("version");
       await this.checkFinancial(client);
       // نشست‌های پیش از بازیابی معتبر نیستند؛ حساب ممنوع فقط غیرفعال می‌شود و ساخته نمی‌شود.
       await client.query("BEGIN");
@@ -87,13 +89,24 @@ export class PostgresBackupDriver implements RestoreDriver {
         await client.query("COMMIT");
       }catch(error){await client.query("ROLLBACK");throw error;}
       await this.checkFinancial(client);
+      const proof=await this.readProof(client);
+      if(backup.financialProof) compareProof(backup.financialProof,proof);
+      job.financialProof=proof;
     });
+  }
+  private async readProof(client:pg.Client) {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    try {
+      const result=await financialProof(client);
+      await client.query("COMMIT");
+      return result;
+    } catch(error) {await client.query("ROLLBACK");throw error;}
   }
   private async hook(action:"stop"|"resume-original"|"resume-restored") {
     if(this.writerControl) {await this.writerControl(action);return;}
     // مسیر از تنظیم محلی مدیر است؛ هیچ رشتهٔ HTTP به فرمان تبدیل نمی‌شود.
     try {await execute(this.config.writerHook,[action],{timeout:180000,maxBuffer:1024*1024,windowsHide:true});}
-    catch {throw new Error("توقف یا راه‌اندازی نویسنده‌ها تأیید نشد.");}
+    catch {throw new RestoreCheckError("writers");}
   }
   async stopWriters() {await this.hook("stop");}
   async startWriters(restored:boolean) {await this.hook(restored?"resume-restored":"resume-original");}
@@ -107,7 +120,7 @@ export class PostgresBackupDriver implements RestoreDriver {
     await this.preserveCurrentIdentity(job);
     await this.using("postgres",async client=>{
       const rows=await client.query("SELECT datname,oid FROM pg_database WHERE datname=ANY($1::text[])",[[this.primary,stageName(job)]]);
-      if(!rows.rows.some(r=>r.datname===this.primary && Number(r.oid)===job.originalOid) || !rows.rows.some(r=>r.datname===stageName(job) && Number(r.oid)===job.stagedOid)) throw new Error("هویت دیتابیس از زمان تمرین تغییر کرده است.");
+      if(!rows.rows.some(r=>r.datname===this.primary && Number(r.oid)===job.originalOid) || !rows.rows.some(r=>r.datname===stageName(job) && Number(r.oid)===job.stagedOid)) throw new RestoreCheckError("identity");
       await this.fence(client,this.primary);await this.fence(client,stageName(job));
       await client.query("BEGIN");
       try {
@@ -130,6 +143,8 @@ export class PostgresBackupDriver implements RestoreDriver {
       return {users:users.rows,records,settings:settings.rows};
     });
     await this.using(stageName(job),async client=>{
+      const db=await client.query("SELECT oid FROM pg_database WHERE datname=current_database()");
+      if(Number(db.rows[0]?.oid)!==job.stagedOid) throw new RestoreCheckError("identity");
       await client.query("BEGIN");
       try {
         await client.query("SELECT platform.set_actor($1::uuid)",[job.actorId]);
@@ -168,7 +183,7 @@ export class PostgresBackupDriver implements RestoreDriver {
       const oid=Number(current.rows[0]?.oid);
       if(oid===job.originalOid) {await client.query(`ALTER DATABASE ${name(this.primary)} ALLOW_CONNECTIONS true`);return;}
       const old=await client.query("SELECT oid FROM pg_database WHERE datname=$1",[previousName(job)]);
-      if(oid!==job.stagedOid || Number(old.rows[0]?.oid)!==job.originalOid) throw new Error("هویت نسخهٔ بازگشت قابل اثبات نیست.");
+      if(oid!==job.stagedOid || Number(old.rows[0]?.oid)!==job.originalOid) throw new RestoreCheckError("identity");
       await this.fence(client,this.primary);
       await client.query("BEGIN");
       try {
@@ -178,12 +193,22 @@ export class PostgresBackupDriver implements RestoreDriver {
       }catch(error){await client.query("ROLLBACK");throw error;}
       await client.query(`ALTER DATABASE ${name(this.primary)} ALLOW_CONNECTIONS true`);
     });
+    if(job.safetyBackupId) {
+      const safety=await this.store.manifest(job.safetyBackupId);
+      if(safety.financialProof) {
+        const original=await this.using(this.primary,c=>this.readProof(c));
+        compareProof(safety.financialProof,original);
+      }
+    }
   }
-  async validatePrimary() {
+  async validatePrimary(job:RestoreJob) {
     await this.using(this.primary,async client=>{
+      const db=await client.query("SELECT oid FROM pg_database WHERE datname=current_database()");
+      if(Number(db.rows[0]?.oid)!==job.stagedOid || !job.financialProof) throw new RestoreCheckError("identity");
       await this.checkFinancial(client);
+      compareProof(job.financialProof,await this.readProof(client));
       const result=await client.query("SELECT (SELECT count(*) FROM identity.session WHERE revoked_at IS NULL) + (SELECT count(*) FROM identity.app_user WHERE is_active AND lower(username) IN ('bardia','recovery_admin')) AS n");
-      if(Number(result.rows[0].n)!==0) throw new Error("کنترل نشست‌ها و حساب‌های ممنوع موفق نشد.");
+      if(Number(result.rows[0].n)!==0) throw new RestoreCheckError("sessions");
     });
   }
   private async checkFinancial(client:pg.Client) {
@@ -196,6 +221,8 @@ export class PostgresBackupDriver implements RestoreDriver {
       "SELECT count(*) AS n FROM ledger.party_check",
       "SELECT count(*) AS n FROM treasury.cheque_check WHERE diff<>0",
     ];
-    for(const query of queries) if(Number((await client.query(query)).rows[0].n)!==0) throw new Error("کنترل سازگاری مالی یا حسابرسی بازیابی ناموفق بود.");
+    for(const query of queries) if(Number((await client.query(query)).rows[0].n)!==0) {
+      throw new RestoreCheckError(query.includes("inventory.")?"stock":query.includes("platform.")?"audit":query.includes("treasury.")?"accounts":"ledger");
+    }
   }
 }
