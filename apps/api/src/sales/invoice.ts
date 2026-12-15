@@ -1134,6 +1134,14 @@ export class InvoiceService {
         throw new InvoiceError(`${input.methodCode}_not_configured`, `حساب معتبر ${providerName} برای این شعبه تنظیم نشده است.`, 422);
       if (!input.refNo?.trim()) throw new InvoiceError("ref_required", `شمارهٔ پیگیری پرداخت تأییدشدهٔ ${providerName} لازم است.`, 422);
     }
+    if (input.accountId) {
+      const match = await sql<{ valid: boolean }>`
+        SELECT treasury.payment_account_matches(${input.methodCode}, ${input.accountId}::uuid, ${inv.branchId}::uuid) AS valid
+      `.execute(trx);
+      if (!match.rows[0]?.valid) {
+        throw new InvoiceError("payment_account_mismatch", "حساب انتخاب‌شده با روش پرداخت یا شعبهٔ فاکتور سازگار نیست.", 422);
+      }
+    }
     if (method.requires_ref && !input.refNo) {
       throw new InvoiceError(
         "ref_required",

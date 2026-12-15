@@ -500,10 +500,16 @@ describe("فروش و صندوق روی دیتابیس واقعی", { skip }, ()
     const next = await app.inject({method:"POST",url:"/shifts",...c,payload:{branchId:BRANCH,openingCash:"0",openingNote:"تست شیفت روز بعد"}});
     assert.equal(next.statusCode,201,next.body);
     const target = next.json().id;
+    await sql`UPDATE sales.invoice SET occurred_at=now()-interval '1 day' WHERE id=${draftId}::uuid`.execute(handle.db);
     for (let attempt = 0; attempt < 2; attempt++) {
       const resumed = await app.inject({method:"POST",url:`/invoices/${draftId}/resume-shift`,...c,payload:{shiftId:target}});
       assert.equal(resumed.statusCode,200,resumed.body);
       assert.equal(resumed.json().shiftId,target);
+      const day = await sql<{ current_day: boolean }>`
+        SELECT platform.business_date(occurred_at)=platform.business_date() AS current_day
+        FROM sales.invoice WHERE id=${draftId}::uuid
+      `.execute(handle.db);
+      assert.equal(day.rows[0]?.current_day, true);
     }
     await sql`UPDATE sales.cash_shift SET sale_cutoff_at=now()-interval '1 second' WHERE id=${target}::uuid`.execute(handle.db);
     const closeDue = () => sql<{n:number}>`SELECT sales.auto_close_due_shifts(${supervisorId}::uuid) AS n`.execute(handle.db);
@@ -515,6 +521,33 @@ describe("فروش و صندوق روی دیتابیس واقعی", { skip }, ()
     assert.equal(ended.status,"closed");
     assert.equal((await handle.db.selectFrom("sales.invoice").select("status").where("id","=",draftId).executeTakeFirstOrThrow()).status,"draft");
 
+  });
+
+  test("دریافت نقدی با حساب کارت‌خوان پیش از ثبت رد می‌شود", async () => {
+    const s = await loginAs(supervisor);
+    const inv = await app.inject({
+      method: "POST",
+      url: "/invoices",
+      ...s,
+      payload: { branchId: BRANCH, warehouseId: STORE_WH, channel: "web" },
+    });
+    const id = inv.json().id as string;
+    await app.inject({
+      method: "POST",
+      url: `/invoices/${id}/lines`,
+      ...s,
+      payload: { variationId, qty: "1" },
+    });
+    const invalid = await app.inject({
+      method: "POST",
+      url: `/invoices/${id}/payments`,
+      ...s,
+      payload: { methodCode: "cash", amount: "1200000", accountId: "00000000-0000-7000-8000-000000000203" },
+    });
+    assert.equal(invalid.statusCode, 422, invalid.body);
+    assert.equal(invalid.json().error.code, "payment_account_mismatch");
+    const rows = await handle.db.selectFrom("treasury.payment").select("id").where("invoice_id", "=", id).execute();
+    assert.equal(rows.length, 0);
   });
 
   test("سبدی که پول رویش نشسته، بی‌سروصدا رها نمی‌شود", async () => {

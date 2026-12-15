@@ -497,7 +497,12 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
         .where("status","in",["pending","unknown","initiated"]).executeTakeFirst();
       if (unresolved) throw new InvoiceError("payment_review_required", "ابتدا نتیجهٔ پرداخت قبلی را تطبیق دهید.", 409);
       await setActor(trx,s.userId);
-      await trx.updateTable("sales.invoice").set({shift_id:shiftId}).where("id","=",id).execute();
+      // Only the resumed draft moves to today's sales. Existing receipts keep their original timestamps.
+      await trx.updateTable("sales.invoice").set({
+        shift_id: shiftId,
+        occurred_at: sql<Date>`CASE WHEN platform.business_date(occurred_at) <> platform.business_date()
+          THEN now() ELSE occurred_at END`,
+      }).where("id", "=", id).execute();
       await sql`SELECT platform.audit('invoice.resume_shift','invoice',${id}::text,
         jsonb_build_object('fromShift',${inv.shift_id}::text,'toShift',${shiftId}::text),${s.userId}::uuid)`.execute(trx);
     });

@@ -90,15 +90,6 @@ INSERT INTO treasury.payment (invoice_id, shift_id, method_code, amount, occurre
 VALUES (v_inv1, v_shift, 'card', 2000000, '2026-08-10 10:01+03:30');
 PERFORM sales.finalize_invoice(v_inv1, v_user);
 
--- ۱۱ مرداد: کارت ۱٬۰۰۰٬۰۰۰
-INSERT INTO sales.invoice (branch_id, warehouse_id, shift_id, channel, occurred_at, created_by)
-VALUES (BR, WH, v_shift, 'pos', '2026-08-11 10:00+03:30', v_user) RETURNING id INTO v_inv2;
-INSERT INTO sales.invoice_line (invoice_id, line_no, variation_id, qty, unit_price, net_amount)
-VALUES (v_inv2, 1, v_var, 1, 1000000, 1000000);
-INSERT INTO treasury.payment (invoice_id, shift_id, method_code, amount, occurred_at)
-VALUES (v_inv2, v_shift, 'card', 1000000, '2026-08-11 10:01+03:30');
-PERFORM sales.finalize_invoice(v_inv2, v_user);
-
 -- ۱۰ مرداد: درگاه ۳٬۰۰۰٬۰۰۰
 INSERT INTO sales.invoice (branch_id, warehouse_id, shift_id, channel, occurred_at, created_by)
 VALUES (BR, WH, v_shift, 'pos', '2026-08-10 11:00+03:30', v_user) RETURNING id INTO v_inv3;
@@ -107,6 +98,18 @@ VALUES (v_inv3, 1, v_var, 3, 1000000, 3000000);
 INSERT INTO treasury.payment (invoice_id, shift_id, method_code, amount, occurred_at)
 VALUES (v_inv3, v_shift, 'gateway', 3000000, '2026-08-10 11:01+03:30');
 PERFORM sales.finalize_invoice(v_inv3, v_user);
+PERFORM sales.close_shift(v_shift, 0, v_user);
+INSERT INTO sales.cash_shift (branch_id, user_id, opening_cash, opened_at)
+VALUES (BR, v_user, 0, '2026-08-11 09:00+03:30') RETURNING id INTO v_shift;
+
+-- ۱۱ مرداد: کارت ۱٬۰۰۰٬۰۰۰
+INSERT INTO sales.invoice (branch_id, warehouse_id, shift_id, channel, occurred_at, created_by)
+VALUES (BR, WH, v_shift, 'pos', '2026-08-11 10:00+03:30', v_user) RETURNING id INTO v_inv2;
+INSERT INTO sales.invoice_line (invoice_id, line_no, variation_id, qty, unit_price, net_amount)
+VALUES (v_inv2, 1, v_var, 1, 1000000, 1000000);
+INSERT INTO treasury.payment (invoice_id, shift_id, method_code, amount, occurred_at)
+VALUES (v_inv2, v_shift, 'card', 1000000, '2026-08-11 10:01+03:30');
+PERFORM sales.finalize_invoice(v_inv2, v_user);
 
 PERFORM pg_temp.assert_eq('پرداخت کارتی به کارت‌خوان شعبه وصل شد',
   (SELECT count(*)::text FROM treasury.payment WHERE invoice_id IN (v_inv1, v_inv2) AND account_id = POS), '2');

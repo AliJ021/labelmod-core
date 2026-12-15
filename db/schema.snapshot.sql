@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict ru7Ss83L0zGRZ1fQ5QAYBqhe3gXiJB7be5QsbgTcY1B9C2JmFKkkOFoo1HTwpBa
+\restrict iOHPlahztrudBVHZhsAcZrsqxDA5XPvTGWwSNIB1DGjEQKEfvoYdECCpWNOwfht
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -6447,6 +6447,10 @@ BEGIN
       issue := 'نتیجهٔ دریافت وجه مشخص نیست؛ با مرجع پرداخت تطبیق دهید.';
     ELSIF EXISTS (SELECT FROM sales.invoice i WHERE i.shift_id=s.id AND i.status IN ('confirmed','partially_paid')) THEN
       issue := 'فاکتور نهایی‌نشده در شیفت وجود دارد. وضعیت پرداخت را بررسی کنید.';
+    ELSIF EXISTS (SELECT FROM sales.invoice i WHERE i.shift_id=s.id
+          AND i.status IN ('finalized','paid','partially_returned','returned')
+          AND platform.business_date(i.occurred_at)<>platform.business_date(s.opened_at)) THEN
+      issue := 'تاریخ فروش با شروع شیفت فرق دارد. ثبت تفکیکی روزها لازم است.';
     ELSIF s.opening_cash<>0 OR EXISTS (SELECT 1 FROM sales.shift_cash_flows(s.id) f
       WHERE f.cash_in<>0 OR f.cash_out<>0 OR f.tx_in<>0 OR f.tx_out<>0) THEN
       issue := 'گردش نقد یا تنخواه ثبت شده؛ شمارش واقعی کشو لازم است.';
@@ -6463,18 +6467,13 @@ BEGIN
     IF post_sales THEN
       SELECT id INTO batch FROM ledger.posting_batch WHERE shift_id=s.id AND kind='shift' AND status='open';
       IF batch IS NOT NULL THEN
-        IF EXISTS (SELECT FROM sales.invoice i WHERE i.posting_batch_id=batch
-                   AND platform.business_date(i.occurred_at)<>platform.business_date(s.opened_at)) THEN
-          issue := 'تاریخ فروش با شروع شیفت فرق دارد. ثبت تفکیکی روزها لازم است.';
-        ELSE
-          BEGIN
-            PERFORM sales.post_batch(batch,p_actor);
-          EXCEPTION WHEN OTHERS THEN
-            issue := 'ثبت فروش انجام نشد. دورهٔ مالی، فاکتور و قواعد دفتر را بررسی کنید.';
-            PERFORM platform.audit('shift.post_failed','cash_shift',s.id::text,
-                jsonb_build_object('sqlstate',SQLSTATE),p_actor);
-          END;
-        END IF;
+      BEGIN
+        PERFORM sales.post_batch(batch,p_actor);
+      EXCEPTION WHEN OTHERS THEN
+        issue := 'ثبت فروش انجام نشد. دورهٔ مالی، فاکتور و قواعد دفتر را بررسی کنید.';
+        PERFORM platform.audit('shift.post_failed','cash_shift',s.id::text,
+            jsonb_build_object('sqlstate',SQLSTATE),p_actor);
+      END;
       END IF;
     END IF;
     UPDATE sales.cash_shift SET sale_ended_at=s.sale_cutoff_at,close_review=issue WHERE id=s.id;
@@ -6587,12 +6586,15 @@ CREATE FUNCTION sales.check_shift_posting_dates() RETURNS trigger
 BEGIN
   IF EXISTS (
     SELECT 1 FROM sales.cash_shift s JOIN sales.invoice i ON i.shift_id=s.id
-    WHERE s.id=NEW.shift_id AND s.sale_ended_at IS NOT NULL AND i.posting_batch_id=NEW.id
+    WHERE s.id=NEW.shift_id AND i.posting_batch_id=NEW.id
       AND i.status IN ('finalized','paid','partially_returned','returned')
       AND platform.business_date(i.occurred_at)<>NEW.business_date
-      AND NOT EXISTS (SELECT FROM ledger.journal_entry e WHERE e.ref_type='posting_batch'
+      AND (NOT EXISTS (SELECT FROM ledger.journal_entry e WHERE e.ref_type='posting_batch'
         AND e.ref_id=NEW.id AND e.kind='sale_shift' AND e.status IN ('confirmed','final')
         AND e.entry_date=platform.business_date(i.occurred_at))
+        OR (i.cogs_amount>0 AND NOT EXISTS (SELECT FROM ledger.journal_entry e WHERE e.ref_type='posting_batch'
+          AND e.ref_id=NEW.id AND e.kind='shift_cogs' AND e.status IN ('confirmed','final')
+          AND e.entry_date=platform.business_date(i.occurred_at))))
   ) THEN
     RAISE EXCEPTION 'شیفت قدیمی نیاز به ثبت تفکیکی فروش به تاریخ هر فاکتور دارد';
   END IF;
@@ -10865,7 +10867,7 @@ BEGIN
   SELECT sum(CASE WHEN direction='in' THEN amount ELSE -amount END) INTO total
     FROM treasury.payment WHERE settlement_id=s.id AND account_id=src.id AND status='succeeded';
   IF total IS DISTINCT FROM s.gross_amount OR s.gross_amount<>s.net_amount+s.fee_amount OR EXISTS (
-      SELECT FROM treasury.payment WHERE settlement_id=s.id AND (status<>'succeeded' OR account_id IS DISTINCT FROM src.id)) THEN
+      SELECT FROM treasury.payment p WHERE p.settlement_id=s.id AND treasury.deposit_eligible(p,src) IS NOT TRUE) THEN
     RAISE EXCEPTION 'پرداخت‌های این دوره تغییر کرده‌اند. بررسی حسابداری لازم است.';
   END IF;
   charge:=CASE WHEN paid=0 THEN s.fee_amount ELSE 0 END;
@@ -10894,6 +10896,100 @@ BEGIN
     jsonb_build_object('deposit',deposit,'amount',p_amount,'entry',entry,'remaining',p_remaining-p_amount),p_actor,NULL);
   RETURN deposit;
 END $_$;
+
+
+--
+-- Name: account; Type: TABLE; Schema: treasury; Owner: -
+--
+
+CREATE TABLE treasury.account (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    kind text NOT NULL,
+    branch_id uuid,
+    ledger_account_code text NOT NULL,
+    bank_name text,
+    account_no text,
+    iban text,
+    settlement_account_id uuid,
+    settlement_days smallint DEFAULT 0 NOT NULL,
+    fee_percent numeric(5,3) DEFAULT 0 NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    driver_code text,
+    driver_config jsonb DEFAULT '{}'::jsonb NOT NULL,
+    marketplace_method text,
+    CONSTRAINT account_fee_percent_check CHECK ((fee_percent >= (0)::numeric)),
+    CONSTRAINT account_kind_check CHECK ((kind = ANY (ARRAY['cash_box'::text, 'bank'::text, 'card_terminal'::text, 'gateway'::text]))),
+    CONSTRAINT marketplace_clearing_shape CHECK (((marketplace_method IS NULL) OR ((kind = 'gateway'::text) AND (branch_id IS NOT NULL) AND (settlement_account_id IS NULL)))),
+    CONSTRAINT only_terminals_have_driver CHECK (((kind = ANY (ARRAY['card_terminal'::text, 'gateway'::text])) OR (driver_code IS NULL))),
+    CONSTRAINT only_terminals_settle CHECK (((kind = ANY (ARRAY['card_terminal'::text, 'gateway'::text])) OR (settlement_account_id IS NULL)))
+);
+
+
+--
+-- Name: COLUMN account.driver_config; Type: COMMENT; Schema: treasury; Owner: -
+--
+
+COMMENT ON COLUMN treasury.account.driver_config IS 'پارامتر غیرمحرمانه دستگاه (IP، پورت، شماره ترمینال). راز اینجا نمی‌نشیند — از متغیر محیطی می‌آید.';
+
+
+--
+-- Name: payment; Type: TABLE; Schema: treasury; Owner: -
+--
+
+CREATE TABLE treasury.payment (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    invoice_id uuid,
+    return_id uuid,
+    shift_id uuid,
+    method_code text CONSTRAINT payment_method_code_not_null1 NOT NULL,
+    direction text DEFAULT 'in'::text NOT NULL,
+    amount platform.money NOT NULL,
+    ref_no text,
+    status text DEFAULT 'succeeded'::text NOT NULL,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    settled_at timestamp with time zone,
+    fee_amount platform.money DEFAULT 0 NOT NULL,
+    note text,
+    client_event_id text,
+    account_id uuid,
+    settlement_id uuid,
+    draft_refund_of uuid,
+    refund_origin_id uuid,
+    CONSTRAINT payment_amount_check CHECK (((amount)::numeric > (0)::numeric)),
+    CONSTRAINT payment_check CHECK (((refund_origin_id IS NULL) OR ((direction = 'out'::text) AND (return_id IS NOT NULL)))),
+    CONSTRAINT payment_direction_check CHECK ((direction = ANY (ARRAY['in'::text, 'out'::text]))),
+    CONSTRAINT payment_has_one_parent CHECK ((num_nonnulls(invoice_id, return_id) = 1)),
+    CONSTRAINT payment_status_check CHECK ((status = ANY (ARRAY['initiated'::text, 'pending'::text, 'unknown'::text, 'succeeded'::text, 'settled'::text, 'failed'::text, 'reversed'::text, 'reconciled'::text])))
+);
+
+
+--
+-- Name: deposit_eligible(treasury.payment, treasury.account); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.deposit_eligible(t treasury.payment, source_account treasury.account) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+  SELECT t.account_id=source_account.id AND source_account.kind IN ('card_terminal','gateway')
+    AND t.status='succeeded' AND t.settled_at IS NULL
+    AND treasury.payment_account_matches(t.method_code,t.account_id,source_account.branch_id)
+    AND (EXISTS (
+      SELECT FROM sales.invoice i WHERE i.id=t.invoice_id AND i.branch_id=source_account.branch_id
+        AND (i.status IN ('finalized','paid','partially_returned','returned')
+          -- Cancelled POS drafts never post a sale. Only an actual linked
+          -- payout resolves the receipt. Each leg retains its own date and sign.
+          OR (i.status='cancelled' AND i.channel='pos' AND EXISTS (
+            SELECT FROM treasury.payment peer WHERE peer.invoice_id=i.id AND peer.amount=t.amount
+              AND peer.status IN ('succeeded','settled','reconciled')
+              AND ((t.direction='in' AND peer.direction='out' AND peer.draft_refund_of=t.id)
+                OR (t.direction='out' AND peer.direction='in' AND t.draft_refund_of=peer.id))
+          )))
+    ) OR EXISTS (
+      SELECT FROM sales.sale_return r WHERE r.id=t.return_id AND r.branch_id=source_account.branch_id AND r.status='posted'
+    ))
+$$;
 
 
 --
@@ -11187,6 +11283,34 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+
+--
+-- Name: payment_account_matches(text, uuid, uuid); Type: FUNCTION; Schema: treasury; Owner: -
+--
+
+CREATE FUNCTION treasury.payment_account_matches(p_method text, p_account uuid, p_branch uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+  SELECT EXISTS (
+    SELECT FROM treasury.payment_method m
+    JOIN ledger.posting_rule r ON r.event_type='sale_shift' AND r.side='debit' AND r.is_active
+      AND r.leg=CASE m.kind WHEN 'cash' THEN 'cash' WHEN 'transfer' THEN 'p2p_clearing'
+        WHEN 'card_reader' THEN 'card_clearing' WHEN 'gateway' THEN 'gateway_clearing' END
+    JOIN treasury.account a ON a.id=p_account AND a.is_active AND a.ledger_account_code=r.account_code
+      AND a.kind=CASE m.kind WHEN 'cash' THEN 'cash_box' WHEN 'transfer' THEN 'bank'
+        WHEN 'card_reader' THEN 'card_terminal' WHEN 'gateway' THEN 'gateway' END
+    WHERE m.code=p_method AND (a.branch_id=p_branch OR a.branch_id IS NULL)
+      AND CASE m.code
+        WHEN 'shopino' THEN a.marketplace_method='shopino'
+        WHEN 'snappay' THEN a.id=treasury.snappay_account(p_branch)
+        WHEN 'digipay' THEN a.id=treasury.digipay_account(p_branch)
+        ELSE a.marketplace_method IS NULL AND a.id::text NOT IN
+          (coalesce(platform.setting_text('payment.snappay_account_id',''),''),
+           coalesce(platform.setting_text('payment.digipay_account_id',''),''))
+      END
+  )
+$$;
 
 
 --
@@ -11806,12 +11930,9 @@ BEGIN
       SELECT p.id,platform.business_date(p.occurred_at) AS day,
         CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END AS signed_amount
       FROM treasury.payment p
-      LEFT JOIN sales.invoice i ON i.id=p.invoice_id
-      LEFT JOIN sales.sale_return r ON r.id=p.return_id
       WHERE p.account_id=a.id AND p.status='succeeded' AND p.settlement_id IS NULL AND p.settled_at IS NULL
         AND platform.business_date(p.occurred_at)<=period_to
-        AND ((i.branch_id=a.branch_id AND i.status IN ('finalized','paid','partially_returned','returned'))
-          OR (r.branch_id=a.branch_id AND r.status='posted'))
+        AND treasury.deposit_eligible(p,a)
       ORDER BY p.id FOR UPDATE OF p
     ) x;
     IF ids IS NULL THEN CONTINUE; END IF;
@@ -12010,42 +12131,6 @@ END $$;
 --
 
 COMMENT ON FUNCTION treasury.set_device_driver(p_account uuid, p_driver text, p_config jsonb, p_reason text, p_user uuid) IS 'اتصال یک پایانه به یک درایور. درایورِ پیاده‌نشده رد می‌شود، و راز در config نمی‌نشیند.';
-
-
---
--- Name: account; Type: TABLE; Schema: treasury; Owner: -
---
-
-CREATE TABLE treasury.account (
-    id uuid DEFAULT platform.uuid_v7() NOT NULL,
-    code text NOT NULL,
-    name text NOT NULL,
-    kind text NOT NULL,
-    branch_id uuid,
-    ledger_account_code text NOT NULL,
-    bank_name text,
-    account_no text,
-    iban text,
-    settlement_account_id uuid,
-    settlement_days smallint DEFAULT 0 NOT NULL,
-    fee_percent numeric(5,3) DEFAULT 0 NOT NULL,
-    is_active boolean DEFAULT true NOT NULL,
-    driver_code text,
-    driver_config jsonb DEFAULT '{}'::jsonb NOT NULL,
-    marketplace_method text,
-    CONSTRAINT account_fee_percent_check CHECK ((fee_percent >= (0)::numeric)),
-    CONSTRAINT account_kind_check CHECK ((kind = ANY (ARRAY['cash_box'::text, 'bank'::text, 'card_terminal'::text, 'gateway'::text]))),
-    CONSTRAINT marketplace_clearing_shape CHECK (((marketplace_method IS NULL) OR ((kind = 'gateway'::text) AND (branch_id IS NOT NULL) AND (settlement_account_id IS NULL)))),
-    CONSTRAINT only_terminals_have_driver CHECK (((kind = ANY (ARRAY['card_terminal'::text, 'gateway'::text])) OR (driver_code IS NULL))),
-    CONSTRAINT only_terminals_settle CHECK (((kind = ANY (ARRAY['card_terminal'::text, 'gateway'::text])) OR (settlement_account_id IS NULL)))
-);
-
-
---
--- Name: COLUMN account.driver_config; Type: COMMENT; Schema: treasury; Owner: -
---
-
-COMMENT ON COLUMN treasury.account.driver_config IS 'پارامتر غیرمحرمانه دستگاه (IP، پورت، شماره ترمینال). راز اینجا نمی‌نشیند — از متغیر محیطی می‌آید.';
 
 
 --
@@ -15360,37 +15445,6 @@ CREATE VIEW treasury.customer_receipt_source AS
   WHERE ((t.purpose = 'customer_receipt'::text) AND (t.status = 'posted'::text) AND (t.party_type = 'customer'::text) AND (e.ref_type = 'treasury_transaction'::text) AND (e.ref_id = t.id) AND (e.branch_id = t.branch_id) AND (e.reverses_id IS NULL) AND (e.status <> 'draft'::text) AND (NOT (EXISTS ( SELECT
            FROM ledger.journal_entry r
           WHERE (r.reverses_id = e.id)))));
-
-
---
--- Name: payment; Type: TABLE; Schema: treasury; Owner: -
---
-
-CREATE TABLE treasury.payment (
-    id uuid DEFAULT platform.uuid_v7() NOT NULL,
-    invoice_id uuid,
-    return_id uuid,
-    shift_id uuid,
-    method_code text CONSTRAINT payment_method_code_not_null1 NOT NULL,
-    direction text DEFAULT 'in'::text NOT NULL,
-    amount platform.money NOT NULL,
-    ref_no text,
-    status text DEFAULT 'succeeded'::text NOT NULL,
-    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
-    settled_at timestamp with time zone,
-    fee_amount platform.money DEFAULT 0 NOT NULL,
-    note text,
-    client_event_id text,
-    account_id uuid,
-    settlement_id uuid,
-    draft_refund_of uuid,
-    refund_origin_id uuid,
-    CONSTRAINT payment_amount_check CHECK (((amount)::numeric > (0)::numeric)),
-    CONSTRAINT payment_check CHECK (((refund_origin_id IS NULL) OR ((direction = 'out'::text) AND (return_id IS NOT NULL)))),
-    CONSTRAINT payment_direction_check CHECK ((direction = ANY (ARRAY['in'::text, 'out'::text]))),
-    CONSTRAINT payment_has_one_parent CHECK ((num_nonnulls(invoice_id, return_id) = 1)),
-    CONSTRAINT payment_status_check CHECK ((status = ANY (ARRAY['initiated'::text, 'pending'::text, 'unknown'::text, 'succeeded'::text, 'settled'::text, 'failed'::text, 'reversed'::text, 'reconciled'::text])))
-);
 
 
 --
@@ -20837,4 +20891,4 @@ REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict ru7Ss83L0zGRZ1fQ5QAYBqhe3gXiJB7be5QsbgTcY1B9C2JmFKkkOFoo1HTwpBa
+\unrestrict iOHPlahztrudBVHZhsAcZrsqxDA5XPvTGWwSNIB1DGjEQKEfvoYdECCpWNOwfht
