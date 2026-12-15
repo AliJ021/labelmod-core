@@ -62,11 +62,11 @@ export async function handleInvoiceFinalized(
   const provider = settings.provider;
   const receipt = (await sql<{
     number: string | null; payable_amount: string; mobile: string | null; shop_name: string;
-    state: string | null; reason: string | null; blocked: string | null; internal: boolean;
+    state: string | null; provider:string|null; reason: string | null; blocked: string | null; internal: boolean;
   }>`
     SELECT sales.invoice_display_number(i.id) AS number, i.payable_amount::text,
            c.mobile_normalized AS mobile, b.name AS shop_name,
-           d.state, d.reason, platform.receipt_sms_block(i) AS blocked,
+           d.state, d.provider, d.reason, platform.receipt_sms_block(i) AS blocked,
            sales.exchange_receipt_root(i.id) <> i.id AS internal
     FROM sales.invoice i
     JOIN platform.branch b ON b.id=i.branch_id
@@ -94,6 +94,8 @@ export async function handleInvoiceFinalized(
   if (receipt.state === "sending" || receipt.state === "unknown") {
     throw new SmsError("نتیجهٔ تلاش قبلی مشخص نیست. پیش از ارسال مجدد گزارش سرویس را بررسی کنید.", true);
   }
+  if (receipt.state !== "pending") return skip("رسید قبلاً پردازش شده است");
+  if (receipt.provider === "log" && provider !== "log") return skip("هنگام خرید، حالت آزمایشی فعال بود");
   if (receipt.internal) return skip("تعویض روی رسید اصلی ثبت شده است");
   if (receipt.blocked) return skip(receipt.blocked);
   if (!receipt.number || !receipt.mobile) return skip("شماره فاکتور یا موبایل ثبت نشده است");
@@ -104,14 +106,9 @@ export async function handleInvoiceFinalized(
   const number = receipt.number;
   const amount = String(toToman(parseMoney(receipt.payable_amount)));
   const meli = provider === "melipayamak";
-  // A bearer link is for the original channel only. Do not retain it in SMS history.
-  const linkForInvoice = async () => {
-    const token = (await sql<{ token:string }>`SELECT sales.ensure_public_token(${invoiceId}::uuid) AS token`.execute(db)).rows[0]?.token;
-    if (!token) throw new SmsError("ساخت نشانی فاکتور ناموفق بود");
-    return settings.publicUrl + "/i/" + token;
-  };
+  // The invoice bearer URL must never be stored in SMS history.
   const fixed = settings.webSiteUrl ? settings.webSiteUrl + "/?labelmod_receipts=1" : settings.publicUrl + "/customer-receipts";
-  const link = await linkForInvoice();
+  const link = meli || provider === "log" ? fixed : await publicLink(db, invoiceId, settings.publicUrl);
   if (receipt.state === "pending") {
     const pattern = meli ? (await sql<{id:number|null;copy:string}>`
       SELECT invoice_pattern AS id, invoice_copy AS copy FROM platform.melipayamak_credential WHERE singleton
@@ -134,6 +131,7 @@ export async function handleInvoiceFinalized(
       UPDATE platform.invoice_sms_dispatch d
       SET state=CASE WHEN x.reason IS NULL THEN 'sending' ELSE 'skipped' END,
           reason=x.reason, provider=${provider}, updated_at=now(),
+          recipient_tail=CASE WHEN x.reason IS NULL AND ${provider}::text <> 'log' THEN ${to.slice(-4)}::text END,
           rendered=CASE WHEN x.reason IS NULL THEN ${rendered}::text END, pattern_id=${pattern?.id ?? null}
       FROM decision x WHERE d.invoice_id=${invoiceId}::uuid AND d.state='pending'
       RETURNING d.state,d.reason
@@ -160,12 +158,39 @@ export async function handleInvoiceFinalized(
       WHERE invoice_id=${invoiceId}::uuid AND state='sending'`.execute(db);
   }
 
-  await ctx.webhook.send({kind:"invoice", invoiceNumber:number, customerName:null,
-    mobile:to, amountRial:receipt.payable_amount, link});
-  if (receipt.state !== "pending" || provider === "log") {
-    return {done:true, skipped:true, note:provider === "log" ? "حالت آزمایشی، پیامکی ارسال نشد" : "رسید قبلاً ارسال شده است"};
-  }
-  return {done:true, note:"درخواست رسید به سرویس پیامک ارسال شد"};
+  return provider === "log"
+    ? {done:true, skipped:true, note:"حالت آزمایشی، پیامکی ارسال نشد"}
+    : {done:true, note:"درخواست رسید به سرویس پیامک ارسال شد"};
+}
+
+async function publicLink(db: Db, id: string, url: string) {
+  const token = (await sql<{ token:string }>`SELECT sales.ensure_public_token(${id}::uuid) AS token`.execute(db)).rows[0]?.token;
+  if (!token) throw new SmsError("ساخت نشانی فاکتور ناموفق بود");
+  return url + "/i/" + token;
+}
+
+export async function handleInvoiceWebhook(ctx: HandlerContext, msg: OutboxMessage): Promise<HandlerResult> {
+  const id = String(msg.payload["invoice_id"] ?? "");
+  const { db, settings } = ctx;
+  const skipped = {done:true, skipped:true, note:"ارسال لینک رسید متوقف است"} as const;
+  if (!settings.webhookEnabled || !settings.webhookUrl) return skipped;
+  const row = (await sql<{number:string; mobile:string; amount:string}>`
+    SELECT sales.invoice_display_number(i.id) AS number, c.mobile_normalized AS mobile, i.payable_amount::text AS amount
+    FROM platform.invoice_sms_dispatch d JOIN sales.invoice i ON i.id=d.invoice_id
+    JOIN sales.customer c ON c.id=i.customer_id
+    WHERE d.invoice_id=${id}::uuid AND d.webhook_pending
+      AND sales.exchange_receipt_root(i.id)=i.id AND platform.receipt_sms_block(i,true) IS NULL
+      AND platform.setting_bool('notify.webhook_enabled',false)
+      AND btrim(platform.setting_text('notify.webhook_url',''))=${settings.webhookUrl}
+  `.execute(db)).rows[0];
+  const mobile = row && toLocalMobile(row.mobile);
+  if (!row?.number || !mobile) return skipped;
+  if (!settings.publicUrl) throw new SmsError("نشانی عمومی فاکتور مشخص نیست");
+  const link = await publicLink(db, id, settings.publicUrl);
+  await ctx.webhook.send({kind:"invoice", invoiceNumber:row.number, customerName:null,
+    mobile, amountRial:row.amount, link});
+  await sql`UPDATE platform.invoice_sms_dispatch SET webhook_pending=false WHERE invoice_id=${id}::uuid`.execute(db);
+  return {done:true, note:"لینک رسید به پیام‌رسان ارسال شد"};
 }
 
 /**
@@ -182,7 +207,7 @@ export async function handleChequeDue(
   msg: OutboxMessage,
 ): Promise<HandlerResult> {
   if (!ctx.settings.chequeDueSms) {
-    return { done: true, note: "پیامک هشدار چک خاموش است" };
+    return { done: true, skipped:true, note: "پیامک هشدار چک خاموش است" };
   }
   const to = toLocalMobile(ctx.settings.managerMobile);
   if (!to) {
@@ -199,7 +224,7 @@ export async function handleChequeDue(
 
   // وصول‌شده، برگشتی و باطل دیگر هشدار لازم ندارند.
   if (!["in_hand", "deposited", "issued", "endorsed"].includes(status)) {
-    return { done: true, note: `چک دیگر باز نیست (${status})` };
+    return { done: true, skipped:true, note: `چک دیگر باز نیست (${status})` };
   }
 
   const daysLeft = Number(msg.payload["days_left"] ?? 0);
@@ -250,7 +275,7 @@ export async function handleHealthAlert(
   msg: OutboxMessage,
 ): Promise<HandlerResult> {
   if (!ctx.settings.healthAlerts) {
-    return { done: true, note: "هشدار سلامت خاموش است" };
+    return { done: true, skipped:true, note: "هشدار سلامت خاموش است" };
   }
 
   const code = String(msg.payload["code"] ?? "");
@@ -273,17 +298,17 @@ export async function handleHealthAlert(
    *    موضوع‌های پیامکی است، این Handler با پیامکِ خاموش هم می‌رسد — و
    *    بی این خط، تلاش می‌کرد پیامکی بفرستد که مالک خاموشش کرده.
    */
-  const to = ctx.settings.smsEnabled ? toLocalMobile(ctx.settings.managerMobile) : null;
+  const to = ctx.settings.smsEnabled && ctx.settings.provider !== "log" ? toLocalMobile(ctx.settings.managerMobile) : null;
   const canWebhook = ctx.settings.webhookEnabled && ctx.settings.webhookUrl !== "";
 
   // هیچ مقصدی تنظیم نشده: پیام بسته می‌شود با یادداشتی که در لاگ
   // دیده می‌شود. ناموفق‌کردنش یعنی نامهٔ مرده پر شود از هشدارهایی که
   // مقصد نداشتند — و همان‌جا یک خطای واقعی گم شود.
   if (!to && !canWebhook) {
-    return { done: true, note: `هشدار ${code}: مقصدی تنظیم نشده` };
+    return { done: true, skipped:true, note: `هشدار ${code}: مقصدی تنظیم نشده` };
   }
 
-  if (to) {
+  if (to && msg.payload["sms_finished"] !== true) {
     await ctx.sms.send(
       to,
       `${mark} ${title}\nتعداد: ${count.toLocaleString("fa-IR")}` +
@@ -292,6 +317,17 @@ export async function handleHealthAlert(
     );
   }
 
+  if (!canWebhook) return {done:true,note:"هشدار پیامکی انجام شد"};
+  // A webhook retry must not repeat an accepted SMS or revive a disabled one.
+  if (msg.payload["sms_finished"] !== true) {
+    try {
+      await sql`UPDATE platform.outbox_message
+        SET payload = payload || '{"sms_finished":true}'::jsonb
+        WHERE id=${msg.id} AND topic='health.alert'`.execute(ctx.db);
+    } catch {
+      throw new SmsError("ثبت وضعیت پیامک هشدار ممکن نشد. پیش از تلاش مجدد گزارش سرویس را بررسی کنید.", true);
+    }
+  }
   await ctx.webhook.send({
     kind: "health",
     code,
@@ -374,6 +410,7 @@ export const HANDLERS: Record<
     return { done: true, note: "درخواست کد ورود پردازش شد" };
   },
   "invoice.finalized": handleInvoiceFinalized,
+  "invoice.webhook": handleInvoiceWebhook,
   "manager.digest": sendManagerDigest,
   "customer.receipt_otp": deliverReceiptOtp,
   "cheque.due": handleChequeDue,

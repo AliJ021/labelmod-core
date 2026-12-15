@@ -216,7 +216,7 @@ SELECT * FROM (VALUES
    {"value":"kavenegar","label":"کاوه‌نگار"},
    {"value":"smsir","label":"sms.ir"},
    {"value":"melipayamak","label":"ملی‌پیامک (API کلیددار)"}]'::jsonb, NULL, NULL, NULL,
- 'با «log» هیچ پیامکی واقعاً نمی‌رود و متنش در لاگ دیده می‌شود. برای آزمایش پیش از خرید اعتبار.',
+ 'در حالت آزمایشی پیامک ارسال نمی‌شود و متن در لاگ نمی‌آید. پیام‌رسان مسیر مستقلی دارد.',
  20, 'settings.manage', true),
 
 ('notify.webhook_enabled', 'false'::jsonb,
@@ -301,9 +301,9 @@ SELECT * FROM (VALUES
  70, 'settings.manage', true),
 
 ('notify.sms_sender', '""'::jsonb,
- 'شماره فرستنده در پنل سرویس‌دهنده. خالی یعنی شماره پیش‌فرض پنل.', false,
+ 'شمارهٔ خط فرستنده در پنل سرویس‌دهنده.', false,
  'text', 'شماره فرستنده', 'notify', NULL, NULL, NULL, NULL,
- 'اگر خالی بماند، سرویس‌دهنده شماره پیش‌فرض حساب را به کار می‌برد.',
+ 'برای متن آزاد ملی‌پیامک خط عددی تأییدشده لازم است. پترن خدماتی به این خط نیاز ندارد.',
  30, 'settings.manage', true),
 
 -- پیامک فاکتور: یک لینک، نه یک PDF.

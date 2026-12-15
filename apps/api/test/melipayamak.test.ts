@@ -112,3 +112,20 @@ test("manager alerts use the selected shared patterns without a sender line", as
     [31,["دریافتی","500,000","امروز سررسید است"]],[32,["بکاپ دیر شده","1"]]
   ]);
 });
+
+test("HTTP success requires per-recipient evidence from each SMS provider",async()=>{
+  const original=globalThis.fetch;
+  try {
+    for(const provider of ["smsir","kavenegar"]) {
+      const sender=makeSender({provider,sender:"1000",apiKey:"fake"});
+      const send=()=>sender.send("09120000000","test");
+      globalThis.fetch=async()=>Response.json({status:400,return:{status:400}});
+      await assert.rejects(send,/نپذیرفت/);
+      globalThis.fetch=async()=>Response.json({});
+      await assert.rejects(send,/تأیید معتبر/);
+      globalThis.fetch=async()=>Response.json(provider==="smsir"
+        ? {status:1,data:{messageIds:[123456]}} : {return:{status:200},entries:[{messageid:123456}]});
+      assert.equal(await send(),"123456");
+    }
+  }finally{globalThis.fetch=original;}
+});

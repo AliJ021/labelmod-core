@@ -471,7 +471,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     returns: new PurchaseReturnService(deps.db),
     orders: new PurchaseOrderService(deps.db),
   });
-  registerMeliPayamakRoutes(app, deps.db, config.SMS_CREDENTIAL_KEY);
+  registerMeliPayamakRoutes(app, deps.db, config.SMS_CREDENTIAL_KEY, Boolean(config.SMS_API_KEY));
   registerSettingsRoutes(app, {
     db: deps.db,
     settings: new SettingService(deps.db),

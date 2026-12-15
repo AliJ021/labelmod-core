@@ -118,3 +118,16 @@ test("Worker: کلید پیامک ناقص صف Push مستقل را خراب ن
   const state = await sql<{ status: string }>`SELECT status FROM platform.outbox_message WHERE id=${row.rows[0]!.id}::bigint`.execute(handle.db);
   assert.equal(state.rows[0]!.status, "sent");
 });
+
+test("SMS settings normalize Persian digits and validate contact and templates",async()=>{
+  const patch=(key:string,value:string)=>app.inject({method:"PATCH",url:"/settings/"+key,...sessions.admin,payload:{value}});
+  assert.equal((await patch("notify.sms_sender","۱۰۰٠١٢٣")).json().value,"1000123");
+  assert.equal((await patch("notify.manager_mobile","123")).statusCode,422);
+  assert.equal((await patch("notify.manager_mobile","۰۹۱۲۰۰۰۰۰۰۰")).json().value,"09120000000");
+  const input={revision:(await status()).revision,accountName:"lab",otpPattern:1};
+  assert.equal((await save({...input,otpCopy:"بدون متغیر"})).statusCode,422);
+  assert.equal((await save({...input,otpCopy:"کد {0}",apiKey:SECRET,transport:"console"})).statusCode,200);
+  const revision=(await status()).revision;
+  assert.equal((await save({revision,accountName:"lab",otpCopy:"بدون متغیر"})).statusCode,422);
+  assert.equal((await save({...input,revision,transport:"panel"})).statusCode,422);
+});

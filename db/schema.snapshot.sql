@@ -4095,12 +4095,21 @@ CREATE FUNCTION platform.capture_invoice_sms() RETURNS trigger
 BEGIN
   IF pg_input_is_valid(NEW.payload->>'invoice_id','uuid') THEN
     WITH decision AS MATERIALIZED (
-      SELECT i.id,platform.receipt_sms_block(i) AS blocked FROM sales.invoice i
+      SELECT i.id, platform.receipt_sms_block(i) AS blocked,
+        CASE WHEN platform.setting_bool('notify.webhook_enabled',false)
+          AND btrim(platform.setting_text('notify.webhook_url',''))<>''
+        THEN platform.receipt_sms_block(i,true) IS NULL ELSE false END AS hook
+      FROM sales.invoice i
       WHERE i.id=(NEW.payload->>'invoice_id')::uuid
+    ), captured AS (
+      INSERT INTO platform.invoice_sms_dispatch(invoice_id,state,reason,provider,webhook_pending)
+      SELECT id,CASE WHEN blocked IS NULL THEN 'pending' ELSE 'skipped' END,
+        blocked,platform.setting_text('notify.sms_provider','log'),hook FROM decision
+      ON CONFLICT (invoice_id) DO NOTHING RETURNING invoice_id,webhook_pending
     )
-    INSERT INTO platform.invoice_sms_dispatch(invoice_id,state,reason)
-    SELECT id,CASE WHEN blocked IS NULL THEN 'pending' ELSE 'skipped' END,blocked FROM decision
-    ON CONFLICT (invoice_id) DO NOTHING;
+    INSERT INTO platform.outbox_message(topic,payload)
+    SELECT 'invoice.webhook',jsonb_build_object('invoice_id',invoice_id)
+      FROM captured WHERE webhook_pending;
   END IF;
   RETURN NEW;
 END $$;
@@ -4564,6 +4573,21 @@ COMMENT ON FUNCTION platform.health_alerts() IS 'هشت زنگ خطر سیستم
 
 
 --
+-- Name: mark_test_sms(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.mark_test_sms() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF platform.setting_text('notify.sms_provider','log')='log' THEN
+    NEW.payload := NEW.payload || '{"sms_test_mode":true}'::jsonb;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: next_document_no(uuid, text, smallint); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -4684,17 +4708,17 @@ COMMENT ON COLUMN sales.invoice.recipient_id IS 'گیرنده، وقتی خری�
 
 
 --
--- Name: receipt_sms_block(sales.invoice); Type: FUNCTION; Schema: platform; Owner: -
+-- Name: receipt_sms_block(sales.invoice, boolean); Type: FUNCTION; Schema: platform; Owner: -
 --
 
-CREATE FUNCTION platform.receipt_sms_block(i sales.invoice) RETURNS text
+CREATE FUNCTION platform.receipt_sms_block(i sales.invoice, for_hook boolean DEFAULT false) RETURNS text
     LANGUAGE sql STABLE
     AS $$
   SELECT CASE
     WHEN i.customer_id IS NULL THEN 'فاکتور بدون مشتری است'
     WHEN i.status NOT IN ('paid','finalized') THEN 'وضعیت فاکتور تغییر کرده است'
-    WHEN NOT platform.setting_bool('notify.sms_enabled',false) THEN 'ارسال پیامک فروشگاه خاموش است'
-    WHEN NOT platform.setting_bool('notify.invoice_sms',false) THEN 'ارسال پیامک فاکتور خاموش است'
+    WHEN NOT for_hook AND NOT platform.setting_bool('notify.sms_enabled',false) THEN 'ارسال پیامک فروشگاه خاموش است'
+    WHEN NOT for_hook AND NOT platform.setting_bool('notify.invoice_sms',false) THEN 'ارسال پیامک فاکتور خاموش است'
     WHEN NOT platform.setting_bool('notify.customer_receipts',true) THEN 'دریافت رسید برای همه خاموش است'
     WHEN NOT EXISTS (SELECT FROM sales.customer c WHERE c.id=i.customer_id
                       AND c.mobile_normalized IS NOT NULL AND coalesce(c.receipt_preference,true))
@@ -5317,6 +5341,19 @@ END $$;
 
 
 --
+-- Name: stop_pending_digest(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.stop_pending_digest() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  UPDATE platform.manager_digest SET state='skipped',updated_at=now() WHERE state='queued';
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: stop_pending_receipts(); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -5325,11 +5362,22 @@ CREATE FUNCTION platform.stop_pending_receipts() RETURNS trigger
     AS $$
 BEGIN
   IF TG_TABLE_SCHEMA='sales' THEN
+    UPDATE platform.invoice_sms_dispatch d SET webhook_pending=false FROM sales.invoice i
+    WHERE d.webhook_pending AND d.invoice_id=i.id AND i.customer_id=NEW.id;
     UPDATE platform.invoice_sms_dispatch d
     SET state='skipped',reason='دریافت رسید برای مشتری متوقف شد',updated_at=now()
     FROM sales.invoice i
     WHERE d.state='pending' AND d.invoice_id=i.id AND i.customer_id=NEW.id;
   ELSE
+    IF NEW.key IN ('notify.webhook_enabled','notify.webhook_url','notify.customer_receipts','notify.accounting_web_receipt') THEN
+      UPDATE platform.invoice_sms_dispatch d SET webhook_pending=false WHERE d.webhook_pending
+        AND (NEW.key<>'notify.accounting_web_receipt' OR EXISTS (
+          SELECT FROM sales.invoice i WHERE i.id=d.invoice_id AND i.channel='web'));
+    END IF;
+    IF NEW.key IN ('notify.sms_enabled','notify.sms_provider') THEN
+      UPDATE platform.manager_digest SET state='skipped',updated_at=now() WHERE state='queued';
+    END IF;
+    IF NEW.key IN ('notify.webhook_enabled','notify.webhook_url','notify.sms_provider') THEN RETURN NEW; END IF;
     UPDATE platform.invoice_sms_dispatch d
     SET state='skipped',reason=CASE WHEN NEW.key='notify.accounting_web_receipt'
         THEN 'ارسال رسید خرید سایت متوقف شد' ELSE 'ارسال رسید در تنظیمات فروشگاه متوقف شد' END,
@@ -13465,6 +13513,8 @@ CREATE TABLE platform.invoice_sms_dispatch (
     pattern_id integer,
     provider text,
     reason text,
+    webhook_pending boolean DEFAULT false NOT NULL,
+    recipient_tail character varying(4),
     CONSTRAINT invoice_sms_dispatch_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'sending'::text, 'accepted'::text, 'submitted'::text, 'unknown'::text, 'skipped'::text, 'failed'::text])))
 );
 
@@ -13479,7 +13529,7 @@ CREATE TABLE platform.manager_digest (
     rendered text,
     provider_ref text,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT manager_digest_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'sending'::text, 'accepted'::text, 'unknown'::text])))
+    CONSTRAINT manager_digest_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'sending'::text, 'accepted'::text, 'unknown'::text, 'skipped'::text, 'failed'::text])))
 );
 
 
@@ -16529,6 +16579,13 @@ CREATE INDEX external_id_map_entity_type_entity_id_idx ON platform.external_id_m
 
 
 --
+-- Name: invoice_hook_pending; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX invoice_hook_pending ON platform.invoice_sms_dispatch USING btree (invoice_id) WHERE webhook_pending;
+
+
+--
 -- Name: invoice_sms_dispatch_recent; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -17264,6 +17321,13 @@ CREATE TRIGGER fifo_transition_guard BEFORE UPDATE OF value ON platform.setting 
 
 
 --
+-- Name: outbox_message mark_test_sms; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER mark_test_sms BEFORE INSERT ON platform.outbox_message FOR EACH ROW WHEN ((new.topic = ANY (ARRAY['health.alert'::text, 'cheque.due'::text, 'customer.receipt_otp'::text, 'auth.sms_otp'::text]))) EXECUTE FUNCTION platform.mark_test_sms();
+
+
+--
 -- Name: outbox_message outbox_correlation_t; Type: TRIGGER; Schema: platform; Owner: -
 --
 
@@ -17282,6 +17346,20 @@ CREATE TRIGGER restore_drill_no_update BEFORE DELETE OR UPDATE ON platform.resto
 --
 
 CREATE TRIGGER setting_value_guard BEFORE UPDATE ON platform.setting FOR EACH ROW EXECUTE FUNCTION platform.setting_value_guard();
+
+
+--
+-- Name: setting stop_changed_channel; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER stop_changed_channel AFTER UPDATE OF value ON platform.setting FOR EACH ROW WHEN (((old.value IS DISTINCT FROM new.value) AND ((new.key = ANY (ARRAY['notify.webhook_url'::text, 'notify.sms_provider'::text])) OR ((new.key = 'notify.webhook_enabled'::text) AND (new.value = 'false'::jsonb))))) EXECUTE FUNCTION platform.stop_pending_receipts();
+
+
+--
+-- Name: melipayamak_credential stop_pending_digest; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER stop_pending_digest AFTER UPDATE OF digest_enabled ON platform.melipayamak_credential FOR EACH ROW WHEN ((old.digest_enabled AND (NOT new.digest_enabled))) EXECUTE FUNCTION platform.stop_pending_digest();
 
 
 --

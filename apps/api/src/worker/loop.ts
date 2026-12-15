@@ -155,6 +155,11 @@ export interface TickResult {
  *    اصلاً کاری ندارد». برای موضوعی که کانال دیگری هم دارد (Webhook،
  *    Push سایت) این **غلط** است و پیام را بی‌صدا می‌بلعد.
  */
+async function closeDigest(db: LoopOptions["db"], msg: {payload:Record<string,unknown>}, state:"failed"|"skipped") {
+  await sql`UPDATE platform.manager_digest SET state=${state}, updated_at=now()
+    WHERE report_date::text=${String(msg.payload["date"] ?? "")} AND state='queued'`.execute(db);
+}
+
 const SMS_ONLY_TOPICS = new Set(["cheque.due", "manager.digest"]);
 
 /**
@@ -339,16 +344,19 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
     let result: Awaited<ReturnType<typeof handler>>;
     try {
       // A cashier may disable receipts while an earlier network call is still pending.
-      const current = msg.topic === "invoice.finalized" || SMS_ONLY_TOPICS.has(msg.topic)
-        ? context(await readNotifySettings(opts.db)) : batchContext;
-      if (!current.settings.smsEnabled && SMS_ONLY_TOPICS.has(msg.topic)) {
+      const current = msg.topic.startsWith("web.") ? batchContext : context(await readNotifySettings(opts.db));
+      const dryRun = current.settings.provider === "log" || msg.payload["sms_test_mode"] === true;
+      if (dryRun && msg.topic === "health.alert") current.settings.smsEnabled = false;
+      if ((SMS_ONLY_TOPICS.has(msg.topic) || msg.topic === "auth.sms_otp" || msg.topic === "customer.receipt_otp")
+          && (!current.settings.smsEnabled || dryRun)) {
+        if (msg.topic === "manager.digest") await closeDigest(opts.db, msg, "skipped");
         if (await complete(opts, lease)) out.skipped++;
         else out.lost++;
         continue;
       }
       result = await handler(current, msg);
     } catch (err) {
-      const permanent = err instanceof SmsError && err.permanent;
+      const permanent = err instanceof SmsError && (err.permanent || err.uncertain);
       const retryAfter = err instanceof SmsError ? err.retryAfterSeconds : null;
       const message = err instanceof Error ? err.message : String(err);
       const status = await failMessage(
@@ -364,6 +372,7 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
         opts.log(`↷ ${msg.topic} #${msg.id} — شکست خورد ولی اجاره دیگر مال این Worker نبود؛ ثبت نشد`);
         continue;
       }
+      if (status === "dead" && msg.topic === "manager.digest") await closeDigest(opts.db, msg, "failed");
       if (status === "dead" && msg.topic === "invoice.finalized") {
         await sql`UPDATE platform.invoice_sms_dispatch
           SET state='failed', reason=coalesce(reason,'ارسال رسید ناموفق بود. تنظیمات پیامک و نشانی عمومی را بررسی کنید.'),updated_at=now()

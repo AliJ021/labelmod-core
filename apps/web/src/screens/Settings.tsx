@@ -56,7 +56,7 @@ import { useEffect } from "react";
  */
 /** آیکون تزئینی هر بخش در ناوبری کناری (طرح ۱۰)؛ نام همان برچسب است. */
 const SETTINGS_ICONS: Record<SettingsKey, IconName> = {
-  appearance: "sun", pin: "key", twofactor: "shield", keys: "settings", health: "bell", woocommerce: "external",
+  appearance: "sun", pin: "key", twofactor: "shield", keys: "settings", sms: "bell", health: "bell", woocommerce: "external",
   backups: "database", accounts: "layers", mapping: "swap", snappay: "card", digipay: "card", terminals: "card",
   opening: "doc", staff: "people", permissions: "lock", devices: "monitor",
 };
@@ -85,8 +85,8 @@ export function Settings({ access, currentUserId, onOwnPassword }: { access: Nav
       <NestedPageHeaders>
       <TabPanels id={tabsId} items={panels} value={tab} className="settings-content" mobileLabel={mobile}>
 
-      {tab === "keys" ? (
-        <SettingKeys onOpenTerminals={() => setTab("terminals")} />
+      {tab === "keys" || tab === "sms" ? (
+        <SettingKeys key={tab} smsOnly={tab === "sms"} onOpenSms={() => setTab("sms")} onOpenTerminals={() => setTab("terminals")} />
       ) : tab === "appearance" ? (
         <Appearance />
       ) : tab === "accounts" ? (

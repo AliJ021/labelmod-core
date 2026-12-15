@@ -77,6 +77,10 @@ export interface SmsSender {
  * `null` یعنی شماره اصلاً موبایل ایران نیست — یک خطای دائمی، نه چیزی
  * که با تلاش دوباره درست شود.
  */
+export function smsDigits(value: string) {
+  return value.trim().replace(/[۰-۹٠-٩]/g, digit => String(digit.charCodeAt(0) & 15));
+}
+
 export function toLocalMobile(raw: string): string | null {
   // رقم فارسی و عربی هم می‌آید: مشتری در فرم سایت با صفحه‌کلید فارسی
   // تایپ می‌کند و «۰۹۱۲…» برای سرویس‌دهنده یک رشته بی‌معناست.
@@ -132,8 +136,29 @@ function logSender(): SmsSender {
  * باطل) و تلاش دوباره همان جواب را می‌گیرد. ۵xx و خطای شبکه یعنی شاید
  * دفعه بعد برود. همان تفکیکی که افزونه ووکامرس دارد.
  */
-async function check(res: Response, provider: string): Promise<void> {
-  if (res.ok) return;
+async function check(res: Response, provider: string): Promise<string> {
+  if (res.ok) {
+    const data = await res.json().catch(() => null) as {
+      status?: unknown; data?: {messageIds?:unknown[]}; return?:{status?:unknown}; entries?:{messageid?:unknown}[];
+    } | null;
+    const bulk = provider === "sms.ir";
+    const status = bulk ? data?.status : data?.return?.status;
+    const ids = bulk ? data?.data?.messageIds : data?.entries;
+    const id = bulk ? data?.data?.messageIds?.[0] : data?.entries?.[0]?.messageid;
+    const valid = typeof id === "number" ? Number.isSafeInteger(id) && id > 0
+      : typeof id === "string" && /^[1-9]\d*$/.test(id);
+    if ((typeof status === "number" || typeof status === "string") &&
+        /^\d+$/.test(String(status)) && Number(status) !== (bulk ? 1 : 200)) {
+      throw new SmsError(`${provider} درخواست را نپذیرفت. گزارش سرویس را بررسی کنید.`, true);
+    }
+    if (bulk && Number(status) === 1 && (id === null || id === 0 || id === "0")) {
+      throw new SmsError("سرویس پیامک این گیرنده را نپذیرفت.", true);
+    }
+    if (String(status) !== (bulk ? "1" : "200") || !Array.isArray(ids) || ids.length !== 1 || !valid) {
+      throw new SmsError("پاسخ سرویس پیامک تأیید معتبر ندارد. گزارش سرویس را بررسی کنید.", true, null, true);
+    }
+    return String(id);
+  }
   await res.body?.cancel().catch(() => undefined);
   const permanent = res.status >= 400 && res.status < 500 && res.status !== 429;
   throw new SmsError(
@@ -145,6 +170,11 @@ async function check(res: Response, provider: string): Promise<void> {
 }
 
 /** کاوه‌نگار — https://api.kavenegar.com */
+async function postSms(url: string, init: RequestInit) {
+  try { return await fetch(url, { ...init, redirect: "error" }); }
+  catch { throw new SmsError("نتیجه ارسال نامعلوم است. گزارش سرویس پیامک را بررسی کنید.", true, null, true); }
+}
+
 function kavenegarSender(config: SmsConfig): SmsSender {
   if (!config.apiKey) {
     throw new SmsError("کلید سرویس پیامک (SMS_API_KEY) تنظیم نشده است", true);
@@ -157,13 +187,13 @@ function kavenegarSender(config: SmsConfig): SmsSender {
       const params = new URLSearchParams({ receptor: to, message: text });
       if (config.sender) params.set("sender", config.sender);
 
-      const res = await fetch(url, {
+      const res = await postSms(url, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: params,
         signal: AbortSignal.timeout(20_000),
       });
-      await check(res, "کاوه‌نگار");
+      return check(res, "کاوه‌نگار");
     },
   };
 }
@@ -175,7 +205,7 @@ function smsIrSender(config: SmsConfig): SmsSender {
   }
   return {
     async send(to, text) {
-      const res = await fetch("https://api.sms.ir/v1/send/bulk", {
+      const res = await postSms("https://api.sms.ir/v1/send/bulk", {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -189,7 +219,7 @@ function smsIrSender(config: SmsConfig): SmsSender {
         }),
         signal: AbortSignal.timeout(20_000),
       });
-      await check(res, "sms.ir");
+      return check(res, "sms.ir");
     },
   };
 }
@@ -197,8 +227,9 @@ function smsIrSender(config: SmsConfig): SmsSender {
 /** ملی‌پیامک — قرارداد کلیددار https://console.melipayamak.com/send/simple */
 function meliPayamakSender(config: SmsConfig): SmsSender {
   if (!config.apiKey.trim()) {
-    throw new SmsError("کلید سرویس پیامک (SMS_API_KEY) تنظیم نشده است", true);
+    throw new SmsError("کلید ملی‌پیامک را در تنظیمات پیامک، بخش اتصال ذخیره کنید.", true);
   }
+  config = { ...config, sender: smsDigits(config.sender) };
   const panel = config.transport === "panel";
   if (panel && !config.accountName?.trim()) throw new SmsError("نام کاربری پنل ملی‌پیامک لازم است", true);
   if (!config.otpPattern && !config.invoicePattern && !config.digestPattern && !config.chequePattern && !config.healthPattern && !/^\d+$/.test(config.sender)) {

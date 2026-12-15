@@ -13,7 +13,7 @@ import { buildApp } from "../src/http/app.ts";
 import { loadConfig } from "../src/lib/config.ts";
 import { loginWithMfa } from "./helpers/login-with-mfa.ts";
 import { InvoiceService } from "../src/sales/invoice.ts";
-import { handleInvoiceFinalized } from "../src/worker/handlers.ts";
+import { handleInvoiceFinalized, handleInvoiceWebhook } from "../src/worker/handlers.ts";
 import { readNotifySettings } from "../src/worker/settings.ts";
 import { drainDbOnClose } from "./helpers/drained-db.ts";
 
@@ -149,7 +149,14 @@ describe("شمارهٔ عددی فاکتور: مهاجرت، هم‌زمانی �
         webPush:{send:async () => {throw new Error("unexpected web push");}},
       };
       const event = {id:"test",topic:"invoice.finalized",payload:{invoice_id:historical.id,number:historical.number},attempts:0};
-      await assert.rejects(handleInvoiceFinalized(notify,event),/offline/);
+      for (const [k,v] of [["notify.webhook_enabled",true],["notify.webhook_url","https://example.test/hook"]] as const)
+        await sql`SELECT platform.set_setting(${k},${JSON.stringify(v)}::jsonb,'تست',${ACTOR}::uuid)`.execute(owner.db);
+      await sql`UPDATE platform.invoice_sms_dispatch SET webhook_pending=true WHERE invoice_id=${historical.id}::uuid`.execute(owner.db);
+      notify.settings.webhookEnabled=true;
+      notify.settings.webhookUrl="https://example.test/hook";
+      await handleInvoiceFinalized(notify,event);
+      await assert.rejects(handleInvoiceWebhook(notify,event),/offline/);
+      await handleInvoiceWebhook(notify,event);
       await handleInvoiceFinalized(notify,event);
       assert.equal(messages.length,1);assert.ok(messages[0]!.includes(`فاکتور ${number} ثبت شد`));
       assert.ok(!messages[0]!.includes(historical.number));

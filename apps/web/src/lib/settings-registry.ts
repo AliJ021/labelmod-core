@@ -39,6 +39,7 @@ export const SETTINGS_SECTIONS = [
   { key: "pin", label: "PIN من — ساخت و تغییر", group: "حساب من", scope: "personal", anyOf: [] },
   { key: "twofactor", label: "ورود دومرحله‌ای", group: "حساب من", scope: "personal", anyOf: [] },
   { key: "keys", label: "تنظیمات", group: "عمومی", scope: "admin", anyOf: ["settings.view"] },
+  { key: "sms", label: "پیامک و اعلان‌ها", group: "عمومی", scope: "admin", anyOf: ["settings.view"] },
   { key: "health", label: "سلامت سیستم", group: "عمومی", scope: "admin", anyOf: ["settings.view"] },
   { key: "woocommerce", label: "اتصال ووکامرس", group: "عمومی", scope: "admin", anyOf: ["settings.view"] },
   { key: "backups", label: "پشتیبان‌گیری و بازیابی", group: "عمومی", scope: "admin", anyOf: ["backup.view"] },

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import {test,expect,customer,openZone,type MockApi} from "./fixtures";
+import {test,expect,customer,settings,type MockApi} from "./fixtures";
 function setup(api:MockApi){
  const user={...customer,id:"c1",fullName:"مشتری آزمایشی",consentMarketing:false,consentSms:false,receiptPreference:true,marketingPreference:true};
  api.defaults["GET /customers"]={customers:[user]};
@@ -70,9 +70,17 @@ test("routing label after saving global preference and after reload",async({page
  routing.customerReceiptsEnabled=r.value;
  await route.fulfill({json:item});
  });
- await page.goto("/");await openZone(page,"تنظیمات");
+ await page.goto("/");await settings(page,"sms","پیامک و اعلان‌ها");
  const status=page.getByText(/^رسید خرید ·/);
  await expect(status).toContainText("طبق تنظیم پرونده");
+ await status.click();
+ const first=page.locator('[data-setting="'+r.key+'"]');
+ await first.locator("label.switch").click();
+ await page.locator(".sms-nav").getByRole("button",{name:"اتصال"}).click();
+ await page.locator(".sms-nav").getByRole("button",{name:/مشتریان.*ذخیره‌نشده/}).click();
+ await expect(first.getByRole("switch")).not.toBeChecked();
+ await first.getByRole("button",{name:"بازگردانی"}).click();
+ await expect(first.getByRole("switch")).toBeChecked();
  for(const item of [r,m]){
  const box=page.locator('[data-setting="'+item.key+'"]');
  const control=box.getByRole("switch");await box.locator("label.switch").click();
@@ -81,6 +89,7 @@ test("routing label after saving global preference and after reload",async({page
  await expect(control).not.toBeChecked();
  expect(item.value).toBe(false);
  }
+ await page.getByRole("button",{name:"نمای کلی",exact:true}).click();
  await expect(status).toContainText("دریافت رسید برای همه خاموش است");
  await page.reload();await expect(status).toContainText("دریافت رسید برای همه خاموش است");
 });

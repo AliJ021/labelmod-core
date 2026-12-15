@@ -32,7 +32,7 @@ import { AuthService } from "../src/auth/service.ts";
 import { buildApp } from "../src/http/app.ts";
 import { loadConfig } from "../src/lib/config.ts";
 import { tick, type LoopOptions } from "../src/worker/loop.ts";
-import {handleInvoiceFinalized} from "../src/worker/handlers.ts";
+import {handleInvoiceFinalized,handleInvoiceWebhook} from "../src/worker/handlers.ts";
 import {sendManagerDigest} from "../src/worker/digest.ts";
 import {readNotifySettings} from "../src/worker/settings.ts";
 import { SmsError, toLocalMobile } from "../src/worker/sms.ts";
@@ -236,6 +236,114 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
     }
   });
 
+  test("dry runs stay dry and the webhook respects customer preferences independently",async()=>{
+    const original = globalThis.fetch;
+    const run = () => tick({...opts(),smsApiKey:"test",webhookToken:"test",skipProducers:true});
+    const requests:string[]=[];
+    try {
+      globalThis.fetch=async url=>{
+        requests.push(new URL(String(url)).hostname);
+        return Response.json({status:1,data:{messageIds:[123456]}});
+      };
+      const dry=await finalizedInvoice(true);
+      await set("notify.sms_provider","smsir");
+      await run();
+      assert.equal((await dispatch(dry)).state,"skipped");
+      assert.deepEqual(requests,[]);
+      await set("notify.webhook_url","https://example.test/hook");
+      await set("notify.webhook_enabled",true);
+      await set("notify.sms_enabled",false);
+      await finalizedInvoice(true);
+      await run();
+      assert.deepEqual(requests,["example.test"]);
+      await sql`UPDATE sales.customer SET receipt_preference=false WHERE id=${customerId}::uuid`.execute(handle.db);
+      await finalizedInvoice(true);
+      await run();
+      assert.equal(requests.length,1);
+    } finally {
+      globalThis.fetch=original;
+      await sql`UPDATE sales.customer SET receipt_preference=true WHERE id=${customerId}::uuid`.execute(handle.db);
+      await set("notify.webhook_enabled",false);
+      await set("notify.sms_enabled",true);
+      await set("notify.sms_provider","log");
+    }
+  });
+
+  test("retrying a health webhook leaves an accepted SMS alone",async()=>{
+    const original=globalThis.fetch;
+    const run=()=>tick({...opts(),smsApiKey:"test",webhookToken:"test",skipProducers:true});
+    let hooks=0, sms=0;
+    try {
+      await set("notify.sms_provider","smsir");
+      await set("notify.sms_enabled",true);
+      await set("notify.manager_mobile","09120000000");
+      await set("notify.health_alerts",true);
+      await set("notify.webhook_url","https://example.test/hook");
+      await set("notify.webhook_enabled",true);
+      globalThis.fetch=async url=>{
+        if(String(url).includes("example.test"))return new Response(null,{status:++hooks===1?503:200});
+        sms++;
+        return Response.json({status:1,data:{messageIds:[123456]}});
+      };
+      await sql`INSERT INTO platform.outbox_message(topic,payload)
+        VALUES('health.alert','{"code":"retry","title":"lab"}')`.execute(handle.db);
+      await run();
+      await sql`UPDATE platform.outbox_message SET next_attempt_at=now()
+        WHERE topic='health.alert' AND payload->>'code'='retry'`.execute(handle.db);
+      await run();
+      assert.deepEqual({sms,hooks},{sms:1,hooks:2});
+    }finally{
+      globalThis.fetch=original;
+      await set("notify.health_alerts",false);
+      await set("notify.webhook_enabled",false);
+      await set("notify.sms_provider","log");
+    }
+  });
+
+  test("alert and receipt codes observe a mid-batch pause; unknown outcomes do not retry",async()=>{
+    const original=globalThis.fetch;
+    const run=()=>tick({...opts(),smsApiKey:"test",smsCredentialKey:"ab".repeat(32),skipProducers:true});
+    const alert=()=>sql`INSERT INTO platform.outbox_message(topic,payload)
+      VALUES('health.alert','{"code":"example","title":"lab"}')`.execute(handle.db);
+    const otp=()=>sql`WITH t AS (INSERT INTO platform.receipt_access(mobile) VALUES ('09120000000') RETURNING id)
+      INSERT INTO platform.outbox_message(topic,payload)
+      SELECT 'customer.receipt_otp',jsonb_build_object('id',id) FROM t`.execute(handle.db);
+    try {
+      await set("notify.sms_provider","smsir");
+      await set("notify.manager_mobile","09120000000");
+      await set("notify.health_alerts",true);
+      for(const queue of [alert,otp]){
+        let calls=0;
+        globalThis.fetch=async()=>{
+          ++calls;
+          await set("notify.sms_enabled",false);
+          return Response.json({status:1,data:{messageIds:[123456]}});
+        };
+        await set("notify.sms_enabled",true);
+        await queue();await queue();
+        const result=await run();
+        assert.equal(calls,1);
+        assert.equal(result.skipped,1);
+        await queue();
+        assert.equal((await run()).sent,0);
+      }
+      await set("notify.sms_enabled",true);
+      globalThis.fetch=async()=>Response.json({},{status:503});
+      await alert();
+      assert.equal((await run()).dead,1);
+      await sql`INSERT INTO platform.manager_digest(report_date) VALUES('2001-02-03')`.execute(handle.db);
+      await sql`INSERT INTO platform.outbox_message(topic,payload) VALUES('manager.digest','{"date":"2001-02-03"}')`.execute(handle.db);
+      await set("notify.sms_enabled",false);
+      await run();
+      assert.equal((await sql<{state:string}>`SELECT state FROM platform.manager_digest WHERE report_date='2001-02-03'`.execute(handle.db)).rows[0]?.state,"skipped");
+    }finally{
+      globalThis.fetch=original;
+      await set("notify.sms_enabled",true);
+      await set("notify.health_alerts",false);
+      await set("notify.sms_provider","log");
+    }
+  });
+
   test("فاکتور بی‌مشتری موفق بسته می‌شود، نه ناموفق", async () => {
     await finalizedInvoice(false);
     const r = await tick(opts());
@@ -429,6 +537,7 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
 
   test("Meli issues one receipt after payment and records the exact submitted pattern values",async()=>{
     await sql`UPDATE sales.customer SET credit_limit=10000000 WHERE id=${customerId}::uuid`.execute(handle.db);
+    await set("notify.sms_provider","melipayamak");
     const unpaid=await finalizedInvoice(true,false);
     const paid=await finalizedInvoice(true);
     const messages:string[][]=[];
@@ -589,6 +698,7 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
   }
 
   test("receipt / marketing matrix: independent store gates, defaults, personal choices and replay",async()=>{
+    await set("notify.sms_provider","melipayamak");
     try {
       for (const store of [false,true]) for (const offers of [false,true]) {
         await set("notify.customer_receipts",store);
@@ -615,11 +725,18 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
   for (const provider of ["melipayamak","smsir","kavenegar"]) {
     test(provider+" deduplicates replay after webhook failure and suppresses unpaid receipts",async()=>{
       await sql`UPDATE sales.customer SET credit_limit=50000000 WHERE id=${customerId}::uuid`.execute(handle.db);
+      await set("notify.sms_provider",provider);
+      await set("notify.webhook_enabled",true);
+      await set("notify.webhook_url","https://example.test/webhook");
       const paid=await finalizedInvoice(true), unpaid=await finalizedInvoice(true,false);
       let calls=0, hooks=0;
       const ctx=await context(provider,async()=>{calls++;return "1234567";});
       ctx.webhook.send=async()=>{if(++hooks===1)throw new Error("offline");};
-      await assert.rejects(handleInvoiceFinalized(ctx,event(paid)),/offline/);
+      await handleInvoiceFinalized(ctx,event(paid));
+      await assert.rejects(handleInvoiceWebhook(ctx,event(paid)),/offline/);
+      await handleInvoiceWebhook(ctx,event(paid));
+      await handleInvoiceWebhook(ctx,event(paid));
+      await set("notify.webhook_enabled",false);
       await handleInvoiceFinalized(ctx,event(paid));
       await handleInvoiceFinalized(ctx,event(unpaid));
       assert.equal(calls,1);
