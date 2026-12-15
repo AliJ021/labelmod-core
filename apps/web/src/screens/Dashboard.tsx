@@ -754,11 +754,49 @@ function AttentionSummary({ unposted, attention, info }: { unposted: Unposted; a
 }
 
 /** یک دورهٔ ثبت‌نشده: چه شده، چرا مهم است، و دکمه/پیوند مجاز یا اینکه کار چه کسی است. */
+function PendingInvoices({ batch }: { batch: string }) {
+  const [page, setPage] = useState(0);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof pos.pendingInvoices>> | "failed" | null>(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void pos.pendingInvoices(batch, page, { signal: controller.signal }).then(
+      value => { if (!controller.signal.aborted) setResult(value); },
+      () => { if (!controller.signal.aborted) setResult("failed"); },
+    );
+    return () => controller.abort();
+  }, [batch, page, retry]);
+  function move(next: number) {
+    setResult(null);
+    setPage(next);
+  }
+  if (!result) return <p role="status">در حال خواندن فاکتورها…</p>;
+  if (result === "failed") return <p role="alert">فاکتورها خوانده نشدند. <button className="btn" type="button"
+    onClick={() => { setResult(null); setRetry(n => n + 1); }}>تلاش دوباره</button></p>;
+  return <>
+    {result.invoices.length ? <div className="pending-invoices" tabIndex={0} role="region" aria-label="فاکتورهای منتظر ثبت">
+      <table><thead><tr><th>فاکتور</th><th>تاریخ فروش</th><th>مبلغ (تومان)</th></tr></thead>
+        <tbody>{result.invoices.map((invoice, index) => <tr key={index}>
+          <td><bdi>{invoice.number ?? "بدون شماره"}</bdi></td>
+          <td>{formatJalali(invoice.day)}</td>
+          <td><Money rial={invoice.amount} size="sm" /></td>
+        </tr>)}</tbody>
+      </table>
+    </div> : <p role="status">در این صفحه فاکتور منتظر ثبت باقی نمانده است.</p>}
+    {(page > 0 || result.more) && <div>
+      <button type="button" className="btn" disabled={!page} onClick={() => move(page - 1)}>قبلی</button>
+      <span aria-live="polite"> صفحهٔ {formatCount(page + 1)} </span>
+      <button type="button" className="btn" disabled={!result.more} onClick={() => move(page + 1)}>بعدی</button>
+    </div>}
+  </>;
+}
+
 function AttentionTask({ item, onClosed, reload }: {
   item: AttentionItem;
   onClosed: (outcome: "verified" | "done", channel: string, date: string) => void;
   reload: () => Promise<UnpostedRow[]>;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const r = item.row;
   const channel = channelLabel(r.channel);
   const date = formatJalali(r.businessDate);
@@ -785,10 +823,15 @@ function AttentionTask({ item, onClosed, reload }: {
   })() : null;
   return <Task state={item.tone === "attention" ? "attention" : "active"} label={item.title} cause={item.cause}
     detail={<Money rial={r.payableAmount} size="sm" />} action={action} note={item.note ?? undefined}
+    extra={r.batchId ? <details className="pending-details" onToggle={e => setExpanded(e.currentTarget.open)}>
+      <summary>مشاهدهٔ فاکتورهای این دوره</summary>
+      {expanded && <PendingInvoices key={r.batchId} batch={r.batchId} />}
+    </details> : null}
     info={item.tone === "info"} />;
 }
 
-function Task({ state, label, cause, note, action, detail, reference, info = false }: {
+function Task({ state, label, cause, note, action, detail, reference, extra, info = false }: {
+  extra?: ReactNode;
   state: "completed" | "warning" | "attention" | "active" | "pending" | "unknown" | "failed";
   label: string;
   /** چرا مهم است / چرا این حالت — جملهٔ دوم زیر عنوان. */
@@ -813,6 +856,7 @@ function Task({ state, label, cause, note, action, detail, reference, info = fal
         یادداشت می‌گوید چرا نه. «هیچ» بدتر از یک جمله است.
       */}
       {action ? <span className="task-action">{action}</span> : note === undefined ? null : <span className="muted small task-note">{note}</span>}
+      {extra}
     </li>
   );
 }

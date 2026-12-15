@@ -349,9 +349,9 @@ test.describe("«تا این لحظه» و دیروز تا همین لحظه (ط
 test.describe("پیگیری ثبت حسابداری فروش", () => {
   const row = { branchId: "b1", invoiceCount: 12, payableAmount: "12340000", cogsAmount: "9000000" };
   const section = (page: Page) => page.getByRole("region", { name: "پیگیری ثبت حسابداری فروش" });
-  const summary = (page: Page) => section(page).locator("summary");
+  const summary = (page: Page) => section(page).locator(":scope > details > summary");
   async function expand(page: Page) {
-    const d = section(page).locator("details");
+    const d = section(page).locator(":scope > details");
     await expect(d, "بسته به‌طور پیش‌فرض").not.toHaveAttribute("open", "");
     await summary(page).click();
     await expect(d).toHaveAttribute("open", "");

@@ -329,6 +329,9 @@ export interface DashboardPeriod {
 
 /** درآمدی که هنوز به دفتر نرفته — زنگ خطر داشبورد. */
 export interface UnpostedRow {
+  firstDay?: string;
+  lastDay?: string;
+  review?: string | null;
   batchId: string;
   batchKind: string;
   branchId: string;
@@ -636,6 +639,9 @@ export const pos = {
    * پشت `cost.view` است، پس صندوق‌دار ۴۰۳ می‌گیرد — و داشبورد باید
    * آن را یک «خطا» نداند، بلکه فقط کارت را نشان ندهد.
    */
+  pendingInvoices: (batch: string, page: number, opts?: RequestOptions) =>
+    api.get<{ invoices: { number: string | null; day: string; amount: string }[]; more: boolean }>(
+      `/posting-batches/unposted?batch=${encodeURIComponent(batch)}&page=${page}`, opts),
   unpostedRevenue: (opts?: RequestOptions) => api.get<{ rows: UnpostedRow[] }>("/posting-batches/unposted", opts),
 
   /**

@@ -61,3 +61,16 @@ describe("نیاز به رسیدگی", () => {
     assert.deepEqual(items.map(i => i.tone), ["attention", "attention", "info", "info"]);
   });
 });
+
+test("a legacy shift identifies the sale dates and never offers the current drawer", () => {
+  const historical = row({ batchKind: "shift", channel: "pos", firstDay: "2026-09-10", lastDay: "2026-09-14",
+    businessDate: "2026-09-02", review: "شمارش کشو" });
+  const [task] = attentionItems([historical], TODAY, true, "/?page=pos");
+  assert.match(task!.title, /از .* تا /);
+  assert.match(task!.cause, /هر روز/);
+  assert.equal(task!.note, historical.review);
+  assert.equal(task!.action, null);
+  const [blocked] = attentionItems([row({ batchKind: "shift", review: "پرداخت نامشخص" })], TODAY, true, "/?page=pos");
+  assert.equal(blocked!.cause, "پرداخت نامشخص");
+  assert.equal(blocked!.action, null);
+});
