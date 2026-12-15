@@ -336,48 +336,134 @@ class LMC_Settings
         echo '</details>';
     }
 
-    /**
-     * کسرهای گیرکرده (docs/STOCK-SYNC-PROTOCOL.md): عدد سایت تا رسیدگی پایین‌تر از واقع است.
-     * رها کردن یک تصمیم انسانی است با دلیل؛ در یادداشت سفارش و گزارش افزونه ثبت می‌شود.
-     */
+    private static function holds_url(string $bucket, int $page = 1): string
+    {
+        return add_query_arg(['bucket' => $bucket, 'pno' => $page],
+            admin_url('admin.php?page=labelmod-connector&lmc_section=holds')) . '#lmc-stuck';
+    }
+
+    private static function review_time(int $stamp): string
+    {
+        return $stamp > 0 ? wp_date('Y/m/d H:i', $stamp) : 'هنوز ثبت نشده';
+    }
+
     private static function stuck_holds(): void
     {
+        $bucket = is_string($_GET['bucket'] ?? null) ? sanitize_key(wp_unslash($_GET['bucket'])) : 'review';
+        $page = is_scalar($_GET['pno'] ?? null) ? max(1, min(10000000, (int) $_GET['pno'])) : 1;
+        $labels = ['review' => 'نیازمند بررسی', 'waiting' => 'منتظر تطبیق', 'hidden' => 'اعلان‌های مخفی', 'history' => 'سابقهٔ رسیدگی'];
+        if (!isset($labels[$bucket])) { $bucket = 'review'; }
+        $can_review = (bool) get_option(LMC_Stock_Review::VERSION);
         try {
-            $actions = LMC_Stock_Ledger::unresolved(50, false);
-            $waiting = LMC_Stock_Ledger::unresolved(50, true);
-            $rows = array_merge($actions, $waiting);
+            $counts = LMC_Stock_Review::counts();
             $epoch = LMC_Stock_Ledger::epoch();
+            $pages = max(1, (int) ceil(($counts[$bucket] ?? 0) / LMC_Stock_Review::PAGE_SIZE));
+            if ($bucket === 'history') {
+                $rows = $can_review ? LMC_Stock_Review::history($page) : [];
+                $next = count($rows) > LMC_Stock_Review::PAGE_SIZE;
+                if ($next) { array_pop($rows); }
+            } else {
+                $page = min($pages, $page);
+                $rows = LMC_Stock_Review::page($bucket, $page);
+                $next = $page < $pages;
+            }
         } catch (Throwable $e) {
-            echo '<p id="lmc-stuck">' . esc_html__('فهرست کسرهای گیرکرده خوانده نشد.', 'labelmod-connector') . '</p>';
+            echo '<p id="lmc-stuck">فهرست کسرها خوانده نشد. صفحه را دوباره بارگیری کنید.</p>';
             return;
         }
-        echo '<h2 id="lmc-stuck">' . esc_html__('کسرهای حل‌نشده', 'labelmod-connector') . '</h2>';
-        if ($rows === []) {
-            echo '<p>' . esc_html__('کسری بیش از یک ساعت معلق نمانده است.', 'labelmod-connector') . '</p>';
+        echo '<h2 id="lmc-stuck">رسیدگی به کسرهای بیش از یک ساعت</h2>';
+        if (!$can_review) {
+            echo '<p role="alert">ثبت سابقه آماده نیست. پس از بررسی دسترسی پایگاه داده، صفحه را تازه کنید.</p>';
+        }
+        $feed = get_option(LMC_Stock_Review::FEED, []);
+        if (($feed['scope'] ?? '') !== LMC_Stock_Review::scope()) { $feed = []; }
+        echo '<p>آخرین دریافت موفق صفحهٔ موجودی از حسابداری ' . esc_html(self::review_time((int) ($feed['success'] ?? 0))) . '</p>';
+        if ($feed && !$feed['ok']) {
+            echo '<p role="alert">' . esc_html($feed['cause'] . ' ' . self::review_time($feed['at'])) . '</p>';
+        }
+        echo '<nav class="lmc-review-tabs" aria-label="فهرست کسرها">';
+        foreach ($labels as $key => $title) {
+            echo '<a href="' . esc_url(self::holds_url($key)) . '"' . ($bucket === $key ? ' aria-current="page"' : '') . '>'
+                . esc_html($title . (isset($counts[$key]) ? ' (' . number_format_i18n($counts[$key]) . ')' : '')) . '</a>';
+        }
+        echo '</nav>';
+        if ($page > 1 || $next) {
+            echo '<nav class="lmc-review-tabs" aria-label="صفحه‌های کسرها">';
+            if ($page > 1) { echo '<a href="' . esc_url(self::holds_url($bucket, $page - 1)) . '">قبلی</a>'; }
+            echo '<span>صفحهٔ ' . esc_html(number_format_i18n($page) . ($bucket === 'history' ? '' : ' از ' . number_format_i18n($pages))) . '</span>';
+            if ($next) { echo '<a href="' . esc_url(self::holds_url($bucket, $page + 1)) . '">بعدی</a>'; }
+            echo '</nav>';
+        }
+        if (!$rows) { echo '<p>در این بخش موردی وجود ندارد.</p>'; return; }
+        if ($bucket === 'history') {
+            $actions = ['hide' => 'مخفی کردن اعلان', 'show' => 'بازگرداندن اعلان', 'verify' => 'درخواست بررسی'];
+            echo '<p>تصمیم رهاسازی و دلیل آن نیز در یادداشت خصوصی سفارش ثبت می‌شود.</p><ol>';
+            foreach ($rows as $r) {
+                echo '<li>' . esc_html(sprintf('%s · کاربر %d · %s · سفارش %d · قلم %d · کالا %d · تعداد %d',
+                    self::review_time((int) $r['logged_at']), $r['actor'], $actions[$r['decision']] ?? 'بررسی',
+                    $r['order_id'], $r['item_id'], $r['product_id'], $r['qty'])) . '</li>';
+            }
+            echo '</ol>';
             return;
         }
-        echo '<p class="description">' . esc_html__(
-            'این قلم‌ها از موجودی سایت کم شده‌اند ولی تأیید Core ندارند (یا پردازهٔ ووکامرس وسط کسر/ویرایش دستی مرده است). '
-            . 'فقط وقتی «رها کن» بزنید که در سامانه دیده‌اید این قلم ثبت شده، یا مطمئنید ووکامرس تغییر را اعمال نکرده است. '
-            . 'پس از ثبت دلیل، موجودی همین تنوع و انبار بررسی می‌شود. در صورت قطع ارتباط، «تطبیق دوباره» را بزنید.',
-            'labelmod-connector') . '</p>';
-        $labels = [0 => 'کسر در سایت نیاز به بررسی دارد', 1 => 'در انتظار تأیید خروج از انبار', 2 => 'تغییر دستی تعداد نیاز به بررسی دارد'];
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('سفارش', 'labelmod-connector') . '</th><th>'
-            . esc_html__('کالا', 'labelmod-connector') . '</th><th>' . esc_html__('تعداد', 'labelmod-connector') . '</th><th>'
-            . esc_html__('وضعیت', 'labelmod-connector') . '</th><th>' . esc_html__('رسیدگی', 'labelmod-connector') . '</th></tr></thead><tbody>';
+        if ($bucket === 'review') {
+            echo '<p>«تطبیق انتخاب‌ها» خروج کالا را برای همهٔ اقلام فاکتورشدهٔ سفارش‌های انتخابی بررسی می‌کند. '
+                . 'مغایرت تعداد و تغییر دستی را جداگانه بررسی کنید. فقط اگر ثبت خروج را تأیید کرده‌اید یا مطمئنید کسر انجام نشده، با ذکر دلیل «رها کن» را بزنید.</p>';
+        } elseif ($bucket === 'waiting') {
+            echo '<p>درخواست رهاسازی قبلاً ثبت شده است. دریافت موجودی تازه در نوبت‌های همگام‌سازی تکرار می‌شود.</p>';
+        } else {
+            echo '<p>مخفی کردن فقط هشدار را برمی‌دارد. تطبیق معمول حسابداری همچنان ادامه دارد.</p>';
+        }
+        if ($can_review) {
+            echo '<form id="lmc-review" class="lmc-review-tabs" method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+            wp_nonce_field('lmc_hold_review');
+            echo '<input type="hidden" name="action" value="lmc_hold_review"><input type="hidden" name="bucket" value="' . esc_attr($bucket)
+                . '"><input type="hidden" name="pno" value="' . esc_attr((string) $page) . '">';
+            if ($bucket !== 'hidden') {
+                echo '<button class="button button-primary" name="decision" value="verify">تطبیق انتخاب‌ها</button>';
+            }
+            if ($bucket !== 'waiting') {
+                echo $bucket === 'hidden' ? '<button class="button" name="decision" value="show">بازگرداندن اعلان</button>'
+                    : '<button class="button" name="decision" value="hide">فقط حذف اعلان</button><span>موجودی تغییر نمی‌کند.</span>';
+            }
+            echo '</form>';
+        }
+        echo '<table class="widefat striped lmc-review-table"><thead><tr><th>سفارش و قلم</th><th>کالا و تعداد</th><th>وضعیت</th><th>رسیدگی</th></tr></thead><tbody>';
         foreach ($rows as $r) {
-            $pending = $r['release_after'] !== null && $r['release_epoch'] === $epoch;
-            // نشانی ویرایش از خود سفارش (با HPOS صفحهٔ دیگری است).
+            $pending = $bucket === 'waiting';
             $o = wc_get_order($r['order_id']);
-            $order_url = $o && method_exists($o, 'get_edit_order_url') ? $o->get_edit_order_url() : admin_url('post.php?post=' . $r['order_id'] . '&action=edit');
-            $number = $o ? (string) $o->get_meta(LMC_Order_Sync::META_NUMBER) : '';
-            $invoice_label = $number !== '' ? ' · فاکتور ' . $number : ' · بدون شمارهٔ فاکتور';
-            echo '<tr><td><a href="' . esc_url($order_url) . '">#' . esc_html((string) $r['order_id']) . '</a>' . esc_html($invoice_label) . '</td><td>'
-                . esc_html((string) $r['product_id']) . '</td><td>' . esc_html((string) $r['qty']) . '</td><td>'
-                . esc_html($pending ? 'درخواست ثبت شده؛ در انتظار تطبیق' : ($labels[$r['confirmed']] ?? (string) $r['confirmed'])) . '</td><td>';
+            $invoice = $o ? (string) $o->get_meta(LMC_Order_Sync::META_NUMBER) : '';
+            $pid = (int) $r['product_id'];
+            $product = wc_get_product($pid);
+            $linked = $product && get_post_meta($pid, LMC_Stock_Sync::META_KEY, true);
+            $status = [0 => 'کسر در سایت را بررسی کنید', 1 => 'منتظر تأیید خروج از انبار', 2 => 'تغییر دستی تعداد را بررسی کنید'];
+            $label = $pending ? 'منتظر موجودی تازه از ' . self::review_time((int) floor($r['release_after'] / 1000))
+                : ($status[$r['confirmed']] ?? 'نیازمند بررسی');
+            if (!$pending && (int) $r['confirmed'] === 1 && (!$o || !$o->get_meta(LMC_Order_Sync::META_INVOICE))) {
+                $label = 'شناسهٔ فاکتور حسابداری در سفارش ثبت نشده است.';
+            }
+            $id = $r['order_id'] . '-' . $r['item_id'];
+            echo '<tr><td>';
+            if ($can_review) {
+                echo '<input form="lmc-review" type="checkbox" name="selected[' . esc_attr($id) . ']" value="'
+                    . esc_attr(LMC_Stock_Review::token($r)) . '" aria-label="انتخاب سفارش و قلم ' . esc_attr($id) . '"> ';
+            }
+            $title = esc_html('#' . $r['order_id'] . ' · قلم ' . $r['item_id']);
+            echo $o ? '<a href="' . esc_url($o->get_edit_order_url()) . '">' . $title . '</a>' : $title;
+            echo '<br>' . esc_html($invoice !== '' ? 'فاکتور ' . $invoice : 'بدون شمارهٔ فاکتور') . '</td><td>'
+                . esc_html('کالا ' . $pid . ' · تعداد ' . $r['qty']) . '<br><bdi>' . esc_html($product ? $product->get_sku() : '') . '</bdi></td><td>'
+                . esc_html($label);
+            if (!$linked) {
+                echo '<br><a href="' . esc_url(admin_url('admin.php?page=labelmod-connector&lmc_section=unlinked')) . '">اتصال تنوع را در کالاهای بدون اتصال بررسی کنید</a>';
+            }
+            $issue = LMC_Stock_Review::last_issue($r);
+            if ($issue) { echo '<br>' . esc_html(self::review_time($issue['at']) . ' · ' . $issue['message']); }
+            echo '</td><td>';
+            if ($bucket === 'hidden') { echo 'برای رسیدگی، اعلان را بازگردانید.</td></tr>'; continue; }
             echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
             wp_nonce_field('lmc_stock_release');
             echo '<input type="hidden" name="action" value="lmc_stock_release">'
+                . '<input type="hidden" name="lmc_review_token" value="' . esc_attr(LMC_Stock_Review::token($r)) . '">'
                 . '<input type="hidden" name="lmc_order" value="' . esc_attr((string) $r['order_id']) . '">'
                 . '<input type="hidden" name="lmc_item" value="' . esc_attr((string) $r['item_id']) . '">'
                 // نسخهٔ همین سطر؛ اگر تا ارسال فرم عوض شود (کسر تازه‌تر)، رها کردن رد می‌شود.
@@ -391,7 +477,7 @@ class LMC_Settings
             if ($pending) {
                 echo '<input type="hidden" name="lmc_reason" value="پیگیری درخواست ثبت‌شده">';
             } else {
-                echo '<input type="text" name="lmc_reason" maxlength="200" required placeholder="'
+                echo '<input type="text" name="lmc_reason" maxlength="200" required aria-label="دلیل رهاسازی" placeholder="'
                     . esc_attr__('دلیل (مثلاً «در حسابداری ثبت شد»)', 'labelmod-connector') . '"> ';
             }
             submit_button($pending ? __('تطبیق دوباره', 'labelmod-connector') : __('رها کن', 'labelmod-connector'),

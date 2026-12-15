@@ -21,6 +21,19 @@ declare(strict_types=1);
 
 define('ABSPATH', __DIR__ . '/');
 define('ARRAY_A', 'ARRAY_A');
+define('DAY_IN_SECONDS', 86400);
+function get_current_user_id() { return 73; }
+function set_transient($key, $value, $ttl) { $GLOBALS['review_transients'][$key] = $value; }
+function delete_transient($key) { unset($GLOBALS['review_transients'][$key]); }
+function get_transient($key) { return $GLOBALS['review_transients'][$key] ?? false; }
+function sanitize_key($v) { return preg_replace('/[^a-z_]/', '', $v); }
+function wp_date($format, $time) { return gmdate($format, $time); }
+function number_format_i18n($v) { return (string) $v; }
+function esc_attr($v) { return esc_html($v); }
+function esc_url($v) { return esc_html($v); }
+function esc_attr__($v, $domain) { return esc_html($v); }
+function wp_nonce_field($v) { echo esc_html($v); }
+function submit_button($label, ...$args) { echo esc_html($label); }
 define('LMC_STOCK_EVENT', 'lmc_stock_event');
 if (!extension_loaded('pdo_sqlite')) {
     fwrite(STDERR, "pdo_sqlite لازم است؛ این آزمون بی آن معنا ندارد و رد نمی‌شود.\n");
@@ -154,7 +167,7 @@ class WP_Error {
 }
 
 // ثابت‌های مشترک — با پرونده‌های واقعی تطبیق داده می‌شوند (بند ۰).
-class LMC_Order_Sync { const META_INVOICE = '_lmc_invoice_id'; const META_ATTEMPTS = '_lmc_attempts'; const META_ERROR = '_lmc_last_error'; const META_PAYLOAD = '_lmc_order_payload'; const META_LINES = '_lmc_order_line_map'; }
+class LMC_Order_Sync { const META_NUMBER = '_lmc_invoice_number'; const META_INVOICE = '_lmc_invoice_id'; const META_ATTEMPTS = '_lmc_attempts'; const META_ERROR = '_lmc_last_error'; const META_PAYLOAD = '_lmc_order_payload'; const META_LINES = '_lmc_order_line_map'; }
 class LMC_Order_Reservation { const STATE = '_lmc_reservation_state'; const PAYLOAD = '_lmc_reservation_payload'; }
 class LMC_Client { public static function get($path, $q) { $GLOBALS['feed_queries'][] = $q; return $GLOBALS['feed']; } }
 
@@ -206,6 +219,7 @@ class Order
     public function get_items() { if ($this->on_items) { $f = $this->on_items; $this->on_items = null; $f(); } $o = []; foreach ($this->items as $i) { $o[$i->id] = $i; } return $o; }
     public function get_meta($k) { return $this->meta[$k] ?? ''; }
     public function has_status($s) { return in_array($this->status, (array) $s, true); }
+    public function get_edit_order_url() { return 'https://shop.test/order/' . $this->id; }
     public function add_order_note($n) { $this->notes[] = $n; }
     public bool $stock_reduced = false;
     public function get_data_store() { $o = $this; return new class($o) { public function __construct(private $o) {} public function get_stock_reduced($id) { return $this->o->stock_reduced; } }; }
@@ -227,6 +241,8 @@ class SqliteWpdb
         $this->pdo->exec('CREATE TABLE IF NOT EXISTS wp_lmc_stock_hold (order_id INTEGER NOT NULL, item_id INTEGER NOT NULL,
             product_id INTEGER NOT NULL, qty INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 1, ack_rev INTEGER NULL, ack_wh TEXT NULL,
             ack_epoch INTEGER NULL, ack_at INTEGER NULL, release_after INTEGER NULL, release_epoch INTEGER NULL, created_at INTEGER NOT NULL, PRIMARY KEY (order_id, item_id))');
+        $this->pdo->exec('CREATE TABLE IF NOT EXISTS wp_lmc_hold_review (id INTEGER PRIMARY KEY, order_id INTEGER, item_id INTEGER,
+            product_id INTEGER, qty INTEGER, confirmed INTEGER, created_at INTEGER, scope_key TEXT, decision TEXT, actor INTEGER, logged_at INTEGER)');
         $this->pdo->exec('CREATE TABLE IF NOT EXISTS wp_lmc_stock_mark (kind TEXT NOT NULL, ref INTEGER NOT NULL, token TEXT NOT NULL,
             at INTEGER NOT NULL, PRIMARY KEY (kind, ref, token))');
         $this->pdo->exec('CREATE TABLE IF NOT EXISTS wp_postmeta (meta_id INTEGER PRIMARY KEY, post_id INTEGER, meta_key TEXT, meta_value TEXT)');
@@ -305,6 +321,8 @@ class SqliteWpdb
 require __DIR__ . '/../labelmod-connector/includes/class-lmc-push-guard.php';
 require __DIR__ . '/../labelmod-connector/includes/class-lmc-stock-sync.php';
 require __DIR__ . '/../labelmod-connector/includes/class-lmc-stock-ledger.php';
+require __DIR__ . '/../labelmod-connector/includes/class-lmc-stock-review.php';
+require __DIR__ . '/../labelmod-connector/includes/class-lmc-settings.php';
 require __DIR__ . '/../labelmod-connector/includes/class-lmc-push-receiver.php';
 
 $checks = 0; $failed = 0;
@@ -1552,6 +1570,154 @@ check('snapshot including this sale ignores hold', LMC_Stock_Ledger::pending(P, 
 snap(4, 11);
 LMC_Stock_Ledger::recover_pending_order(902);
 check('repeat verification does not add stock', stock(), 4);
+
+
+// Review is presentation-only, including on the last unit and after a replay.
+fresh();
+$GLOBALS['settings']['sync_stock'] = 'yes';
+$GLOBALS['settings']['warehouse_id'] = WH;
+$GLOBALS['settings']['branch_id'] = 'test-branch';
+$GLOBALS['options'][LMC_Stock_Review::VERSION] = 1;
+snap(1, 50);
+$last = woo_order(500, [[505, 1]]);
+function aged_reviews(): void {
+    $GLOBALS['wpdb']->pdo->exec('UPDATE wp_lmc_stock_hold SET created_at=' . (time() - 7200));
+}
+function selected_review(array $r): array {
+    return [$r['order_id'] . '-' . $r['item_id'] => LMC_Stock_Review::token($r)];
+}
+function review_post(array $selected): string {
+    $_POST = ['decision'=>'hide', 'selected'=>$selected];
+    try { LMC_Stock_Review::handle(); return 'none'; }
+    catch (Lmc_Test_Exit $e) { return $e->getMessage(); }
+    finally { $_POST = []; }
+}
+function review_panel(string $bucket): string {
+    $_GET = ['bucket'=>$bucket];
+    ob_start();
+    $render = new ReflectionMethod(LMC_Settings::class, 'stuck_holds');
+    $render->invoke(null);
+    $_GET = [];
+    return ob_get_clean();
+}
+aged_reviews();
+$selected = selected_review(LMC_Stock_Review::page('review', 1)[0]);
+$old = LMC_Stock_Ledger::unresolved();
+$requests = count($GLOBALS['feed_queries'] ?? []);
+$GLOBALS['can'] = false;
+$GLOBALS['nonce'] = 'lmc_hold_review';
+check('Only store managers can hide', str_starts_with(review_post($selected), 'die'), true);
+$GLOBALS['can'] = true;
+$GLOBALS['nonce'] = 'wrong';
+check('Invalid nonce refuses visibility changes', review_post($selected), 'nonce');
+$GLOBALS['nonce'] = 'lmc_hold_review';
+check('No review events after denied attempts', LMC_Stock_Review::history(1), []);
+check('Hide redirects', review_post($selected), 'redirect');
+check('No repeated hide', LMC_Stock_Review::act('hide', $selected), 0);
+check('Hidden only', LMC_Stock_Review::counts(), ['review'=>0, 'waiting'=>0, 'hidden'=>1]);
+check('Same last-unit stock, no release, no API traffic', [stock(), LMC_Stock_Ledger::unresolved(), count($GLOBALS['feed_queries'] ?? [])], [0, $old, $requests]);
+$hidden = selected_review(LMC_Stock_Review::page('hidden', 1)[0]);
+$GLOBALS['nonce'] = 'lmc_stock_release';
+check('Old release form cannot release a hidden line',
+    str_starts_with(release_post(release_form($old[0]) + ['lmc_review_token'=>current($selected)]), 'die'), true);
+check('Hidden item cannot be bulk released', LMC_Stock_Review::act('verify', $hidden), 0);
+check('Hidden page shows restore instead of release', [str_contains(review_panel('hidden'), 'بازگرداندن اعلان'), str_contains(review_panel('hidden'), 'lmc_stock_release')], [true,false]);
+check('Restore is also visibility only', [LMC_Stock_Review::act('show', $hidden), stock(), LMC_Stock_Ledger::unresolved()], [1, 0, $old]);
+check('Old tab cannot re-hide restored item', LMC_Stock_Review::act('hide', $selected), 0);
+check('Manager history', array_column(LMC_Stock_Review::history(1), 'decision'), ['show','hide']);
+check('Recorded actor', (int) LMC_Stock_Review::history(1)[0]['actor'], 73);
+check('Unlinked variation shows a link to mapping', str_contains(review_panel('review'), 'lmc_section=unlinked'), true);
+$selected = selected_review(LMC_Stock_Review::page('review', 1)[0]);
+$GLOBALS['fail_sql'] = '/INSERT INTO wp_lmc_hold_review/';
+try { LMC_Stock_Review::act('hide', $selected); } catch (RuntimeException $e) {}
+$GLOBALS['fail_sql'] = null;
+check('Failed history write keeps alert and stock', [LMC_Stock_Review::counts()['review'],stock()], [1,0]);
+LMC_Stock_Review::act('hide', $selected);
+$GLOBALS['wpdb']->pdo->exec('UPDATE wp_lmc_stock_hold SET qty=2');
+check('Changed quantity cannot inherit old visibility', LMC_Stock_Review::counts()['review'], 1);
+$GLOBALS['wpdb']->pdo->exec('UPDATE wp_lmc_stock_hold SET qty=1');
+$GLOBALS['settings']['warehouse_id'] = 'changed';
+check('Changed warehouse cannot inherit old visibility', LMC_Stock_Review::counts()['review'], 1);
+$GLOBALS['settings']['warehouse_id'] = WH;
+$GLOBALS['wpdb']->pdo->exec("UPDATE wp_options SET option_value='2' WHERE option_name='lmc_stock_epoch'");
+check('Restore epoch cannot inherit visibility', LMC_Stock_Review::counts()['review'], 1);
+
+fresh();
+$GLOBALS['options'][LMC_Stock_Review::VERSION] = 1;
+for ($k = 1; $k <= 75; $k++) {
+    $GLOBALS['wpdb']->pdo->exec("INSERT INTO wp_lmc_stock_hold(order_id,item_id,product_id,qty,confirmed,created_at)
+        VALUES (10,{$k},42,1,1,1)");
+}
+ob_start();
+LMC_Stock_Ledger::stuck_notice();
+$notice = ob_get_clean();
+check('Dashboard count is not capped at fifty', str_contains($notice, '75'), true);
+$found = [];
+foreach ([1,2,3,4] as $page) {
+    $found = array_merge($found, array_map('intval', array_column(LMC_Stock_Review::page('review', $page), 'item_id')));
+}
+check('Stable paging over timestamp ties', $found, range(1,75));
+$batch = [];
+foreach (LMC_Stock_Review::page('review', 1) as $r) { $batch += selected_review($r); }
+check('Bounded group hide', LMC_Stock_Review::act('hide', $batch), 20);
+check('All scopes counted and retained', [LMC_Stock_Review::counts(),count(LMC_Stock_Ledger::unresolved(100))],
+    [['review'=>55,'waiting'=>0,'hidden'=>20],75]);
+check('Stale request cannot change a different count', LMC_Stock_Review::act('hide', $batch), 0);
+
+fresh();
+$GLOBALS['options'][LMC_Stock_Review::VERSION] = 1;
+$GLOBALS['settings']['sync_stock'] = 'yes';
+$GLOBALS['settings']['warehouse_id'] = WH;
+$GLOBALS['settings']['branch_id'] = 'test-branch';
+snap(1, 10);
+$order = woo_order(902, [[901, 1]]);
+$order->meta[LMC_Order_Sync::META_INVOICE] = 'invoice-902';
+$order->meta[LMC_Order_Sync::META_LINES] = [901 => 1];
+$order->meta[LMC_Order_Sync::META_PAYLOAD] = $identity + ['lines' => [['sku'=>'SKU-42','qty'=>'1']]];
+update_post_meta(P, LMC_Stock_Sync::META_KEY, VAR_ID);
+aged_reviews();
+$row = LMC_Stock_Review::page('review', 1)[0];
+$selection = selected_review($row);
+foreach ([new WP_Error(), $identity + ['invoiceId'=>'invoice-902','lines'=>[$line,$line]],
+         $identity + ['invoiceId'=>'invoice-902','lines'=>[['qty'=>'2']+$line]]] as $bad) {
+    $GLOBALS['feed'] = $bad;
+    LMC_Stock_Review::act('verify', $selection);
+    check('No release on missing, duplicate or wrong proof', [stock(),holds_unacked(),LMC_Stock_Review::counts()['waiting']], [0,1,0]);
+}
+check('Quantity mismatch visible', str_contains(review_panel('review'), 'تعداد ثبت‌شده'), true);
+$GLOBALS['feed'] = $identity + ['invoiceId'=>'invoice-902','lines'=>[$line]];
+LMC_Stock_Review::act('verify', $selection);
+check('Verified once with no stock increment', [holds_unacked(), stock(), LMC_Stock_Review::act('verify', $selection)], [0,0,0]);
+snap(0, 11);
+woo_refund_restock(902, 901, 1);
+snap(1, 12);
+woo_order(903, [[904, 1]]);
+snap(1, 12);
+check('Return and replacement consume the restored unit exactly once', stock(), 0);
+aged_reviews();
+$row = LMC_Stock_Ledger::unresolved()[0];
+$GLOBALS['can'] = true;
+$GLOBALS['nonce'] = 'lmc_stock_release';
+$GLOBALS['feed'] = new WP_Error();
+release_post(release_form($row) + ['lmc_review_token'=>LMC_Stock_Review::token(LMC_Stock_Review::page('review',1)[0])]);
+$pending = LMC_Stock_Review::page('waiting',1)[0];
+check('Waiting shows request time', str_contains(review_panel('waiting'), 'منتظر موجودی تازه'), true);
+LMC_Stock_Review::retry_waiting();
+check('Outage retains approval time and deduction', [LMC_Stock_Review::page('waiting',1)[0]['release_after'],stock()], [$pending['release_after'],0]);
+$GLOBALS['feed'] = ['warehouseId'=>WH,'items'=>[['variationId'=>VAR_ID,'sku'=>'SKU-42','available'=>'8','stockRev'=>'10','active'=>true]]];
+LMC_Stock_Review::retry_waiting();
+check('Older snapshot cannot release last unit', [LMC_Stock_Review::counts()['waiting'],stock()], [1,0]);
+$GLOBALS['feed'] = ['warehouseId'=>WH,'items'=>[['variationId'=>VAR_ID,'sku'=>'SKU-42','available'=>'0','stockRev'=>'13','active'=>true]]];
+LMC_Stock_Review::retry_waiting();
+LMC_Stock_Review::retry_waiting();
+LMC_Stock_Review::retry_waiting();
+check('Cron retries approved release without double credit', [LMC_Stock_Review::counts()['waiting'],stock(),rev()], [0,0,13]);
+LMC_Stock_Review::feed_result(['error'=>'']);
+LMC_Stock_Review::feed_result(['error'=>'non-public response']);
+check('Last good feed survives error, raw response not displayed', [get_option(LMC_Stock_Review::FEED)['success']>0,
+    str_contains(review_panel('review'), 'non-public response')], [true,false]);
+unset($GLOBALS['wpdb']);
+@unlink($db_file);
 
 if ($failed > 0) { fwrite(STDERR, "✗ $failed ادعا شکست خورد ($checks پاس)\n"); exit(1); }
 echo "✓ همه $checks ادعای دفتر کسر و واترمارک مشترک پاس شدند\n";

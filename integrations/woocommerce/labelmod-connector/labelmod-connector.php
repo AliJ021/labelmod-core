@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Label Mod Connector
  * Description: سفارش‌های ووکامرس را به سامانه «لیبل مد» می‌فرستد و موجودی سایت را از انبار همگام می‌کند.
- * Version: 1.6.14
+ * Version: 1.6.15
  * Requires PHP: 7.4
  * Requires at least: 6.0
  * License: proprietary
@@ -48,7 +48,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('LMC_VERSION', '1.6.14');
+define('LMC_VERSION', '1.6.15');
 define('LMC_PATH', plugin_dir_path(__FILE__));
 define('LMC_OPTION', 'labelmod_connector_settings');
 
@@ -74,6 +74,7 @@ require_once LMC_PATH . 'includes/class-lmc-instore.php';
 require_once LMC_PATH . 'includes/class-lmc-push-receiver.php';
 require_once LMC_PATH . 'includes/class-lmc-push-guard.php';
 require_once LMC_PATH . 'includes/class-lmc-stock-ledger.php';
+require_once LMC_PATH . 'includes/class-lmc-stock-review.php';
 
 /**
  * سازگاری با HPOS را **اعلام** کن.
@@ -134,6 +135,7 @@ add_action('plugins_loaded', function () {
     // دفتر کسر محلی (docs/STOCK-SYNC-PROTOCOL.md) — همان دلیل: به‌روزرسانی Hook فعال‌سازی ندارد.
     LMC_Stock_Ledger::ensure_schema();
     LMC_Stock_Ledger::init();
+    LMC_Stock_Review::init();
     // گیرندهٔ ارسال لحظه‌ای (ADR-007) — مسیر REST خودش را ثبت می‌کند.
     LMC_Push_Receiver::init();
 });
