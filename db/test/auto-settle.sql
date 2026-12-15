@@ -198,6 +198,11 @@ RAISE NOTICE E'\n═══ ۴. برگشت کارتی از جمع کم می‌ش�
 -- کارت‌خوان ۱۱ مرداد: دریافت ۱ میلیون − برگشت ۱ میلیون = صفر → رد، به دورهٔ بعد.
 -- درگاه ۱۰ و ۱۱ مرداد: ۳ میلیون؛ کارمزد ۲٪ = ۶۰٬۰۰۰.
 
+-- تغییر تخصیص درگاه پس از دریافت نباید مانع تسویهٔ وجه قبلی شود.
+PERFORM platform.set_setting('payment.snappay_account_id',to_jsonb(GW::text),'آزمون',v_user);
+IF treasury.payment_account_matches('gateway', GW, BR) THEN
+  RAISE EXCEPTION 'درگاه تخصیص‌یافته برای دریافت جدید عادی پذیرفته شد';
+END IF;
 FOR r IN SELECT * FROM treasury.auto_settle_due(v_user, '2026-08-13') LOOP
   RAISE NOTICE '    % % تا % → % %', r.account_code, r.period_from, r.period_to,
     coalesce(r.gross::text, '-'), coalesce(r.skipped, '');
@@ -208,8 +213,11 @@ PERFORM pg_temp.assert_eq('جمع خالص صفر رد شد و دلیلش برگ
 PERFORM pg_temp.assert_eq('برگ درگاه: ناخالص، کارمزد، خالص',
   (SELECT gross_amount || ' ' || fee_amount || ' ' || net_amount
      FROM treasury.settlement WHERE source_account_id = GW), '3000000 60000 2940000');
+PERFORM platform.set_setting('payment.snappay_account_id','""','آزمون',v_user);
+PERFORM platform.set_setting('payment.digipay_account_id',to_jsonb(GW::text),'آزمون',v_user);
 PERFORM treasury.confirm_deposit((SELECT id FROM treasury.settlement WHERE source_account_id=GW),
   BR,2940000,2940000,'R3','2026-08-13',v_user);
+PERFORM platform.set_setting('payment.digipay_account_id','""','آزمون',v_user);
 PERFORM pg_temp.assert_eq('واسط درگاه صفر شد', pg_temp.bal('1104'), '0');
 PERFORM pg_temp.assert_eq('واسط کارت‌خوان: دریافت و برگشت هم‌دیگر را خنثی کردند', pg_temp.bal('1103'), '0');
 

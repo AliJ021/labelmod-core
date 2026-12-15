@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict iOHPlahztrudBVHZhsAcZrsqxDA5XPvTGWwSNIB1DGjEQKEfvoYdECCpWNOwfht
+\restrict YPGWnUzS21u2oYVfj94ZSAg4G7JzVQWkRTo6aC9X2h2uS3GJCwLk6Jbq83CJITS
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -6462,18 +6462,17 @@ BEGIN
         issue := 'بستن مالی انجام نشد؛ پرداخت، خزانه و دورهٔ دفتر را بررسی کنید.';
       END;
     END IF;
-    -- A physical count can wait. Only post completed sales, with no pending
-    -- tenders or unresolved receipts. Never mark a drawer counted here.
+    -- فقط فروش قطعی بدون دریافت نامشخص ثبت می‌شود. شمارش واقعی کشو به بعد موکول می‌شود.
     IF post_sales THEN
       SELECT id INTO batch FROM ledger.posting_batch WHERE shift_id=s.id AND kind='shift' AND status='open';
       IF batch IS NOT NULL THEN
-      BEGIN
-        PERFORM sales.post_batch(batch,p_actor);
-      EXCEPTION WHEN OTHERS THEN
-        issue := 'ثبت فروش انجام نشد. دورهٔ مالی، فاکتور و قواعد دفتر را بررسی کنید.';
-        PERFORM platform.audit('shift.post_failed','cash_shift',s.id::text,
-            jsonb_build_object('sqlstate',SQLSTATE),p_actor);
-      END;
+        BEGIN
+          PERFORM sales.post_batch(batch,p_actor);
+        EXCEPTION WHEN OTHERS THEN
+          issue := 'ثبت فروش انجام نشد. دورهٔ مالی، فاکتور و قواعد دفتر را بررسی کنید.';
+          PERFORM platform.audit('shift.post_failed','cash_shift',s.id::text,
+              jsonb_build_object('sqlstate',SQLSTATE),p_actor);
+        END;
       END IF;
     END IF;
     UPDATE sales.cash_shift SET sale_ended_at=s.sale_cutoff_at,close_review=issue WHERE id=s.id;
@@ -10974,12 +10973,12 @@ CREATE FUNCTION treasury.deposit_eligible(t treasury.payment, source_account tre
     AS $$
   SELECT t.account_id=source_account.id AND source_account.kind IN ('card_terminal','gateway')
     AND t.status='succeeded' AND t.settled_at IS NULL
-    AND treasury.payment_account_matches(t.method_code,t.account_id,source_account.branch_id)
+    AND treasury.payment_account_matches(t.method_code,t.account_id,source_account.branch_id,false)
     AND (EXISTS (
       SELECT FROM sales.invoice i WHERE i.id=t.invoice_id AND i.branch_id=source_account.branch_id
         AND (i.status IN ('finalized','paid','partially_returned','returned')
-          -- Cancelled POS drafts never post a sale. Only an actual linked
-          -- payout resolves the receipt. Each leg retains its own date and sign.
+          -- پیش‌نویس لغوشده فقط با برگشت مرتبط و قطعی تعیین تکلیف می‌شود.
+          -- تاریخ و جهت هر دریافت و پرداخت مستقل باقی می‌ماند.
           OR (i.status='cancelled' AND i.channel='pos' AND EXISTS (
             SELECT FROM treasury.payment peer WHERE peer.invoice_id=i.id AND peer.amount=t.amount
               AND peer.status IN ('succeeded','settled','reconciled')
@@ -11286,10 +11285,10 @@ END $$;
 
 
 --
--- Name: payment_account_matches(text, uuid, uuid); Type: FUNCTION; Schema: treasury; Owner: -
+-- Name: payment_account_matches(text, uuid, uuid, boolean); Type: FUNCTION; Schema: treasury; Owner: -
 --
 
-CREATE FUNCTION treasury.payment_account_matches(p_method text, p_account uuid, p_branch uuid) RETURNS boolean
+CREATE FUNCTION treasury.payment_account_matches(p_method text, p_account uuid, p_branch uuid, p_new boolean DEFAULT true) RETURNS boolean
     LANGUAGE sql STABLE
     AS $$
   SELECT EXISTS (
@@ -11297,18 +11296,21 @@ CREATE FUNCTION treasury.payment_account_matches(p_method text, p_account uuid, 
     JOIN ledger.posting_rule r ON r.event_type='sale_shift' AND r.side='debit' AND r.is_active
       AND r.leg=CASE m.kind WHEN 'cash' THEN 'cash' WHEN 'transfer' THEN 'p2p_clearing'
         WHEN 'card_reader' THEN 'card_clearing' WHEN 'gateway' THEN 'gateway_clearing' END
-    JOIN treasury.account a ON a.id=p_account AND a.is_active AND a.ledger_account_code=r.account_code
+    JOIN treasury.account a ON a.id=p_account AND (a.is_active OR NOT p_new)
+      -- در کارت‌به‌کارت، حساب مقصد می‌تواند خود بانک باشد و با حساب واسط دفتر متفاوت است.
+      AND (m.kind='transfer' OR a.ledger_account_code=r.account_code)
       AND a.kind=CASE m.kind WHEN 'cash' THEN 'cash_box' WHEN 'transfer' THEN 'bank'
         WHEN 'card_reader' THEN 'card_terminal' WHEN 'gateway' THEN 'gateway' END
     WHERE m.code=p_method AND (a.branch_id=p_branch OR a.branch_id IS NULL)
-      AND CASE m.code
+      -- تغییر مسیر دریافت‌های جدید، تعلق دریافت قبلی به حساب اصلی را عوض نمی‌کند.
+      AND (NOT p_new OR CASE m.code
         WHEN 'shopino' THEN a.marketplace_method='shopino'
         WHEN 'snappay' THEN a.id=treasury.snappay_account(p_branch)
         WHEN 'digipay' THEN a.id=treasury.digipay_account(p_branch)
         ELSE a.marketplace_method IS NULL AND a.id::text NOT IN
           (coalesce(platform.setting_text('payment.snappay_account_id',''),''),
            coalesce(platform.setting_text('payment.digipay_account_id',''),''))
-      END
+      END)
   )
 $$;
 
@@ -11737,6 +11739,10 @@ BEGIN
     WHERE account_id=s.source_account_id AND direction IN ('in','out') AND status='succeeded'
       AND settlement_id IS NULL AND platform.business_date(occurred_at) BETWEEN s.period_from AND s.period_to
     ORDER BY id FOR UPDATE) locked;
+  -- در مسیر قدیمی هم هرگونه مغایرت را پیش از ساخت سند متوقف کن.
+  IF EXISTS (SELECT FROM treasury.payment p WHERE p.id=ANY(v_payments)
+    AND (p.settled_at IS NOT NULL OR NOT treasury.payment_account_matches(p.method_code,p.account_id,s.branch_id,false)))
+  THEN RAISE EXCEPTION 'روش پرداخت با حساب پایانه سازگار نیست.'; END IF;
   -- فقط همان پرداخت‌های قفل‌شده؛ ورود پرداخت تازه میان جمع و UPDATE وارد این سند نمی‌شود.
   -- فقط پرداخت‌های موفقِ تسویه‌نشده‌ی همان دستگاه در همان بازه
   -- مهاجرت ۱۲۱: بازپرداخت کارتی/درگاهی همان پایانه (direction = 'out') از
@@ -20891,4 +20897,4 @@ REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict iOHPlahztrudBVHZhsAcZrsqxDA5XPvTGWwSNIB1DGjEQKEfvoYdECCpWNOwfht
+\unrestrict YPGWnUzS21u2oYVfj94ZSAg4G7JzVQWkRTo6aC9X2h2uS3GJCwLk6Jbq83CJITS

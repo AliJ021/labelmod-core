@@ -523,6 +523,51 @@ describe("فروش و صندوق روی دیتابیس واقعی", { skip }, ()
 
   });
 
+  test("ادامهٔ سبد بیعانه‌دار در شیفت جدید، تاریخ دریافت را حفظ می‌کند و فروش امروز ثبت می‌شود", async () => {
+    const c = await loginAs(cashier);
+    const open = async () => {
+      const result = await app.inject({ method: "POST", url: "/shifts", ...c,
+        payload: { branchId: BRANCH, openingCash: "0", openingNote: "آزمون سبد بیعانه‌دار" } });
+      assert.equal(result.statusCode, 201, result.body);
+      return result.json().id as string;
+    };
+    const previous = await open();
+    const sale = await app.inject({ method: "POST", url: "/invoices", ...c,
+      payload: { branchId: BRANCH, warehouseId: STORE_WH, channel: "pos" } });
+    assert.equal(sale.statusCode, 201, sale.body);
+    const id = sale.json().id as string;
+    const post = (action: string, payload: Record<string, string>) => app.inject({
+      method: "POST", url: `/invoices/${id}/${action}`, ...c, payload,
+    });
+    const line = await post("lines", { variationId, qty: "1" });
+    assert.equal(line.statusCode, 201, line.body);
+    const first = await post("payments", { methodCode: "card", amount: "100000", refNo: "FIRST" });
+    assert.equal(first.statusCode, 201, first.body);
+    await sql`UPDATE sales.invoice SET occurred_at=now()-interval '1 day' WHERE id=${id}::uuid`.execute(handle.db);
+    await sql`UPDATE treasury.payment SET occurred_at=now()-interval '1 day' WHERE invoice_id=${id}::uuid`.execute(handle.db);
+    await sql`UPDATE sales.cash_shift SET opened_at=now()-interval '1 day', sale_cutoff_at=now()-interval '1 second'
+      WHERE id=${previous}::uuid`.execute(handle.db);
+    const close = () => sql`SELECT sales.auto_close_due_shifts(${supervisorId}::uuid)`.execute(handle.db);
+    await close();
+    const target = await open();
+    const resumed = await post("resume-shift", { shiftId: target });
+    assert.equal(resumed.statusCode, 200, resumed.body);
+    const last = await post("payments", { methodCode: "card", amount: (BigInt(line.json().lines[0].unitPrice) - 100000n).toString(), refNo: "LAST" });
+    assert.equal(last.statusCode, 201, last.body);
+    const final = await post("finalize", {});
+    assert.equal(final.statusCode, 200, final.body);
+    await sql`UPDATE sales.cash_shift SET sale_cutoff_at=now()-interval '1 second' WHERE id=${target}::uuid`.execute(handle.db);
+    await close();
+    const evidence = await sql`
+      SELECT (SELECT count(*)::int FROM treasury.payment WHERE invoice_id=i.id) AS receipts,
+        EXISTS(SELECT FROM treasury.payment p WHERE p.invoice_id=i.id AND p.shift_id=${previous}::uuid
+          AND platform.business_date(p.occurred_at)=platform.business_date()-1 AND p.amount=100000) AS preserved,
+        (SELECT count(*)::int FROM ledger.journal_entry e WHERE e.ref_type='posting_batch' AND e.ref_id=i.posting_batch_id
+          AND e.kind IN ('sale_shift','shift_cogs') AND e.entry_date=platform.business_date()) AS entries
+      FROM sales.invoice i WHERE i.id=${id}::uuid`.execute(handle.db);
+    assert.deepEqual(evidence.rows[0], { receipts: 2, preserved: true, entries: 2 });
+  });
+
   test("دریافت نقدی با حساب کارت‌خوان پیش از ثبت رد می‌شود", async () => {
     const s = await loginAs(supervisor);
     const inv = await app.inject({

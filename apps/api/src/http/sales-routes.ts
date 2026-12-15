@@ -497,7 +497,7 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
         .where("status","in",["pending","unknown","initiated"]).executeTakeFirst();
       if (unresolved) throw new InvoiceError("payment_review_required", "ابتدا نتیجهٔ پرداخت قبلی را تطبیق دهید.", 409);
       await setActor(trx,s.userId);
-      // Only the resumed draft moves to today's sales. Existing receipts keep their original timestamps.
+      // فقط تاریخ پیش‌نویس به روز فروش جدید منتقل می‌شود. تاریخ دریافت‌های قبلی ثابت می‌ماند.
       await trx.updateTable("sales.invoice").set({
         shift_id: shiftId,
         occurred_at: sql<Date>`CASE WHEN platform.business_date(occurred_at) <> platform.business_date()

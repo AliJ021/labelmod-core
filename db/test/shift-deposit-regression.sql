@@ -25,11 +25,11 @@ INSERT INTO purchasing.receipt_line (receipt_id, variation_id, qty, unit_price, 
 VALUES (v_rcpt, v_a, 20, 400000, 8000000);
 PERFORM purchasing.post_receipt(v_rcpt, v_user);
 
--- Simulate a pre-cutoff shift, sold the following day. It must not be closed as day one.
+-- فروش روز دوم در شیفت قدیمی نباید با تاریخ روز اول بسته شود.
 INSERT INTO sales.cash_shift (branch_id, user_id, opening_cash, opened_at)
 VALUES (BR, v_user, 0, platform.business_day_start(D-1) + interval '8 hours 30 minutes') RETURNING id INTO v_shift;
 
--- Customer paid part on day one and the remainder the next day.
+-- بیعانه در روز نخست و باقی وجه در روز بعد دریافت شد.
 INSERT INTO sales.customer(full_name,credit_limit) VALUES('مشتری تست',10000000) RETURNING id INTO c_a;
 INSERT INTO sales.invoice(branch_id,warehouse_id,shift_id,customer_id,occurred_at,created_by)
 VALUES(br,wh,v_shift,c_a,platform.business_day_start(d-1)+interval '10 hours',v_user) RETURNING id INTO v_inv2;
@@ -108,6 +108,16 @@ IF EXISTS (SELECT FROM treasury.payment WHERE invoice_id=v_inv1 AND settlement_i
   RAISE EXCEPTION 'legacy cash payment on terminal leaked into bank settlement';
 END IF;
 SELECT id INTO cash_payment FROM treasury.payment WHERE invoice_id=v_inv1;
+BEGIN
+  INSERT INTO treasury.settlement(branch_id,source_account_id,bank_account_id,period_from,period_to,
+                                  bank_reported_amount,occurred_at,created_by)
+  SELECT br,pos,settlement_account_id,d,d,2000000,platform.business_day_start(d+1),v_user
+  FROM treasury.account WHERE id=pos RETURNING id INTO batch;
+  PERFORM treasury.post_settlement(batch,v_user);
+  RAISE EXCEPTION 'legacy posting accepted cash on a terminal';
+EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM NOT LIKE '%روش پرداخت با حساب پایانه%' THEN RAISE; END IF;
+END;
 INSERT INTO sales.invoice (branch_id, warehouse_id, shift_id, occurred_at, created_by)
 VALUES (BR, WH, v_shift, platform.business_day_start(D) + interval '9 hours', v_user) RETURNING id INTO v_inv1;
 INSERT INTO sales.invoice_line (invoice_id, line_no, variation_id, qty, unit_price, net_amount)
@@ -124,11 +134,12 @@ UPDATE sales.invoice SET status='cancelled' WHERE id=v_inv1;
 PERFORM treasury.prepare_deposits(v_user,d+5,br);
 SELECT settlement_id INTO batch FROM treasury.payment WHERE invoice_id=v_inv1 AND direction='in';
 SELECT net_amount INTO net FROM treasury.settlement WHERE id=batch AND gross_amount=2000000;
-IF net IS NULL OR (SELECT count(*) FROM ledger.journal_entry WHERE ref_type='draft_payout')<>1
+IF net IS NULL OR (SELECT count(*) FROM ledger.journal_entry e JOIN treasury.payment p ON p.id=e.ref_id
+      WHERE e.ref_type='draft_payout' AND p.invoice_id=v_inv1 AND e.status IN ('confirmed','final'))<>1
    OR EXISTS (SELECT FROM treasury.payment WHERE invoice_id=v_inv1 AND direction='out' AND settlement_id IS NOT NULL)
 THEN RAISE EXCEPTION 'card receipt missing or cash payout counted twice'; END IF;
 
--- Substitute a same-value cash row. A sum check on its own cannot detect this.
+-- جایگزینی با نقد هم‌مبلغ از کنترل جمع عبور می‌کند و باید هنگام تأیید رد شود.
 BEGIN
   UPDATE treasury.payment SET settlement_id=NULL WHERE settlement_id=batch;
   UPDATE treasury.payment SET settlement_id=batch WHERE id=cash_payment;

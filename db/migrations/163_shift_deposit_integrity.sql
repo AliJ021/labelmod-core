@@ -1,9 +1,8 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
--- One shift may have pre-cutoff sales from several days on legacy installations.
--- Never let ordinary close backdate them all to the shift start. The maintenance
--- path writes a matching pair for each actual sale day before posting the batch.
+-- بستن عادی حتی پیش از ثبت زمان پایان شیفت نباید فروش روزهای بعد را به روز اول ببرد.
+-- در ثبت تفکیکی، فروش و بهای تمام‌شدهٔ هر روز پیش از قطعی شدن دسته ثبت می‌شوند.
 CREATE OR REPLACE FUNCTION sales.check_shift_posting_dates() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (
@@ -51,18 +50,17 @@ BEGIN
         issue := 'بستن مالی انجام نشد؛ پرداخت، خزانه و دورهٔ دفتر را بررسی کنید.';
       END;
     END IF;
-    -- A physical count can wait. Only post completed sales, with no pending
-    -- tenders or unresolved receipts. Never mark a drawer counted here.
+    -- فقط فروش قطعی بدون دریافت نامشخص ثبت می‌شود. شمارش واقعی کشو به بعد موکول می‌شود.
     IF post_sales THEN
       SELECT id INTO batch FROM ledger.posting_batch WHERE shift_id=s.id AND kind='shift' AND status='open';
       IF batch IS NOT NULL THEN
-      BEGIN
-        PERFORM sales.post_batch(batch,p_actor);
-      EXCEPTION WHEN OTHERS THEN
-        issue := 'ثبت فروش انجام نشد. دورهٔ مالی، فاکتور و قواعد دفتر را بررسی کنید.';
-        PERFORM platform.audit('shift.post_failed','cash_shift',s.id::text,
-            jsonb_build_object('sqlstate',SQLSTATE),p_actor);
-      END;
+        BEGIN
+          PERFORM sales.post_batch(batch,p_actor);
+        EXCEPTION WHEN OTHERS THEN
+          issue := 'ثبت فروش انجام نشد. دورهٔ مالی، فاکتور و قواعد دفتر را بررسی کنید.';
+          PERFORM platform.audit('shift.post_failed','cash_shift',s.id::text,
+              jsonb_build_object('sqlstate',SQLSTATE),p_actor);
+        END;
       END IF;
     END IF;
     UPDATE sales.cash_shift SET sale_ended_at=s.sale_cutoff_at,close_review=issue WHERE id=s.id;
@@ -72,27 +70,29 @@ BEGIN
   RETURN ended;
 END $$;
 
--- Validate explicit accounts on entry, and recheck historical payments both
--- when reserving them and when recognizing the actual bank deposit.
-CREATE FUNCTION treasury.payment_account_matches(p_method text, p_account uuid, p_branch uuid)
+-- تطبیق حساب هنگام دریافت، آماده‌سازی تسویه و تأیید واریز بانک.
+CREATE FUNCTION treasury.payment_account_matches(p_method text, p_account uuid, p_branch uuid, p_new boolean DEFAULT true)
 RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT EXISTS (
     SELECT FROM treasury.payment_method m
     JOIN ledger.posting_rule r ON r.event_type='sale_shift' AND r.side='debit' AND r.is_active
       AND r.leg=CASE m.kind WHEN 'cash' THEN 'cash' WHEN 'transfer' THEN 'p2p_clearing'
         WHEN 'card_reader' THEN 'card_clearing' WHEN 'gateway' THEN 'gateway_clearing' END
-    JOIN treasury.account a ON a.id=p_account AND a.is_active AND a.ledger_account_code=r.account_code
+    JOIN treasury.account a ON a.id=p_account AND (a.is_active OR NOT p_new)
+      -- در کارت‌به‌کارت، حساب مقصد می‌تواند خود بانک باشد و با حساب واسط دفتر متفاوت است.
+      AND (m.kind='transfer' OR a.ledger_account_code=r.account_code)
       AND a.kind=CASE m.kind WHEN 'cash' THEN 'cash_box' WHEN 'transfer' THEN 'bank'
         WHEN 'card_reader' THEN 'card_terminal' WHEN 'gateway' THEN 'gateway' END
     WHERE m.code=p_method AND (a.branch_id=p_branch OR a.branch_id IS NULL)
-      AND CASE m.code
+      -- تغییر مسیر دریافت‌های جدید، تعلق دریافت قبلی به حساب اصلی را عوض نمی‌کند.
+      AND (NOT p_new OR CASE m.code
         WHEN 'shopino' THEN a.marketplace_method='shopino'
         WHEN 'snappay' THEN a.id=treasury.snappay_account(p_branch)
         WHEN 'digipay' THEN a.id=treasury.digipay_account(p_branch)
         ELSE a.marketplace_method IS NULL AND a.id::text NOT IN
           (coalesce(platform.setting_text('payment.snappay_account_id',''),''),
            coalesce(platform.setting_text('payment.digipay_account_id',''),''))
-      END
+      END)
   )
 $$;
 
@@ -100,12 +100,12 @@ CREATE FUNCTION treasury.deposit_eligible(t treasury.payment, source_account tre
 RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT t.account_id=source_account.id AND source_account.kind IN ('card_terminal','gateway')
     AND t.status='succeeded' AND t.settled_at IS NULL
-    AND treasury.payment_account_matches(t.method_code,t.account_id,source_account.branch_id)
+    AND treasury.payment_account_matches(t.method_code,t.account_id,source_account.branch_id,false)
     AND (EXISTS (
       SELECT FROM sales.invoice i WHERE i.id=t.invoice_id AND i.branch_id=source_account.branch_id
         AND (i.status IN ('finalized','paid','partially_returned','returned')
-          -- Cancelled POS drafts never post a sale. Only an actual linked
-          -- payout resolves the receipt. Each leg retains its own date and sign.
+          -- پیش‌نویس لغوشده فقط با برگشت مرتبط و قطعی تعیین تکلیف می‌شود.
+          -- تاریخ و جهت هر دریافت و پرداخت مستقل باقی می‌ماند.
           OR (i.status='cancelled' AND i.channel='pos' AND EXISTS (
             SELECT FROM treasury.payment peer WHERE peer.invoice_id=i.id AND peer.amount=t.amount
               AND peer.status IN ('succeeded','settled','reconciled')
@@ -252,6 +252,126 @@ BEGIN
   PERFORM platform.audit('settlement.confirm','treasury_settlement',s.id::text,
     jsonb_build_object('deposit',deposit,'amount',p_amount,'entry',entry,'remaining',p_remaining-p_amount),p_actor,NULL);
   RETURN deposit;
+END $$;
+
+CREATE OR REPLACE FUNCTION treasury.post_settlement(p_settlement uuid, p_user uuid DEFAULT NULL::uuid) RETURNS uuid
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  s        treasury.settlement%ROWTYPE;
+  src      treasury.account%ROWTYPE;
+  bank     treasury.account%ROWTYPE;
+  v_gross  platform.money := 0;
+  v_in     platform.money := 0;
+  v_out    platform.money := 0;
+  v_fee    platform.money := 0;
+  v_net    platform.money := 0;
+  v_count  int := 0;
+  v_entry  uuid;
+  v_fy     smallint;
+  v_no     text;
+  v_payments uuid[];
+BEGIN
+  SELECT * INTO s FROM treasury.settlement WHERE id = p_settlement FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'برگ تسویه یافت نشد'; END IF;
+  IF s.status = 'posted'    THEN RETURN s.entry_id; END IF;      -- Idempotent
+  IF s.requires_deposit THEN RAISE EXCEPTION 'این دوره فقط با تأیید واریز بانک ثبت می‌شود.'; END IF;
+  IF s.status = 'cancelled' THEN RAISE EXCEPTION 'برگ تسویه باطل‌شده ثبت نمی‌شود'; END IF;
+
+  SELECT * INTO src  FROM treasury.account WHERE id = s.source_account_id FOR UPDATE;
+  SELECT * INTO bank FROM treasury.account WHERE id = s.bank_account_id;
+
+  IF src.kind NOT IN ('card_terminal','gateway') THEN
+    RAISE EXCEPTION 'تسویه فقط از کارت‌خوان یا درگاه انجام می‌شود (حساب %: %)', src.code, src.kind;
+  END IF;
+  IF bank.kind <> 'bank' THEN
+    RAISE EXCEPTION 'مقصد تسویه باید حساب بانکی باشد (حساب %: %)', bank.code, bank.kind;
+  END IF;
+
+  SELECT array_agg(id) INTO v_payments FROM (SELECT id FROM treasury.payment
+    WHERE account_id=s.source_account_id AND direction IN ('in','out') AND status='succeeded'
+      AND settlement_id IS NULL AND platform.business_date(occurred_at) BETWEEN s.period_from AND s.period_to
+    ORDER BY id FOR UPDATE) locked;
+  -- در مسیر قدیمی هم هرگونه مغایرت را پیش از ساخت سند متوقف کن.
+  IF EXISTS (SELECT FROM treasury.payment p WHERE p.id=ANY(v_payments)
+    AND (p.settled_at IS NOT NULL OR NOT treasury.payment_account_matches(p.method_code,p.account_id,s.branch_id,false)))
+  THEN RAISE EXCEPTION 'روش پرداخت با حساب پایانه سازگار نیست.'; END IF;
+  -- فقط همان پرداخت‌های قفل‌شده؛ ورود پرداخت تازه میان جمع و UPDATE وارد این سند نمی‌شود.
+  -- فقط پرداخت‌های موفقِ تسویه‌نشده‌ی همان دستگاه در همان بازه
+  -- مهاجرت ۱۲۱: بازپرداخت کارتی/درگاهی همان پایانه (direction = 'out') از
+  -- جمع کم می‌شود. پذیرنده برگشت را از واریز همان دوره کم می‌کند و سند مرجوعی
+  -- همان حساب واسط را بستانکار کرده است؛ بی این، بازپرداخت هرگز تسویه نمی‌شد
+  -- و حساب واسط کارت‌خوان برای همیشه منفی می‌ماند.
+  SELECT coalesce(sum(amount) FILTER (WHERE direction = 'in'), 0),
+         coalesce(sum(amount) FILTER (WHERE direction = 'out'), 0),
+         count(*)
+    INTO v_in, v_out, v_count
+    FROM treasury.payment
+   WHERE id = ANY(v_payments) AND account_id = s.source_account_id
+     AND direction IN ('in','out')
+     AND status = 'succeeded'
+     AND settlement_id IS NULL
+     AND platform.business_date(occurred_at) BETWEEN s.period_from AND s.period_to;
+  v_gross := v_in - v_out;
+
+  IF v_count = 0 THEN
+    RAISE EXCEPTION 'هیچ پرداخت تسویه‌نشده‌ای برای % در بازه % تا % یافت نشد',
+      src.code, s.period_from, s.period_to;
+  END IF;
+  IF v_gross <= 0 THEN
+    RAISE EXCEPTION 'جمع خالص % در بازه % تا % صفر یا منفی است (دریافت %، برگشت %)؛ تسویه به دورهٔ بعد می‌ماند',
+      src.code, s.period_from, s.period_to, v_in, v_out;
+  END IF;
+
+  IF s.bank_reported_amount IS NOT NULL THEN
+    v_net := s.bank_reported_amount;
+    v_fee := v_gross - v_net;
+    IF v_fee < 0 THEN
+      RAISE EXCEPTION
+        'مبلغ واریزشده بانک (%) از جمع تراکنش‌ها (%) بیشتر است. مغایرت باید بررسی شود.',
+        s.bank_reported_amount, v_gross;
+    END IF;
+  ELSE
+    v_fee := round(v_gross * src.fee_percent / 100);
+    v_net := v_gross - v_fee;
+  END IF;
+
+  SELECT id INTO v_fy FROM ledger.fiscal_year
+   WHERE platform.business_date(s.occurred_at) BETWEEN starts_on AND ends_on;
+  IF v_fy IS NULL THEN
+    RAISE EXCEPTION 'سال مالی برای تاریخ % تعریف نشده است', platform.business_date(s.occurred_at);
+  END IF;
+  v_no := platform.next_document_no(s.branch_id, 'settlement', v_fy);
+
+  v_entry := ledger.post_entry(
+    'settlement', s.branch_id, platform.business_date(s.occurred_at),
+    'تسویه ' || src.name || ' — ' || v_no,
+    jsonb_build_array(
+      jsonb_build_object('leg','bank','amount', v_net,   'account_code', bank.ledger_account_code),
+      jsonb_build_object('leg','fee', 'amount', v_fee),
+      jsonb_build_object('leg','clearing','amount', v_gross, 'account_code', src.ledger_account_code)),
+    'treasury_settlement', p_settlement, p_user);
+
+  UPDATE treasury.payment
+     SET status = 'settled', settled_at = s.occurred_at, settlement_id = p_settlement
+   WHERE id = ANY(v_payments) AND account_id = s.source_account_id
+     AND direction IN ('in','out')
+     AND status = 'succeeded'
+     AND settlement_id IS NULL
+     AND platform.business_date(occurred_at) BETWEEN s.period_from AND s.period_to;
+
+  UPDATE treasury.settlement
+     SET number = v_no, gross_amount = v_gross, fee_amount = v_fee,
+         net_amount = v_net, status = 'posted', entry_id = v_entry
+   WHERE id = p_settlement;
+
+  PERFORM platform.audit('settlement.post', 'treasury_settlement', p_settlement::text,
+    jsonb_build_object('number', v_no, 'source', src.code, 'bank', bank.code,
+                       'gross', v_gross, 'fee', v_fee, 'net', v_net, 'payments', v_count,
+                       'received', v_in, 'refunded', v_out),
+    p_user, s.note);
+
+  RETURN v_entry;
 END $$;
 
 COMMIT;
