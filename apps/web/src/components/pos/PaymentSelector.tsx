@@ -161,7 +161,7 @@ function PayRow({ option, label, viaProvider, channelBlocked, remaining, input, 
   </form>;
 }
 
-export function PaymentSelector({ layout, remaining, received, phase, disabled, onPay, onCheck, onRetry, onAbandon, cashBranchId }: {
+export function PaymentSelector({ layout, remaining, received, phase, disabled, onPrepare, onPay, onCheck, onRetry, onAbandon, cashBranchId }: {
   layout: PaymentLayout;
   remaining: bigint;
   /** آخرین «دریافتی» سرور — با تغییرش ردیف پرداخت‌شده برداشته می‌شود. */
@@ -169,6 +169,7 @@ export function PaymentSelector({ layout, remaining, received, phase, disabled, 
   phase: PaymentPhase;
   /** سبد خالی یا عمل دیگری در جریان. */
   disabled: boolean;
+  onPrepare?: () => Promise<boolean>;
   onPay: (option: PaymentOption, amount: bigint, refNo: string, drawerShiftId?: string) => void;
   cashBranchId?: string;
   onCheck: () => void;
@@ -230,13 +231,14 @@ export function PaymentSelector({ layout, remaining, received, phase, disabled, 
     input.closest<HTMLElement>(".pay-form")?.scrollIntoView({ block: "nearest", behavior: "instant" });
   }, [selected]);
 
-  function toggle(o: PaymentOption) {
+  async function toggle(o: PaymentOption) {
     if (blocked || o.unavailableReason) return;
     if (selected.includes(o.code)) {
       setSelected((s) => s.filter((c) => c !== o.code));
       setInputs((i) => { const { [o.code]: _gone, ...rest } = i; return rest; });
       return;
     }
+    if (onPrepare && !(await onPrepare())) return;
     focusCode.current = o.code;
     setSelected((s) => [...s, o.code]);
   }
@@ -282,7 +284,7 @@ export function PaymentSelector({ layout, remaining, received, phase, disabled, 
     </div>
     <div className="pay-tiles" role="group" aria-labelledby={`${headId}-h`}>
       {tiles.map((t) => <MethodTile key={t.key} tile={t} pressed={t.option !== null && pressedOf(t.option.code)} locked={blocked}
-        onPick={() => { if (t.option) toggle(t.option); }} />)}
+        onPick={() => { if (t.option) void toggle(t.option); }} />)}
     </div>
 
     {active.length || unavailable.length ? <div className="pay-more" onKeyDown={(e) => {
@@ -300,7 +302,7 @@ export function PaymentSelector({ layout, remaining, received, phase, disabled, 
           {active.map((o) => {
             const pressed = pressedOf(o.code);
             return <button key={o.code} type="button" className="pay-chip" aria-pressed={pressed} disabled={blocked}
-              aria-label={labelOf(o)} title={CAPTION[o.kind] ?? undefined} onClick={() => toggle(o)}>
+              aria-label={labelOf(o)} title={CAPTION[o.kind] ?? undefined} onClick={() => void toggle(o)}>
               <span className="pay-chip-icon" aria-hidden="true"><Icon name={ICON[o.kind] ?? "card"} size="sm" /></span>
               <span className="pay-chip-name">{labelOf(o)}</span>
               <span className="pay-chip-mark" aria-hidden="true">{pressed ? <Icon name="check" size="sm" /> : null}</span>

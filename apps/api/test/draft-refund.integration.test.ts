@@ -58,7 +58,7 @@ describe("بازیابی پیش‌نویس پرداخت‌شده", { skip: !proc
   });
   after(async () => { await app?.close(); await handle?.close(); disposable?.drop(); });
 
-  async function draft(methodCode = "cash", refNo?: string) {
+  async function draft(methodCode = "cash", refNo?: string, legacy = false) {
     // ورود قلم و دریافت وجه اکنون کسری شناخته‌شده را زود رد می‌کنند.
     // موجودی واقعی آزمون را پیش از فروش فراهم می‌کنیم؛ کسریِ بعد از دریافت
     // در آزمون مربوط، مانند فروش هم‌زمان صندوق دیگر، جدا ایجاد می‌شود.
@@ -74,6 +74,12 @@ describe("بازیابی پیش‌نویس پرداخت‌شده", { skip: !proc
     const id = d.json().id as string;
     const line = await app.inject({ method: "POST", url: `/invoices/${id}/lines`, ...admin, payload: { variationId, qty: "1" } });
     assert.equal(line.statusCode, 201, line.body);
+    if (legacy) {
+      // Paid before checkout reservations were introduced. No hold exists to protect this draft.
+      const paid = await sql<{id:string}>`INSERT INTO treasury.payment(invoice_id,shift_id,method_code,amount)
+        VALUES (${id}::uuid,${shiftId}::uuid,'cash',200000) RETURNING id`.execute(handle.db);
+      return {id,paymentId:paid.rows[0]!.id};
+    }
     const pay = await app.inject({ method: "POST", url: `/invoices/${id}/payments`, ...admin,
       payload: { methodCode, amount: "200000", ...(refNo ? { refNo } : {}) } });
     assert.equal(pay.statusCode, 201, pay.body);
@@ -84,8 +90,21 @@ describe("بازیابی پیش‌نویس پرداخت‌شده", { skip: !proc
       headers: { ...session.headers, "idempotency-key": key },
       payload: { reason: "برگشت وجه آزمایشی", confirmed: true, paymentIds: [d.paymentId], ...extra } });
   }
-  test("کمبود موجودی، برگشت صریح و replay بدون اثر دوم؛ سند تغییر نمی‌کند", async () => {
+  test("پرداخت، آخرین کالا را تا برگشت صریح برای خریدار نگه می‌دارد", async () => {
     const d = await draft();
+    await assert.rejects(handle.db.transaction().execute(async trx => {
+      await sql`SELECT platform.set_actor(${actorId}::uuid)`.execute(trx);
+      await sql`SELECT inventory.apply_movement(${variationId}::uuid,${WH}::uuid,-1,'sale','test_doc',${randomUUID()}::uuid,${actorId}::uuid,NULL)`.execute(trx);
+    }), /موجودی قابل‌فروش کافی نیست/);
+    const stock = async () => (await sql<{qty:number; reserved:number}>`SELECT on_hand::int qty,reserved::int reserved
+      FROM inventory.stock_balance WHERE variation_id=${variationId}::uuid AND warehouse_id=${WH}::uuid`.execute(handle.db)).rows[0];
+    assert.deepEqual(await stock(),{qty:1,reserved:1});
+    const result = await refund(d);
+    assert.equal(result.statusCode,200,result.body);
+    assert.deepEqual(await stock(),{qty:1,reserved:0});
+  });
+  test("کمبود موجودی پیش‌نویس قدیمی، برگشت صریح و replay بدون اثر دوم؛ سند تغییر نمی‌کند", async () => {
+    const d = await draft("cash",undefined,true);
     await handle.db.transaction().execute(async trx => {
       await sql`SELECT platform.set_actor(${actorId}::uuid)`.execute(trx);
       await sql`SELECT inventory.apply_movement(${variationId}::uuid,${WH}::uuid,-1,'sale','test_doc',${randomUUID()}::uuid,${actorId}::uuid,NULL)`.execute(trx);

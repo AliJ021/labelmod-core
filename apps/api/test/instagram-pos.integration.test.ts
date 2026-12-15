@@ -304,6 +304,29 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
     assert.equal(r.json().error.code, "legacy_create_closed");
   });
 
+  for (const linked of [true,false]) test(`checkout publishes zero before payment and restores stock on ${linked ? "linked payout" : "reversal"}`, async () => {
+    const v = await variation(1);
+    const id = await cart(u.c1, v.id, 1, []);
+    const pending = async () => (await sql<{qty:string;rev:string}>`
+      SELECT payload->>'onHand' qty, payload->>'stockRev' rev FROM platform.outbox_message
+       WHERE topic='web.stock_push' AND status='pending' AND payload->>'variationId'=${v.id}`.execute(handle.db)).rows;
+    const prepare = () => call("POST", `/invoices/${id}/checkout-hold`,u.c1,{});
+    const held = await prepare();
+    assert.equal(held.statusCode, 200, held.body);
+    assert.deepEqual(await pending(), [{qty:"0",rev:(await balance(v.id)).rev}]);
+    const payment = await call("POST", `/invoices/${id}/payments`,u.c1,{methodCode:"cash",amount:"300000"},key());
+    assert.equal(payment.statusCode, 201, payment.body);
+    assert.equal((await prepare()).json().stockHold.expiresAt, null);
+    const refund = (paymentId:string) => call("POST", `/invoices/${id}/refund-draft`,u.admin,
+      {reason:"درخواست مشتری",confirmed:true,paymentIds:[paymentId],...(linked ? {payoutMethod:"cash"} : {})},key());
+    assert.equal((await refund(v.id)).statusCode, 409);
+    assert.equal((await balance(v.id)).reserved,"1");
+    const result = await refund(payment.json().paymentId);
+    assert.equal(result.statusCode, 200, result.body);
+    assert.equal((await balance(v.id)).reserved,"0");
+    assert.deepEqual(await pending(), [{qty:"1",rev:(await balance(v.id)).rev}]);
+  });
+
   test("two device sessions of one cashier keep separate baskets on the same shift", async () => {
     const desktop = await loginAs(u.c2);
     const login = await loginWithMfa(app, { method: "POST", url: "/auth/login", remoteAddress: "10.21.0.2",
@@ -322,13 +345,18 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
         const id = draft.json().id as string;
         const scan = await post("/invoices/"+id+"/scan",{variationId:v.id,qty:"1"});
         assert.equal(scan.statusCode,200,scan.body);
-        const paid = await post("/invoices/"+id+"/payments",{methodCode:"card",amount:"1000000",refNo:[suffix,stock,index].join("-")});
-        assert.equal(paid.statusCode,201,paid.body);
         const intent = key();
-        return {id,finish:()=>post("/invoices/"+id+"/finalize",{},intent)};
+        return {id,finish:()=>post("/invoices/"+id+"/finalize",{},intent),pay:()=>post("/invoices/"+id+"/payments",
+          {methodCode:"card",amount:"1000000",refNo:[suffix,stock,index].join("-")})};
       }));
       assert.notEqual(baskets[0]!.id,baskets[1]!.id);
-      const results=await Promise.all(baskets.map(b=>b.finish()));
+      const results=await Promise.all(baskets.map(async b=>{
+        const paid = await b.pay();
+        if (paid.statusCode !== 201) return paid;
+        const finished = await b.finish();
+        assert.equal(finished.statusCode, 200, finished.body);
+        return finished;
+      }));
       assert.deepEqual(results.map(r=>r.statusCode).sort(), stock===2 ? [200,200] : [200,409], results.map(r=>r.body).join("\n"));
       const ids=baskets.map(b=>b.id);
       const numbered=await sql<{number:string}>`SELECT number FROM sales.invoice_number WHERE invoice_id=ANY(${ids}::uuid[])`.execute(handle.db);
@@ -339,39 +367,45 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
         if (result.statusCode===200) assert.equal((await baskets[index]!.finish()).statusCode,200);
         else assert.equal(states[index]!.status,"draft");
       }
-      // Draft totals are finalized later. Actual receipts, including the losing cart's
-      // card payment, must stay on their own invoice even after the successful retry.
+      // A losing device has no receipt. Successful retries keep exactly one.
       const payments=await sql<{id:string; amount:string}>`SELECT invoice_id AS id,amount::text
         FROM treasury.payment WHERE invoice_id=ANY(${ids}::uuid[]) AND direction='in' AND status='succeeded'`.execute(handle.db);
-      assert.deepEqual(payments.rows.map(p=>p.id).sort(), [...ids].sort());
+      assert.deepEqual(payments.rows.map(p=>p.id).sort(), ids.filter((_,i)=>results[i]!.statusCode===200).sort());
       assert.ok(payments.rows.every(p=>p.amount==="1000000"));
       assert.equal((await balance(v.id)).on_hand,"0");
     }
   });
+
+  async function compete(id: string, who: string, ...payments: object[]) {
+    for (const [index,payment] of payments.entries()) {
+      const paid = await call("POST", `/invoices/${id}/payments`, who, payment, key());
+      if (index === 0 && paid.statusCode === 409) return paid;
+      assert.equal(paid.statusCode, 201, paid.body);
+    }
+    const result = await call("POST", `/invoices/${id}/finalize`, who, {}, key());
+    assert.equal(result.statusCode, 200, result.body);
+    return result;
+  }
 
   test("رقابت واقعی روی آخرین واحدها: دو صندوق‌دار + اپراتور اینستاگرام + Woo، هم‌زمان، چند دور", async () => {
     const rounds = [1, 2, 2, 3, 1, 2, 1, 3];
     let winnersTotal = 0;
     for (const [round, stock] of rounds.entries()) {
       const v = await variation(stock);
-      // هر بازیگر سبد مستقل خودش را دارد و کامل پرداخت کرده است؛ هنوز هیچ‌کس نهایی نکرده.
-      const c1 = await cart(u.c1, v.id, 1, [{ methodCode: "cash", amount: "1000000" }]);
-      const c2 = await cart(u.c2, v.id, 1, [{ methodCode: "card", amount: "1000000", refNo: `CARD-${suffix}-${round}` }]);
-      // اپراتور ترکیبی می‌گیرد؛ در دورهای فرد بخشی نقد است و به کشوی صندوق‌دار اول می‌نشیند (۱۰۶).
-      const ig = await cart(u.op, v.id, 1, [{ methodCode: "transfer", amount: "600000", refNo: `C2C-${suffix}-${round}-a` },
-        round % 2 === 1 ? { methodCode: "cash", amount: "400000", shiftId: await drawerOf(u.c1) }
-          : { methodCode: "transfer", amount: "400000", refNo: `C2C-${suffix}-${round}-b` }]);
-      const paymentsBefore = await sql<{ n: string }>`SELECT count(*)::text AS n FROM treasury.payment
-        WHERE invoice_id IN (${c1}::uuid, ${c2}::uuid, ${ig}::uuid)`.execute(handle.db);
+      const c1 = await cart(u.c1, v.id, 1, []);
+      const c2 = await cart(u.c2, v.id, 1, []);
+      const ig = await cart(u.op, v.id, 1, []);
+      const rest = round % 2 === 1 ? { methodCode: "cash", amount: "400000", shiftId: await drawerOf(u.c1) }
+        : { methodCode: "transfer", amount: "400000", refNo: `C2C-${suffix}-${round}-b` };
       const woo = () => app.inject({ method: "POST", url: "/web/orders", headers: { authorization: `Bearer ${siteKey}` }, payload: {
         branchId: BRANCH, warehouseId: STORE_WH, externalId: `race-${suffix}-${round}`,
         lines: [{ sku: v.sku, qty: "1", unitPrice: "1000000" }], paymentMethod: "gateway",
         paymentRef: `gw-${suffix}-${round}`, paidAmount: "1000000" } });
 
       const results = await Promise.all([
-        call("POST", `/invoices/${c1}/finalize`, u.c1, {}, key()),
-        call("POST", `/invoices/${c2}/finalize`, u.c2, {}, key()),
-        call("POST", `/invoices/${ig}/finalize`, u.op, {}, key()),
+        compete(c1,u.c1,{ methodCode:"cash", amount:"1000000" }),
+        compete(c2,u.c2,{ methodCode:"card", amount:"1000000", refNo:`CARD-${suffix}-${round}` }),
+        compete(ig,u.op,{ methodCode:"transfer", amount:"600000", refNo:`C2C-${suffix}-${round}-a` },rest),
         woo(),
       ]);
       const codes = results.map((r) => r.statusCode);
@@ -392,8 +426,8 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
       assert.equal(Number(exits.rows[0]!.n), won, `دور ${round}: شمار خروج = شمار برنده`);
       const paymentsAfter = await sql<{ n: string }>`SELECT count(*)::text AS n FROM treasury.payment
         WHERE invoice_id IN (${c1}::uuid, ${c2}::uuid, ${ig}::uuid) AND direction = 'in'`.execute(handle.db);
-      assert.equal(paymentsAfter.rows[0]!.n, paymentsBefore.rows[0]!.n, `دور ${round}: پرداخت تکراری یا گم‌شده نیست`);
-      // بازنده‌های Core پیش‌نویس می‌مانند و پولشان روی همان فاکتور است (برای برگشت یا جایگزینی)، نه بی‌صدا رفته.
+      assert.equal(Number(paymentsAfter.rows[0]!.n), (codes[0]===200 ? 1 : 0) + (codes[1]===200 ? 1 : 0) + (codes[2]===200 ? 2 : 0));
+      assert.equal(Number(b.reserved), 0);
       for (const id of [c1, c2, ig]) {
         const row = await invoice(id);
         assert.ok(row.status === "finalized" || row.status === "draft", `دور ${round}: ${row.status}`);
@@ -422,12 +456,12 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
   });
 
   /**
-   * R06 (محلی): همان رقابت چهاربازیگره، این بار برای **اندازه‌گیری**. زمان هر نهایی‌سازی و سفارش سایت از شروع تا پایان
+   * R06 (محلی): همان رقابت چهاربازیگره، این بار برای **اندازه‌گیری**. زمان دریافت و نهایی‌سازی و سفارش سایت از شروع تا پایان
    * درخواست ثبت و صدک‌ها گزارش می‌شوند. ادعا فقط درستی است (بی فروش بیش از موجودی، بی پرداخت تکراری، دفتر انبار
    * سازگار)؛ عدد تأخیر به ماشین آزمون وابسته است، پس آستانه نمی‌گیرد و SLA نیست. inject درون‌فرایندی است:
    * شبکه، TLS، Caddy و Woo واقعی در این عدد نیستند.
    */
-  test("اندازه‌گیری زیر رقابت (R06 محلی): صدک‌های تأخیر نهایی‌سازی چهار بازیگر هم‌زمان، با تطبیق انبار", async (t) => {
+  test("اندازه‌گیری زیر رقابت (R06 محلی): صدک‌های تأخیر دریافت و نهایی‌سازی چهار بازیگر هم‌زمان، با تطبیق انبار", async (t) => {
     const rounds = 30;
     const lat: Record<string, number[]> = { pos: [], ig: [], web: [] };
     let sold = 0, offered = 0;
@@ -436,13 +470,13 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
       const stock = 1 + (round % 3);
       offered += stock;
       const v = await variation(stock);
-      const c1 = await cart(u.c1, v.id, 1, [{ methodCode: "cash", amount: "1000000" }]);
-      const c2 = await cart(u.c2, v.id, 1, [{ methodCode: "card", amount: "1000000", refNo: `LAT-${suffix}-${round}` }]);
-      const ig = await cart(u.op, v.id, 1, [{ methodCode: "transfer", amount: "1000000", refNo: `LAT-C2C-${suffix}-${round}` }]);
+      const c1 = await cart(u.c1, v.id, 1, []);
+      const c2 = await cart(u.c2, v.id, 1, []);
+      const ig = await cart(u.op, v.id, 1, []);
       const results = await Promise.all([
-        timed("pos", () => call("POST", `/invoices/${c1}/finalize`, u.c1, {}, key())),
-        timed("pos", () => call("POST", `/invoices/${c2}/finalize`, u.c2, {}, key())),
-        timed("ig", () => call("POST", `/invoices/${ig}/finalize`, u.op, {}, key())),
+        timed("pos", () => compete(c1,u.c1,{ methodCode:"cash", amount:"1000000" })),
+        timed("pos", () => compete(c2,u.c2,{ methodCode:"card", amount:"1000000", refNo:`LAT-${suffix}-${round}` })),
+        timed("ig", () => compete(ig,u.op,{ methodCode:"transfer", amount:"1000000", refNo:`LAT-C2C-${suffix}-${round}` })),
         timed("web", () => app.inject({ method: "POST", url: "/web/orders", headers: { authorization: `Bearer ${siteKey}` }, payload: {
           branchId: BRANCH, warehouseId: STORE_WH, externalId: `lat-${suffix}-${round}`,
           lines: [{ sku: v.sku, qty: "1", unitPrice: "1000000" }], paymentMethod: "gateway",
@@ -558,17 +592,18 @@ describe("فروش اینستاگرام از صندوق: قرارداد و رق�
       /دوره ثبت این فاکتور قبلاً بسته شده است|زمان فروش اینستاگرام/);
   });
 
-  test("برگشت کامل چندسطری: یک سطر بی‌موجودی کل نهایی‌سازی را برمی‌گرداند", async () => {
+  test("برگشت کامل چندسطری: یک سطر بی‌موجودی کل دریافت و رزرو را برمی‌گرداند", async () => {
     const ok = await variation(5);
     const none = await variation(1);
     const id = await cart(u.op, ok.id, 1, []);
     assert.equal((await call("POST", `/invoices/${id}/scan`, u.op, { variationId: none.id, qty: "1" }, key())).statusCode, 200);
-    assert.equal((await call("POST", `/invoices/${id}/payments`, u.op,
-      { methodCode: "transfer", amount: "2000000", refNo: `ML-${suffix}` }, key())).statusCode, 201);
     // آخرین واحد سطر دوم را صندوق‌دار زودتر می‌برد.
     const steal = await cart(u.c1, none.id, 1, [{ methodCode: "cash", amount: "1000000" }]);
     assert.equal((await call("POST", `/invoices/${steal}/finalize`, u.c1, {}, key())).statusCode, 200);
-    const fail = await call("POST", `/invoices/${id}/finalize`, u.op, {}, key());
+    const fail = await call("POST", `/invoices/${id}/payments`, u.op,
+      { methodCode: "transfer", amount: "2000000", refNo: `ML-${suffix}` }, key());
+    assert.equal((await balance(ok.id)).reserved, "0");
+    assert.equal((await sql`SELECT id FROM treasury.payment WHERE invoice_id=${id}::uuid`.execute(handle.db)).rows.length,0);
     assert.equal(fail.statusCode, 409, fail.body);
     assert.equal((await balance(ok.id)).on_hand, "5", "سطر اول هم برنگشته نماند: کل تراکنش برگشت");
     assert.equal((await invoice(id)).status, "draft");

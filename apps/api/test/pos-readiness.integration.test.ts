@@ -466,7 +466,10 @@ describe("آمادگی API صندوق", { skip }, () => {
     const list = await app.inject({method:"GET",url:`/pos/products/${v.product_id}/variations?warehouseId=${STORE_WH}`,...s});
     assert.equal(list.statusCode,200,list.body);
     const rows = list.json().variations;
-    assert.equal(rows.find((r:{id:string})=>r.id===variationId).available,"100.000");
+    // An earlier proforma test can leave a partly paid draft. Compare with physical units minus live claims.
+    const expected = await sql<{qty:string}>`SELECT (on_hand-reserved)::numeric(18,3)::text AS qty
+      FROM inventory.stock_balance WHERE variation_id=${variationId}::uuid AND warehouse_id=${STORE_WH}::uuid`.execute(handle.db);
+    assert.equal(rows.find((r:{id:string})=>r.id===variationId).available,expected.rows[0]!.qty);
     assert.equal(rows.find((r:{id:string})=>r.id===variationId).price,"1000001");
     assert.equal(rows.find((r:{id:string})=>r.id===extra.rows[0]!.id).price,null);
     assert.ok(rows.every((r:Record<string,unknown>)=>!("cost" in r) && !("cost_price" in r)));

@@ -749,4 +749,86 @@ describe("فروش و صندوق روی دیتابیس واقعی", { skip }, ()
     assert.equal(r.statusCode, 200, r.body);
     assert.equal(r.json().gift, null, "فاکتور معمولی سطر هدیه ندارد");
   });
+
+  async function lastUnit(tag: string) {
+    const s = await loginAs(cashier);
+    const sku = tag + suffix;
+    const product = await sql<{id:string}>`INSERT INTO catalog.product(code,name_internal)
+      VALUES (${sku},'تک‌سایز') RETURNING id`.execute(handle.db);
+    const v = await sql<{id:string}>`INSERT INTO catalog.variation(product_id,sku,barcode,color,size)
+      VALUES (${product.rows[0]!.id}::uuid,${sku},${sku},'مشکی','36') RETURNING id`.execute(handle.db);
+    const variationId = v.rows[0]!.id;
+    await sql`INSERT INTO catalog.price(variation_id,price_list,amount) VALUES (${variationId}::uuid,'default',100000)`.execute(handle.db);
+    await sql`SELECT inventory.apply_movement(${variationId}::uuid,${STORE_WH}::uuid,1,
+      'purchase_receipt','test_receipt',${variationId}::uuid,${supervisorId}::uuid,40000)`.execute(handle.db);
+    const cart = async () => {
+      const id = await openInvoice(s);
+      const r = await app.inject({ method:"POST", url:`/invoices/${id}/scan`, ...s, payload:{ variationId } });
+      assert.equal(r.statusCode, 200, r.body);
+      return id;
+    };
+    const post = (id:string, path:string, payload:Record<string,unknown> = {}) =>
+      app.inject({ method:"POST", url:`/invoices/${id}/${path}`, ...s, payload });
+    const pay = (id:string, amount = "100000") => post(id, "payments", { methodCode:"cash", amount });
+    const balance = async () => (await sql`SELECT on_hand::int, reserved::int FROM inventory.stock_balance
+      WHERE variation_id=${variationId}::uuid AND warehouse_id=${STORE_WH}::uuid`.execute(handle.db)).rows[0];
+    return { first:await cart(), second:await cart(), post, pay, balance, variationId };
+  }
+
+  test("توقف فروش پیش از نخستین پرداخت حتی با رزرو موقت اعمال می‌شود", async () => {
+    const {first, variationId, post, pay, balance} = await lastUnit("pause");
+    assert.equal((await post(first, "checkout-hold")).statusCode, 200);
+    await handle.db.transaction().execute(async trx => {
+      await sql`SELECT platform.set_actor(${supervisorId}::uuid)`.execute(trx);
+      await sql`SELECT catalog.set_variation_status(${variationId}::uuid,'paused')`.execute(trx);
+    });
+    const payment = await pay(first);
+    assert.equal(payment.statusCode, 409, payment.body);
+    assert.match(payment.json().error.message, /متوقف/);
+    assert.equal((await sql`SELECT FROM treasury.payment WHERE invoice_id=${first}::uuid`.execute(handle.db)).rows.length,0);
+    assert.deepEqual(await balance(), { on_hand:1, reserved:1 });
+  });
+
+  test("رقابت دو صندوق برای آخرین عدد فقط یک دریافت و یک خروج دارد", async () => {
+    const { first, second, pay, post, balance } = await lastUnit("race");
+    const result = await Promise.all([pay(first), pay(second)]);
+    assert.deepEqual(result.map(r => r.statusCode).sort(), [201,409], result.map(r => r.body).join(" "));
+    assert.deepEqual(await balance(), { on_hand:1, reserved:1 });
+    const winner = result[0].statusCode === 201 ? first : second;
+    const sale = await post(winner, "finalize");
+    assert.equal(sale.statusCode, 200, sale.body);
+    assert.deepEqual(await balance(), { on_hand:0, reserved:0 });
+    const money = await sql<{amount:number}>`SELECT sum(amount)::int AS amount FROM treasury.payment
+      WHERE invoice_id IN (${first}::uuid,${second}::uuid)`.execute(handle.db);
+    assert.equal(money.rows[0]?.amount, 100000);
+  });
+
+  test("انقضای سبد بی‌پرداخت و حفظ بیعانه پس از سررسید و توقف فروش", async () => {
+    const { first, second, pay, post, balance, variationId } = await lastUnit("hold");
+    const hold = await post(first, "checkout-hold");
+    assert.equal(hold.statusCode, 200, hold.body);
+    assert.ok(hold.json().stockHold.expiresAt);
+    assert.equal((await post(first, "checkout-hold")).statusCode, 200);
+    assert.equal((await pay(second)).statusCode, 409);
+    await sql`UPDATE sales.checkout_hold SET expires_at=now()-interval '1 minute' WHERE invoice_id=${first}::uuid`.execute(handle.db);
+    await sql`SELECT sales.expire_checkout_holds()`.execute(handle.db);
+    assert.deepEqual(await balance(), { on_hand:1, reserved:0 });
+    assert.equal((await pay(second,"60000")).statusCode, 201);
+    const timed = await post(second, "checkout-hold", { minutes:30 });
+    assert.ok(timed.json().stockHold.reviewAt);
+    assert.equal(timed.json().stockHold.expiresAt, null);
+    await sql`UPDATE sales.checkout_hold SET review_at=now()-interval '1 minute' WHERE invoice_id=${second}::uuid`.execute(handle.db);
+    await sql`SELECT sales.expire_checkout_holds()`.execute(handle.db);
+    assert.deepEqual(await balance(), { on_hand:1, reserved:1 });
+    assert.equal((await pay(first)).statusCode, 409);
+    const manual = await post(second, "checkout-hold", { minutes:null });
+    assert.deepEqual(manual.json().stockHold, { expiresAt:null, reviewAt:null });
+    await handle.db.transaction().execute(async trx => {
+      await sql`SELECT platform.set_actor(${supervisorId}::uuid)`.execute(trx);
+      await sql`SELECT catalog.set_variation_status(${variationId}::uuid,'paused')`.execute(trx);
+    });
+    assert.equal((await pay(second,"40000")).statusCode, 201);
+    assert.equal((await post(second,"finalize")).statusCode, 200);
+    assert.deepEqual(await balance(), { on_hand:0, reserved:0 });
+  });
 });

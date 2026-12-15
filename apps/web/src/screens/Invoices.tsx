@@ -31,6 +31,7 @@ import { parseJalaliDate, readOptionalJalaliPeriod } from "../lib/report-filters
 interface Row {
   id: string; number: string | null; status: string; branchId: string; branchName: string; shiftId: string | null;
   creatorName: string | null; finalizerName: string | null; customerName: string | null;
+  checkoutDue?: boolean;
   occurredAt: string; payableAmount: string; receivedAmount: string; paymentMethods: string;
   /** کانال و ماندهٔ هر ردیف از SQL (طرح ۱۰)؛ نبودنشان در پاسخ قدیمی یعنی «—»، نه صفر. */
   channel?: string; remainingAmount?: string;
@@ -273,6 +274,7 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
             <td data-label="مبلغ (تومان)" className="num">{toman(BigInt(row.payableAmount))}</td>
             <td data-label="مانده" className="num">{row.remainingAmount === undefined ? "—" : BigInt(row.remainingAmount) > 0n ? <span className="invoice-due">{toman(BigInt(row.remainingAmount))}</span> : "—"}</td>
             <td data-label="وضعیت"><StatusBadge state={statusTone[rowState(row)] ?? "unknown"} label={statusNames[rowState(row)] ?? "نامعلوم"} />
+              {row.checkoutDue ? <StatusBadge state="attention" label="پیگیری رزرو" /> : null}
               {row.needsReview ? <StatusBadge state="attention" label="نیازمند رسیدگی" /> : null}</td>
             <td data-label="عملیات" className="invoice-actions">
               {row.canResume && <button className="btn" type="button" onClick={() => void resume(row)}>ادامهٔ پیش‌نویس</button>}

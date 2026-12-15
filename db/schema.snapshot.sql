@@ -7245,6 +7245,28 @@ $$;
 
 
 --
+-- Name: expire_checkout_holds(); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.expire_checkout_holds() RETURNS integer
+    LANGUAGE plpgsql
+    AS $$
+DECLARE n integer;
+BEGIN
+  WITH due AS (
+    SELECT i.id FROM sales.checkout_hold h JOIN sales.invoice i ON i.id=h.invoice_id
+     WHERE h.state='active' AND h.expires_at<=now() AND i.status='draft'
+       AND NOT EXISTS (SELECT FROM treasury.payment p WHERE p.invoice_id=i.id AND p.status NOT IN ('failed','reversed'))
+     ORDER BY h.expires_at LIMIT 100 FOR UPDATE OF i SKIP LOCKED
+  )
+  UPDATE sales.checkout_hold h SET state='released' FROM due
+   WHERE h.invoice_id=due.id AND h.state='active' AND h.expires_at<=now();
+  GET DIAGNOSTICS n=ROW_COUNT;
+  RETURN n;
+END $$;
+
+
+--
 -- Name: expire_provider_intent(uuid, integer, uuid); Type: FUNCTION; Schema: sales; Owner: -
 --
 
@@ -7365,6 +7387,9 @@ BEGIN
     INSERT INTO treasury.payment(invoice_id,shift_id,method_code,direction,amount,status,note,occurred_at)
     VALUES(p_invoice,inv.shift_id,v_cash_method,'out',v_change,'succeeded','باقی پول فروش',inv.occurred_at);
   END IF;
+
+  PERFORM sales.prepare_checkout(p_invoice,'finish');
+  UPDATE sales.checkout_hold SET state='consumed' WHERE invoice_id=p_invoice AND state='active';
 
   FOR v_line IN
     SELECT l.id, l.variation_id, l.qty, k.qty held_qty, k.cost held_cost, k.variation_id held_variation
@@ -8962,6 +8987,55 @@ END $$;
 
 
 --
+-- Name: prepare_checkout(uuid, text, integer); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.prepare_checkout(p_invoice uuid, action text, minutes integer DEFAULT NULL::integer) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  inv sales.invoice%ROWTYPE;
+  paid boolean;
+  expiry timestamptz;
+BEGIN
+  IF action IS NULL OR action NOT IN ('prepare','pay','review','finish') THEN
+    RAISE EXCEPTION 'عملیات رزرو نامعتبر است.';
+  END IF;
+  SELECT * INTO STRICT inv FROM sales.invoice WHERE id=p_invoice FOR UPDATE;
+  IF inv.channel NOT IN ('pos','instagram')
+     OR EXISTS (SELECT FROM sales.exchange WHERE replacement_invoice_id=p_invoice)
+     OR EXISTS (SELECT FROM sales.instagram_order WHERE invoice_id=p_invoice) THEN
+    IF action IN ('pay','finish') THEN RETURN; END IF;
+    RAISE EXCEPTION 'این سفارش مسیر رزرو جداگانه دارد.';
+  END IF;
+  IF inv.status <> 'draft' THEN RAISE EXCEPTION 'سبد دیگر پیش‌نویس نیست.'; END IF;
+  SELECT EXISTS (SELECT FROM treasury.payment WHERE invoice_id=p_invoice AND status NOT IN ('failed','reversed')) INTO paid;
+  IF action IN ('prepare','review','pay') AND (
+      EXISTS (SELECT FROM sales.invoice_review WHERE invoice_id=p_invoice)
+      OR (inv.shift_id IS NOT NULL AND NOT EXISTS (SELECT FROM sales.cash_shift WHERE id=inv.shift_id AND status='open'))
+  ) THEN RAISE EXCEPTION 'سبد برای دریافت وجه آماده نیست.'; END IF;
+  IF action='review' AND (NOT paid OR (minutes IS NOT NULL AND minutes NOT BETWEEN 1 AND 43200)) THEN
+    RAISE EXCEPTION 'یادآوری فقط برای سبد دارای پرداخت است.';
+  END IF;
+  IF NOT paid THEN
+    PERFORM v.id FROM sales.invoice_line l JOIN catalog.variation v ON v.id=l.variation_id
+      JOIN catalog.product p ON p.id=v.product_id WHERE l.invoice_id=p_invoice
+      ORDER BY v.id FOR SHARE OF v,p;
+    IF NOT FOUND THEN RAISE EXCEPTION 'سبد خالی است.'; END IF;
+    IF EXISTS (SELECT FROM sales.invoice_line l JOIN catalog.variation v ON v.id=l.variation_id
+      JOIN catalog.product p ON p.id=v.product_id WHERE l.invoice_id=p_invoice AND (v.status<>'active' OR p.status<>'active'))
+      THEN RAISE EXCEPTION 'فروش یکی از کالاهای سبد متوقف شده است. وجه دریافت نکنید.'; END IF;
+  END IF;
+  IF action='finish' THEN RETURN; END IF;
+  IF NOT paid AND action='prepare' THEN expiry := clock_timestamp()+interval '10 minutes'; END IF;
+  INSERT INTO sales.checkout_hold(invoice_id,state,expires_at,review_at)
+    VALUES(p_invoice,'active',expiry,CASE WHEN action='review' THEN clock_timestamp()+make_interval(mins=>minutes) END)
+  ON CONFLICT(invoice_id) DO UPDATE SET state='active',expires_at=excluded.expires_at,
+    review_at=CASE WHEN action='review' OR NOT paid THEN excluded.review_at ELSE sales.checkout_hold.review_at END;
+END $$;
+
+
+--
 -- Name: previous_day_cutoff(date, timestamp with time zone); Type: FUNCTION; Schema: sales; Owner: -
 --
 
@@ -9086,6 +9160,24 @@ BEGIN
  IF prior<>expected THEN RAISE EXCEPTION 'کلید callback با بدنه متفاوت استفاده شده است'; END IF;
  END IF;
  RETURN result;
+END $$;
+
+
+--
+-- Name: refresh_checkout(); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.refresh_checkout() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF TG_TABLE_NAME='invoice' THEN
+    UPDATE sales.checkout_hold SET state='released' WHERE invoice_id=NEW.id AND state='active';
+  ELSE
+    UPDATE sales.checkout_hold SET state='active'
+      WHERE invoice_id=coalesce(NEW.invoice_id,OLD.invoice_id) AND state='active';
+  END IF;
+  RETURN NULL;
 END $$;
 
 
@@ -10143,6 +10235,71 @@ BEGIN
   IF NEW.public_token IS NOT NULL AND NEW.public_token IS DISTINCT FROM OLD.public_token THEN
     NEW.public_token_issued_at := clock_timestamp();
   END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: sync_checkout_hold(); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.sync_checkout_hold() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  item record;
+  wh uuid;
+  delta numeric;
+BEGIN
+  IF TG_RELID <> 'sales.checkout_hold'::regclass THEN RAISE EXCEPTION 'invalid trigger'; END IF;
+  SELECT warehouse_id INTO STRICT wh FROM sales.invoice WHERE id=NEW.invoice_id FOR UPDATE;
+  FOR item IN
+    WITH desired AS (
+      SELECT variation_id, sum(qty) qty FROM sales.invoice_line
+       WHERE invoice_id=NEW.invoice_id AND NEW.state='active' GROUP BY variation_id
+    ), held AS (
+      SELECT id, variation_id, qty, warehouse_id FROM inventory.stock_reservation
+       WHERE source='pos_checkout' AND source_ref=NEW.invoice_id::text AND released_at IS NULL
+    )
+    SELECT variation_id, held.id, held.warehouse_id, coalesce(desired.qty,0) wanted, coalesce(held.qty,0) owned
+      FROM desired FULL JOIN held USING(variation_id) ORDER BY variation_id
+  LOOP
+    IF item.id IS NOT NULL AND item.warehouse_id <> wh THEN RAISE EXCEPTION 'انبار رزرو تغییر کرده است'; END IF;
+    delta := item.wanted - item.owned;
+    IF delta <> 0 THEN
+      IF delta < 0 AND NEW.state <> 'consumed' AND EXISTS (
+        SELECT FROM treasury.payment p WHERE p.invoice_id=NEW.invoice_id AND p.status NOT IN ('failed','reversed')
+          AND (NEW.state <> 'released' OR NOT EXISTS (
+            SELECT FROM sales.invoice i JOIN treasury.payment other ON other.invoice_id=i.id
+             WHERE i.id=p.invoice_id AND i.status='cancelled' AND other.amount=p.amount
+               AND p.status IN ('succeeded','settled','reconciled') AND other.status IN ('succeeded','settled','reconciled')
+               AND ((p.direction='in' AND other.direction='out' AND other.draft_refund_of=p.id)
+                 OR (p.direction='out' AND other.direction='in' AND p.draft_refund_of=other.id))
+          ))
+      ) THEN RAISE EXCEPTION 'ابتدا پرداخت فاکتور را تعیین تکلیف کنید.'; END IF;
+      -- Rechecked against the current row after waiting for any concurrent buyer.
+      UPDATE inventory.stock_balance SET reserved=reserved+delta, updated_at=now()
+       WHERE variation_id=item.variation_id AND warehouse_id=wh
+         AND reserved+delta>=0 AND (delta<0 OR on_hand-reserved>=delta);
+      IF NOT FOUND THEN RAISE EXCEPTION 'موجودی قابل فروش کافی نیست. پیش از دریافت وجه سبد را بررسی کنید.'; END IF;
+      IF item.id IS NOT NULL THEN
+        UPDATE inventory.stock_reservation SET released_at=now() WHERE id=item.id;
+      END IF;
+      IF item.wanted>0 THEN
+        INSERT INTO inventory.stock_reservation(id,variation_id,warehouse_id,qty,source,source_ref,expires_at)
+          VALUES(gen_random_uuid(),item.variation_id,wh,item.wanted,'pos_checkout',NEW.invoice_id::text,coalesce(NEW.expires_at,'infinity'));
+      END IF;
+      -- Consumption and the final movement commit together. Never publish a temporary release.
+      IF NEW.state <> 'consumed' THEN
+        PERFORM inventory.push_web_stock(item.variation_id,wh);
+      END IF;
+      PERFORM pg_notify('lmc_pos_stock','');
+    ELSIF item.id IS NOT NULL THEN
+      UPDATE inventory.stock_reservation SET expires_at=coalesce(NEW.expires_at,'infinity')
+        WHERE id=item.id AND expires_at IS DISTINCT FROM coalesce(NEW.expires_at,'infinity');
+    END IF;
+  END LOOP;
   RETURN NEW;
 END $$;
 
@@ -13972,6 +14129,20 @@ COMMENT ON COLUMN sales.cash_shift.opening_note IS 'دلیل اختلاف موج
 
 
 --
+-- Name: checkout_hold; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.checkout_hold (
+    invoice_id uuid NOT NULL,
+    state text NOT NULL,
+    expires_at timestamp with time zone,
+    review_at timestamp with time zone,
+    CONSTRAINT checkout_hold_check CHECK (((expires_at IS NULL) OR (review_at IS NULL))),
+    CONSTRAINT checkout_hold_state_check CHECK ((state = ANY (ARRAY['active'::text, 'released'::text, 'consumed'::text])))
+);
+
+
+--
 -- Name: customer_branch; Type: TABLE; Schema: sales; Owner: -
 --
 
@@ -15703,6 +15874,14 @@ ALTER TABLE ONLY sales.cash_shift
 
 
 --
+-- Name: checkout_hold checkout_hold_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.checkout_hold
+    ADD CONSTRAINT checkout_hold_pkey PRIMARY KEY (invoice_id);
+
+
+--
 -- Name: customer_branch customer_branch_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -16366,6 +16545,13 @@ CREATE INDEX cost_layer_fifo_idx ON inventory.cost_layer USING btree (variation_
 
 
 --
+-- Name: pos_claim; Type: INDEX; Schema: inventory; Owner: -
+--
+
+CREATE UNIQUE INDEX pos_claim ON inventory.stock_reservation USING btree (source_ref, variation_id) WHERE ((source = 'pos_checkout'::text) AND (released_at IS NULL));
+
+
+--
 -- Name: stock_count_warehouse_idx; Type: INDEX; Schema: inventory; Owner: -
 --
 
@@ -16580,6 +16766,13 @@ CREATE INDEX receipt_line_order_line_idx ON purchasing.receipt_line USING btree 
 --
 
 CREATE UNIQUE INDEX supplier_tafsili_no_idx ON purchasing.supplier USING btree (tafsili_no);
+
+
+--
+-- Name: checkout_due; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX checkout_due ON sales.checkout_hold USING btree (expires_at) WHERE ((state = 'active'::text) AND (expires_at IS NOT NULL));
 
 
 --
@@ -17353,6 +17546,13 @@ CREATE TRIGGER assign_invoice_number BEFORE INSERT OR UPDATE OF number ON sales.
 
 
 --
+-- Name: invoice cancel_checkout; Type: TRIGGER; Schema: sales; Owner: -
+--
+
+CREATE TRIGGER cancel_checkout AFTER UPDATE OF status ON sales.invoice FOR EACH ROW WHEN ((new.status = 'cancelled'::text)) EXECUTE FUNCTION sales.refresh_checkout();
+
+
+--
 -- Name: cash_shift cash_shift_open_draft_cash_guard; Type: TRIGGER; Schema: sales; Owner: -
 --
 
@@ -17371,6 +17571,13 @@ CREATE TRIGGER draft_hold BEFORE UPDATE ON sales.invoice FOR EACH ROW WHEN ((old
 --
 
 CREATE TRIGGER draft_hold BEFORE INSERT OR DELETE OR UPDATE ON sales.invoice_line FOR EACH ROW EXECUTE FUNCTION sales.check_draft_hold();
+
+
+--
+-- Name: invoice_line edit_checkout; Type: TRIGGER; Schema: sales; Owner: -
+--
+
+CREATE TRIGGER edit_checkout AFTER INSERT OR DELETE OR UPDATE OF qty, variation_id ON sales.invoice_line FOR EACH ROW EXECUTE FUNCTION sales.refresh_checkout();
 
 
 --
@@ -17567,6 +17774,13 @@ CREATE TRIGGER snapshot_receipt_customer BEFORE UPDATE OF number ON sales.invoic
 --
 
 CREATE TRIGGER stamp_receipt_token BEFORE UPDATE OF public_token ON sales.invoice FOR EACH ROW EXECUTE FUNCTION sales.stamp_receipt_token();
+
+
+--
+-- Name: checkout_hold sync_checkout; Type: TRIGGER; Schema: sales; Owner: -
+--
+
+CREATE TRIGGER sync_checkout AFTER INSERT OR UPDATE ON sales.checkout_hold FOR EACH ROW EXECUTE FUNCTION sales.sync_checkout_hold();
 
 
 --
@@ -18673,6 +18887,14 @@ ALTER TABLE ONLY sales.cash_shift
 
 ALTER TABLE ONLY sales.cash_shift
     ADD CONSTRAINT cash_shift_user_id_fkey FOREIGN KEY (user_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: checkout_hold checkout_hold_invoice_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.checkout_hold
+    ADD CONSTRAINT checkout_hold_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES sales.invoice(id);
 
 
 --
@@ -19850,6 +20072,13 @@ REVOKE ALL ON FUNCTION sales.record_provider_callback(p_intent uuid, p_key uuid,
 --
 
 REVOKE ALL ON FUNCTION sales.sale_quantity_guard() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION sync_checkout_hold(); Type: ACL; Schema: sales; Owner: -
+--
+
+REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 
 
 --
