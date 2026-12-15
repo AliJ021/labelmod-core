@@ -402,7 +402,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const [note, setNote] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [draftRefund, setDraftRefund] = useState<{ invoiceId: string; payments: DraftPayment[] } | null>(null);
+  const [draftRefund, setDraftRefund] = useState<{ invoiceId: string; originalOnly:boolean; payments: DraftPayment[] } | null>(null);
   const [cartDiscountFor, setCartDiscountFor] = useState<string | null>(null);
   const [discounting, setDiscounting] = useState<string | null>(null);
   const [pricing, setPricing] = useState<string | null>(null);
@@ -1378,6 +1378,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
 
   /** «فروش بعدی» — تنها جایی که صفحهٔ «ثبت شد» برداشته و سبد تازه می‌شود. */
   const nextSale = () => {
+    setDraftRefund(null);
     dropCart();
     setCompleted(null);
     setInvoice(null);
@@ -1418,8 +1419,13 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         await pos.cancel(invoice.id, "رها شد");
       } catch (err) {
         if (!(err instanceof ApiError) || err.code !== "invoice_has_payment") throw err;
-        const { payments } = await pos.draftPayments(invoice.id);
-        setDraftRefund({ invoiceId: invoice.id, payments:payments.filter(p=>!["failed","reversed"].includes(p.status)) });
+        const { payments, originalOnly } = await pos.draftPayments(invoice.id).catch((error:unknown) => {
+          if (error instanceof ApiError && error.status===403) {
+            throw new Error("مجوز یا سقف بازپرداخت کافی نیست. از ابزارهای فروش، «انتظار برای تصمیم مدیر» را انتخاب کنید.");
+          }
+          throw error;
+        });
+        setDraftRefund({ invoiceId: invoice.id, originalOnly, payments:payments.filter(p=>!["failed","reversed"].includes(p.status)) });
         return;
       }
       dropCart();
@@ -1429,13 +1435,12 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     });
 
   const confirmDraftRefund = (reason: string, refundReference: string, payoutMethod: string) => guarded(async () => {
-    if (!draftRefund) return;
-    const body = { reason, ...(payoutMethod && {payoutMethod}), confirmed: true as const, paymentIds: draftRefund.payments.map((p) => p.id),
+    if (!draftRefund || invoice?.id !== draftRefund.invoiceId) return;
+    const body = { reason, ...(payoutMethod && {payoutMethod}), paymentIds: draftRefund.payments.map((p) => p.id),
       ...(refundReference.trim() ? { refundReference: refundReference.trim() } : {}) };
     await keys.current.run(`refund-draft:${draftRefund.invoiceId}:${JSON.stringify(body)}`, (key) =>
       pos.refundDraft(draftRefund.invoiceId, body, key));
-    setDraftRefund(null);
-    dropCart(); setInvoice(null); setReceived(0n); scans.current.reset();
+    nextSale();
     setNote("برگشت پرداخت پیش‌نویس ثبت و سبد لغو شد.");
   });
 
@@ -1735,7 +1740,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         <CameraScan onCode={(code) => void addByBarcode(code)} onClose={() => setCamera(false)} />
       ) : null}
 
-      {draftRefund ? <DraftRefundPanel payments={draftRefund.payments} busy={busy}
+      {draftRefund && invoice?.id===draftRefund.invoiceId ? <DraftRefundPanel key={draftRefund.invoiceId} originalOnly={draftRefund.originalOnly} payments={draftRefund.payments} busy={busy}
         onCancel={() => setDraftRefund(null)} onConfirm={(reason, ref, payout) => void confirmDraftRefund(reason, ref, payout)} /> : null}
       {closing ? (
         <CloseShiftPanel

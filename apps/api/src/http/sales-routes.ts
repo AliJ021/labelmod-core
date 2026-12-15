@@ -23,6 +23,7 @@ import { CONTROL_CHARS_MESSAGE, hasControlChars } from "../lib/text.ts";
 import { InvoiceError, invoiceToJson, PAYMENT_INBOX_SOURCE, paymentIntentToJson, settlementToJson,
   type InvoiceService } from "../sales/invoice.ts";
 import { ShiftError, shiftToJson, type ShiftService } from "../sales/shift.ts";
+import { draftRefundMode } from "../sales/draft-refund-access.ts";
 import { resolveManagerReview } from "../sales/invoice-review.ts";
 import { assertBranch, assertWarehouseInBranch } from "../sales/scope.ts";
 import { assertMarkdownAllowed as markdownGate } from "../sales/markdown-gate.ts";
@@ -975,10 +976,11 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);
     await assertInvoiceInScope(db, s.userId, id, invoices, false);
-    await requireForSession(db, s, "invoice.cancel");
     const inv = await invoices.byId(id);
     if (inv?.status !== "draft") throw new InvoiceError("invoice_not_draft", "فاکتور پیش‌نویس نیست.");
-    return { payments: (await invoices.draftPayments(id)).filter((p) => !["failed", "reversed"].includes(p.status)) };
+    const payments = (await invoices.draftPayments(id)).filter(p => !["failed","reversed"].includes(p.status));
+    const mode = await draftRefundMode(db,s,inv,payments);
+    return { payments, originalOnly:mode==="original" };
   });
   app.get("/invoices/:id/payments", async (req) => {
     const s=session(req), {id}=z.object({id:uuid}).parse(req.params);
@@ -995,14 +997,19 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const { id } = z.object({ id: uuid }).parse(req.params);
     const body = z.object({
       reason: z.string().trim().min(3).max(200),
-      confirmed: z.literal(true),
+      confirmed: z.literal(true).optional(), // Accept older clients. Never infer a confirmation.
       requestId: uuid.optional(),
       paymentIds: z.array(uuid).min(1).max(100),
       payoutMethod: z.enum(["cash","transfer"]).optional(),
       refundReference: z.string().trim().min(1).max(120).optional(),
     }).parse(req.body);
     await assertInvoiceInScope(db, s.userId, id, invoices, false);
-    await requireForSession(db, s, "invoice.cancel");
+    await requireForSession(db, s, "sale.refund_draft");
+    const manager = (await can(db,{userId:s.userId,operation:"invoice.cancel",viaPin:s.pinUnlocked})).verdict==="allow";
+    if (!manager) {
+      await assertInvoiceInScope(db,s.userId,id,invoices);
+      await requireSaleFor(s,id);
+    }
     const key = idempotencyKey(req);
     if (!key) throw new InvoiceError("idempotency_required", "شناسه یکتای درخواست لازم است.", 400);
     const out = await runOnce<string>(db, {
@@ -1011,9 +1018,13 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
         if (body.requestId) await resolveManagerReview(trx,s,id,body.requestId,body.reason,"refund");
         const value = await invoices.refundDraftIn(trx, { invoiceId: id, actorId: s.userId,
           reason: body.reason, paymentIds: body.paymentIds, payoutMethod: body.payoutMethod,
-          authorize: async (amount) => {
-            await requireForSession(trx, s, "invoice.cancel", {amount});
-            if (body.payoutMethod) await requireForSession(trx,s,"refund.cash",{amount});
+          authorize: async (invoice,payments) => {
+            const mode = await draftRefundMode(trx,s,invoice,payments);
+            if (body.payoutMethod) {
+              if (mode==="original") throw new InvoiceError("original_only","فقط روش دریافت اولیه مجاز است.",403);
+              const amount = payments.reduce((sum,p)=>sum+parseMoney(p.amount),0n);
+              await requireForSession(trx,s,"refund.cash",{amount});
+            }
           },
           ...(body.refundReference === undefined ? {} : { refundReference: body.refundReference }) });
         return { value, ref: value };

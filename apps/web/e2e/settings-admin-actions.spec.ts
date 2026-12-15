@@ -254,6 +254,18 @@ test("پیامک: در بارگذاری و خطای وضعیت «شماره‌ا
   expect(api.calls.filter(c => c.startsWith("POST"))).toEqual([]);
 });
 
+test("draft refund permission has an amount limit and role switch", async ({ page, api }) => {
+  api.permissionRows = [{ ...rule, operation:"sale.refund_draft", allowed:true, maxPercent:null }];
+  await page.goto("/");
+  await settings(page,"permissions","مجوزها");
+  await page.locator("main").getByRole("searchbox").fill("بازگرداندن وجه پیش‌نویس");
+  await expect(page.getByRole("heading",{name:"بازگرداندن وجه پیش‌نویس فروش"})).toBeVisible();
+  await page.locator(".perm-row button").click();
+  await expect(page.getByRole("switch",{name:/اجازهٔ این نقش/})).toBeChecked();
+  await expect(page.getByLabel(/سقف مبلغی/)).toBeVisible();
+  await expect(page.getByLabel(/سقف درصدی/)).toHaveCount(0);
+});
+
 test("راهنمای مجوزهای تعویض با نام فارسی، کد، ماوس و صفحه‌کلید", async ({ page, api }) => {
   api.permissionRows = ["sale.price_override", "sale.discount", "sale.discount_high", "custom.operation"]
     .map(operation => ({ ...rule, operation }));

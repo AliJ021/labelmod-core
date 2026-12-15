@@ -306,7 +306,7 @@ const reviewActions = {
 type ReviewEvent = {id:string; at:string; actor:string|null; reason:string; action:keyof typeof reviewActions};
 
 function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBack: () => void; onResume: (row:Pick<Row,"id"|"branchId">)=>Promise<void>; resumeError:string }) {
-  const load = useCallback((signal: AbortSignal) => api.get<{ invoice: Invoice; canSettle?:boolean; linkedReceipts?:Array<{number:string;amount:string;at:string}>; smsReceipt?: {state:string;reference:string|null;rendered?:string|null;pattern?:number|null}|null; payments: DraftPayment[]; exchanges?: {id:string; number:string; source:boolean; transfer:string}[]; canManage?:boolean; canDecide?:boolean; reviewHistory?: ReviewEvent[]; canEditLines?:boolean; canVoidTogether?:boolean; exchangeHistory?: {id:string; at:string; removed:string; added:string; collect:string; refund:string}[]; exchangesOnly?:boolean; remaining?:string }>(`/invoices/${encodeURIComponent(id)}/overview`, { signal }), [id]);
+  const load = useCallback((signal: AbortSignal) => api.get<{ invoice: Invoice; canSettle?:boolean; linkedReceipts?:Array<{number:string;amount:string;at:string}>; smsReceipt?: {state:string;reference:string|null;rendered?:string|null;pattern?:number|null}|null; payments: DraftPayment[]; exchanges?: {id:string; number:string; source:boolean; transfer:string}[]; canManage?:boolean; canDecide?:boolean; refundMode?:"original"|"managed"|null; reviewHistory?: ReviewEvent[]; canEditLines?:boolean; canVoidTogether?:boolean; exchangeHistory?: {id:string; at:string; removed:string; added:string; collect:string; refund:string}[]; exchangesOnly?:boolean; remaining?:string }>(`/invoices/${encodeURIComponent(id)}/overview`, { signal }), [id]);
   const [settling,setSettling] = useState(false);
   const [settledNote,setSettledNote] = useState("");
   const [revision,setRevision] = useState(0);
@@ -424,10 +424,10 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
       }}/>}
       {!waiting && inv.status==="draft" && inv.channel==="pos" && <button type="button" className="btn" disabled={pending} onClick={()=>void onResume(inv)}>ادامه در صندوق برای ویرایش یا لغو</button>}
       {canAct && inv.status === "draft" && outstanding.length === 0 && <button className="btn" disabled={pending || !reason.trim()} onClick={()=>void change(()=>api.post(`/invoices/${id}/cancel`,{reason:reason.trim(),...managerDecision}))}>لغو پیش‌نویس</button>}
-      {canAct && inv.status === "draft" && q.data?.canManage && outstanding.length > 0 &&
-        (refundOpen ? <DraftRefundPanel payments={outstanding} busy={pending} onCancel={()=>setRefundOpen(false)}
+      {canAct && inv.status === "draft" && q.data?.refundMode && outstanding.length > 0 &&
+        (refundOpen ? <DraftRefundPanel originalOnly={q.data.refundMode==="original"} payments={outstanding} busy={pending} onCancel={()=>setRefundOpen(false)}
           onConfirm={(why,reference,payout)=>void change(async()=>{
-            const body = { ...managerDecision, reason:why, confirmed:true as const, paymentIds:outstanding.map(payment=>payment.id),
+            const body = { ...managerDecision, reason:why, paymentIds:outstanding.map(payment=>payment.id),
               ...(reference && {refundReference:reference}), ...(payout && {payoutMethod:payout}) };
             await refundKeys.current.run(JSON.stringify(body),key=>pos.refundDraft(id,body,key));
             setRefundOpen(false);

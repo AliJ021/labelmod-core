@@ -58,7 +58,7 @@ describe("بازیابی پیش‌نویس پرداخت‌شده", { skip: !proc
   });
   after(async () => { await app?.close(); await handle?.close(); disposable?.drop(); });
 
-  async function draft(methodCode = "cash", refNo?: string, legacy = false) {
+  async function draft(methodCode = "cash", refNo?: string, legacy = false, session = admin, drawer = shiftId, amount = "200000") {
     // ورود قلم و دریافت وجه اکنون کسری شناخته‌شده را زود رد می‌کنند.
     // موجودی واقعی آزمون را پیش از فروش فراهم می‌کنیم؛ کسریِ بعد از دریافت
     // در آزمون مربوط، مانند فروش هم‌زمان صندوق دیگر، جدا ایجاد می‌شود.
@@ -68,11 +68,11 @@ describe("بازیابی پیش‌نویس پرداخت‌شده", { skip: !proc
       await sql`SELECT platform.set_actor(${actorId}::uuid)`.execute(trx);
       await sql`SELECT inventory.apply_movement(${variationId}::uuid,${WH}::uuid,1,'opening',NULL,NULL,${actorId}::uuid,100000)`.execute(trx);
     });
-    const d = await app.inject({ method: "POST", url: "/invoices", ...admin,
-      payload: { branchId: BRANCH, warehouseId: WH, shiftId, channel: "pos" } });
+    const d = await app.inject({ method: "POST", url: "/invoices", ...session,
+      payload: { branchId: BRANCH, warehouseId: WH, shiftId:drawer, channel: "pos" } });
     assert.equal(d.statusCode, 201, d.body);
     const id = d.json().id as string;
-    const line = await app.inject({ method: "POST", url: `/invoices/${id}/lines`, ...admin, payload: { variationId, qty: "1" } });
+    const line = await app.inject({ method: "POST", url: `/invoices/${id}/lines`, ...session, payload: { variationId, qty: "1" } });
     assert.equal(line.statusCode, 201, line.body);
     if (legacy) {
       // Paid before checkout reservations were introduced. No hold exists to protect this draft.
@@ -80,8 +80,8 @@ describe("بازیابی پیش‌نویس پرداخت‌شده", { skip: !proc
         VALUES (${id}::uuid,${shiftId}::uuid,'cash',200000) RETURNING id`.execute(handle.db);
       return {id,paymentId:paid.rows[0]!.id};
     }
-    const pay = await app.inject({ method: "POST", url: `/invoices/${id}/payments`, ...admin,
-      payload: { methodCode, amount: "200000", ...(refNo ? { refNo } : {}) } });
+    const pay = await app.inject({ method: "POST", url: `/invoices/${id}/payments`, ...session,
+      payload: { methodCode, amount, ...(refNo ? { refNo } : {}) } });
     assert.equal(pay.statusCode, 201, pay.body);
     return { id, paymentId: pay.json().paymentId as string };
   }
@@ -90,6 +90,72 @@ describe("بازیابی پیش‌نویس پرداخت‌شده", { skip: !proc
       headers: { ...session.headers, "idempotency-key": key },
       payload: { reason: "برگشت وجه آزمایشی", confirmed: true, paymentIds: [d.paymentId], ...extra } });
   }
+  test("بازپرداخت خود صندوق‌دار بدون تیک اضافه، تغییر مجوز، سقف دقیق و جلوگیری از ثبت دوم", async () => {
+    const shift = await app.inject({method:"POST",url:"/shifts",...cashier,payload:{branchId:BRANCH,openingCash:"0"}});
+    assert.equal(shift.statusCode,201,shift.body);
+    const drawer = shift.json().id as string;
+    const d = await draft("cash",undefined,false,cashier,drawer);
+    const preview = () => app.inject({method:"GET",url:`/invoices/${d.id}/draft-payments`,...cashier});
+    const save = async (allowed:boolean,maxAmount:string|null) => {
+      const result = await app.inject({method:"PUT",url:"/permission-rules/cashier/sale.refund_draft",...admin,
+        payload:{allowed,maxAmount,maxPercent:null,needsApprovalFrom:null,reason:"آزمایش محدودیت برگشت"}});
+      assert.equal(result.statusCode,200,result.body);
+    };
+    const info = await preview();
+    assert.equal(info.statusCode,200,info.body);
+    assert.equal(info.json().originalOnly,true);
+    const submit = (key = randomUUID()) => refund(d,key,{confirmed:undefined},cashier);
+    assert.equal((await refund(d,randomUUID(),{payoutMethod:"transfer",refundReference:"test"},cashier)).statusCode,403);
+    try {
+      await save(false,null);
+      assert.equal((await preview()).statusCode,403);
+      assert.equal((await submit()).statusCode,403);
+      await save(true,"199999");
+      assert.equal((await preview()).statusCode,403);
+      assert.equal((await submit()).statusCode,403);
+      assert.equal(await new InvoiceService(handle.db).paidSoFar(d.id),200000n);
+      await save(true,"200000");
+      const key = randomUUID();
+      const results = await Promise.all([submit(key),submit(key)]);
+      assert.deepEqual(results.map(r=>r.statusCode),[200,200]);
+      assert.deepEqual(results.map(r=>r.json().replayed).sort(),[false,true]);
+      assert.equal((await submit()).statusCode,409);
+      const audit = await sql<{n:number}>`SELECT count(*)::int n FROM platform.audit_log
+        WHERE entity_id=${d.paymentId} AND action='payment.reverse_draft'`.execute(handle.db);
+      assert.equal(audit.rows[0]?.n,1);
+    } finally { await save(true,null); }
+    const bank = await draft("transfer","SOURCE-CR",false,cashier,drawer,"120000");
+    const post = () => refund(bank,randomUUID(),{confirmed:undefined,refundReference:"BACK-CR"},cashier);
+    assert.equal((await refund(bank,randomUUID(),{confirmed:undefined},cashier)).json().error.code,"refund_reference_required");
+    const hold = await app.inject({method:"PATCH",url:`/invoices/${bank.id}/review`,...cashier,
+      payload:{hold:true,mode:"manager",reason:"نیاز به بررسی"}});
+    assert.equal(hold.statusCode,200,hold.body);
+    assert.equal((await post()).statusCode,409);
+    const before = await app.inject({method:"GET",url:`/invoices/${bank.id}/overview`,...admin});
+    const resume = await app.inject({method:"PATCH",url:`/invoices/${bank.id}/review`,...admin,
+      payload:{hold:false,requestId:before.json().invoice.managerRequestId,reason:"اجازه مدیر"}});
+    assert.equal(resume.statusCode,200,resume.body);
+    const done = await post();
+    assert.equal(done.statusCode,200,done.body);
+    const mixed = await draft("cash",undefined,false,cashier,drawer,"80000");
+    const more = await app.inject({method:"POST",url:`/invoices/${mixed.id}/payments`,...cashier,
+      payload:{methodCode:"transfer",amount:"120000",refNo:"MIX-IN"}});
+    assert.equal(more.statusCode,201,more.body);
+    const reverse = () => refund(mixed,randomUUID(),{confirmed:undefined,refundReference:"MIX-OUT",
+      paymentIds:[mixed.paymentId,more.json().paymentId]},cashier);
+    try {
+      await save(true,"150000");
+      assert.equal((await reverse()).statusCode,403);
+      assert.equal(await new InvoiceService(handle.db).paidSoFar(mixed.id),200000n);
+    } finally { await save(true,null); }
+    const reversed = await reverse();
+    assert.equal(reversed.statusCode,200,reversed.body);
+    const after = await sql<{cash:string; stock:number; reserved:number}>`
+      SELECT sales.shift_expected_cash(${drawer}::uuid)::text cash, on_hand::int stock, reserved::int reserved
+      FROM inventory.stock_balance WHERE variation_id=${variationId}::uuid AND warehouse_id=${WH}::uuid`.execute(handle.db);
+    assert.deepEqual(after.rows[0],{cash:"0",stock:1,reserved:0});
+  });
+
   test("پرداخت، آخرین کالا را تا برگشت صریح برای خریدار نگه می‌دارد", async () => {
     const d = await draft();
     await assert.rejects(handle.db.transaction().execute(async trx => {
@@ -130,7 +196,7 @@ describe("بازیابی پیش‌نویس پرداخت‌شده", { skip: !proc
     assert.equal(late.statusCode, 409, late.body);
     await assert.rejects(sql`INSERT INTO treasury.payment(invoice_id,method_code,amount) VALUES (${d.id}::uuid,'cash',1)`.execute(handle.db), /پیش‌نویس/);
   });
-  test("مجوز، تأیید، دلیل و snapshot پرداخت اجباری‌اند", async () => {
+  test("مجوز، دلیل و فهرست پرداخت اجباری‌اند و رد صریح پذیرفته نمی‌شود", async () => {
     const d = await draft();
     assert.equal((await refund(d, randomUUID(), {}, cashier)).statusCode, 403);
     assert.equal((await refund(d, randomUUID(), { confirmed: false })).statusCode, 400);
