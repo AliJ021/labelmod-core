@@ -1,21 +1,17 @@
-/**
- * Handler هشدار سلامت — و چهار حالتی که همه‌شان بی‌صدا خراب می‌کنند.
- *
- * این تست دیتابیس لازم ندارد: `handleHealthAlert` فقط تنظیمات و دو
- * فرستنده را می‌بیند. همین هم یک ادعاست — Handlerی که برای تصمیمش به
- * دیتابیس برگردد، یک مسیر خطای تازه دارد.
- */
+// The dummy driver records the checkpoint query without a live database.
+// worker.integration.test.ts verifies its persistence across webhook retries.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { handleHealthAlert } from "../src/worker/handlers.ts";
 import { SmsError } from "../src/worker/sms.ts";
 import type { NotifySettings } from "../src/worker/settings.ts";
 import type { WebhookPayload } from "../src/worker/webhook.ts";
-import type { Db } from "../src/db/client.ts";
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from "kysely";
+import type { Database } from "../src/db/types.ts";
 
 const BASE: NotifySettings = {
   smsEnabled: true,
-  provider: "log",
+  provider: "melipayamak",
   sender: "",
   invoiceSms: false,
   customerReceiptsEnabled: true,
@@ -42,12 +38,20 @@ const PAYLOAD = {
 function ctx(over: Partial<NotifySettings>) {
   const sms: { to: string; text: string }[] = [];
   const hooks: WebhookPayload[] = [];
+  const queries: string[] = [];
+  const db = new Kysely<Database>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: client => new PostgresIntrospector(client),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+    log: event => { queries.push(event.query.sql); },
+  });
   return {
-    sms,
-    hooks,
-    // `db` هرگز لمس نمی‌شود؛ Cast عمدی است تا همین را نشان دهد.
+    sms, hooks, queries,
     value: {
-      db: null as unknown as Db,
+      db,
       settings: { ...BASE, ...over },
       sms: {
         send: async (to: string, text: string) => {
@@ -91,6 +95,14 @@ describe("هشدار سلامت سیستم", () => {
     assert.equal(c.sms.length, 0);
   });
 
+  test("حالت آزمایشی حتی با شماره مدیر پیامک نمی‌فرستد", async () => {
+    const c = ctx({ provider: "log", managerMobile: "09121234567" });
+    const result = await handleHealthAlert(c.value, msg);
+    assert.equal(result.skipped, true);
+    assert.equal(c.sms.length, 0);
+    assert.equal(c.queries.length, 0);
+  });
+
   test("پیامک به مدیر، با نشانهٔ شدت و شمار", async () => {
     const c = ctx({ managerMobile: "09121234567" });
     await handleHealthAlert(c.value, msg);
@@ -127,6 +139,8 @@ describe("هشدار سلامت سیستم", () => {
     assert.equal(r.done, true);
     assert.equal(c.sms.length, 0, "موبایل مدیر خالی بود، پس پیامکی نباید برود");
     assert.equal(c.hooks.length, 1);
+    assert.equal(c.queries.length, 1);
+    assert.match(c.queries[0]!, /sms_finished/);
     const h = c.hooks[0];
     assert.ok(h && h.kind === "health");
     assert.equal(h.code, "unposted_revenue");

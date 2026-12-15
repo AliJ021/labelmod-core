@@ -131,3 +131,28 @@ test("SMS settings normalize Persian digits and validate contact and templates",
   assert.equal((await save({revision,accountName:"lab",otpCopy:"بدون متغیر"})).statusCode,422);
   assert.equal((await save({...input,revision,transport:"panel"})).statusCode,422);
 });
+
+test("credit probe rejects malformed provider status and still reports a valid zero", async t => {
+  let reply: unknown;
+  const mock = t.mock.method(globalThis, "fetch", async () => Response.json(reply));
+  const probe = (role: string) => app.inject({
+    method: "POST", url: "/settings/melipayamak-credit", ...sessions[role], payload: {},
+  });
+  assert.equal((await probe("cashier")).statusCode, 403);
+  assert.equal(mock.mock.callCount(), 0);
+  for (const transport of ["panel", "console"] as const) {
+    const saved = await save({ revision: (await status()).revision, transport, accountName: "test", apiKey: SECRET });
+    assert.equal(saved.statusCode, 200);
+    reply = transport === "panel" ? { RetStatus: [1], Value: 42, StrRetStatus: SECRET } : { status: false, amount: 42 };
+    const error = await probe("admin");
+    assert.equal(error.statusCode, 422);
+    assert.ok(!error.body.includes(SECRET));
+    assert.equal(error.json().credit, undefined);
+    reply = transport === "panel" ? { RetStatus: 1, Value: "0" } : { status: "", amount: 0 };
+    const ok = await probe("admin");
+    assert.equal(ok.statusCode, 200);
+    assert.deepEqual(ok.json(), { credit: 0 });
+  }
+  assert.equal(mock.mock.callCount(), 4);
+  for (const call of mock.mock.calls) assert.match(String(call.arguments[0]), /GetCredit$|receive\/credit\//);
+});

@@ -236,6 +236,45 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
     }
   });
 
+  for (const transport of ["panel", "console"] as const) {
+    test(`Meli ${transport}: incomplete receipts stay unknown across queue replay`, async t => {
+      const { encryptMeliKey } = await import("../src/platform/melipayamak-credential.ts");
+      const master = "ab".repeat(32);
+      const run = () => tick({ ...opts(), smsCredentialKey: master, skipProducers: true });
+      const id = "3741437414";
+      const ack = (reference: unknown) => transport === "panel"
+        ? { RetStatus: 1, Value: reference } : { status: "", recId: reference };
+      let reply: unknown;
+      const mock = t.mock.method(globalThis, "fetch", async () => Response.json(reply));
+      try {
+        await sql`UPDATE platform.melipayamak_credential SET transport=${transport}, account_name='test',
+          encrypted_key=${JSON.stringify(encryptMeliKey("test-only", master))}::jsonb,
+          invoice_pattern=20, invoice_copy='رسید {0} مبلغ {1}' WHERE singleton`.execute(handle.db);
+        await set("notify.sms_provider", "melipayamak");
+        for (const reference of [undefined, [id]]) {
+          reply = ack(reference);
+          const invoiceId = await finalizedInvoice(true);
+          const calls = mock.mock.callCount();
+          assert.equal((await run()).dead, 1);
+          assert.equal(mock.mock.callCount(), calls + 1);
+          // Simulate outbox redelivery after the provider becomes healthy.
+          reply = ack(id);
+          await sql`INSERT INTO platform.outbox_message(topic,payload)
+            VALUES ('invoice.finalized', jsonb_build_object('invoice_id',${invoiceId}::uuid))`.execute(handle.db);
+          assert.equal((await run()).dead, 1);
+          assert.equal(mock.mock.callCount(), calls + 1);
+          const row = (await sql<{state:string; ref:string|null}>`SELECT state, provider_ref AS ref
+            FROM platform.invoice_sms_dispatch WHERE invoice_id=${invoiceId}::uuid`.execute(handle.db)).rows[0];
+          assert.deepEqual(row, {state:"unknown", ref:null});
+        }
+      } finally {
+        await set("notify.sms_provider", "log");
+        await sql`UPDATE platform.melipayamak_credential SET transport='console', account_name='',
+          encrypted_key=NULL, invoice_pattern=NULL, invoice_copy='' WHERE singleton`.execute(handle.db);
+      }
+    });
+  }
+
   test("dry runs stay dry and the webhook respects customer preferences independently",async()=>{
     const original = globalThis.fetch;
     const run = () => tick({...opts(),smsApiKey:"test",webhookToken:"test",skipProducers:true});

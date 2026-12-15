@@ -224,6 +224,36 @@ function smsIrSender(config: SmsConfig): SmsSender {
   };
 }
 
+function panelStatusOk(status: unknown) {
+  return status === 1 || status === "1";
+}
+
+function noConsoleError(status: unknown) {
+  return status === undefined || status === null || status === "";
+}
+
+function meliReceipt(data: Record<string, unknown>, panel: boolean): string {
+  const status = panel ? data.RetStatus : data.status;
+  const id = panel ? data.Value : data.recId;
+  const scalar = typeof id === "string" || (typeof id === "number" && Number.isSafeInteger(id));
+  const digits = scalar ? String(id) : "";
+  const validId = panel ? /^[1-9]\d{5,}$/.test(digits) : /^[1-9]\d*$/.test(digits);
+  const success = panel ? panelStatusOk(status) : noConsoleError(status);
+  if (success && validId) return digits;
+
+  // A receipt ID and an error in the same response are contradictory.
+  // Only definite rejections can be reported as failed without reconciliation.
+  const refused = panel
+    ? !success && ((typeof status === "number" && Number.isSafeInteger(status)) ||
+       (typeof status === "string" && /^(?:0|-?[1-9]\d*)$/.test(status)))
+    : typeof status === "string" && status.trim() !== "";
+  const errorCode = /^(?:0|-[1-9]\d*)$/.test(digits) || (panel && /^[1-9]\d{0,4}$/.test(digits));
+  if (!validId && (refused || errorCode)) {
+    throw new SmsError("ملی‌پیامک درخواست را نپذیرفت. اعتبار، خط فرستنده و الگو را بررسی کنید.", true);
+  }
+  throw new SmsError("نتیجهٔ ارسال ملی‌پیامک نامعلوم است. گزارش سرویس را بررسی کنید.", true, null, true);
+}
+
 /** ملی‌پیامک — قرارداد کلیددار https://console.melipayamak.com/send/simple */
 function meliPayamakSender(config: SmsConfig): SmsSender {
   if (!config.apiKey.trim()) {
@@ -291,23 +321,7 @@ function meliPayamakSender(config: SmsConfig): SmsSender {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         throw new SmsError("پاسخ ملی‌پیامک فاقد تأیید معتبر ارسال است", true, null, true);
       }
-      if (panel) {
-        const result = payload as { RetStatus?: unknown; Value?: unknown };
-        // On this endpoint a positive short value can be an error code, not a message receipt.
-        if (String(result.RetStatus) !== "1" || !/^[1-9]\d{5,}$/.test(String(result.Value)))
-          throw new SmsError("پنل ملی‌پیامک پذیرش را تأیید نکرد؛ نام کاربری، کلید، اعتبار و پترن را بررسی کنید", true);
-        return String(result.Value);
-      }
-      const result = payload as { recId?: unknown; status?: unknown };
-      const validId = typeof result.recId === "number"
-        ? Number.isSafeInteger(result.recId) && result.recId > 0
-        : typeof result.recId === "string" && /^[1-9]\d*$/.test(result.recId);
-      const noError = result.status === undefined || result.status === null || result.status === "";
-      if (!validId || !noError) {
-        // متن پاسخ ممکن است شامل شماره/متن/کلید باشد؛ فقط خطای ثابت ثبت می‌شود.
-        throw new SmsError("ملی‌پیامک ارسال را تأیید نکرد؛ اعتبار، فرستنده و گزارش پنل را بررسی کنید", true);
-      }
-      return String(result.recId);
+      return meliReceipt(payload as Record<string, unknown>, panel);
     },
   };
 }
@@ -328,9 +342,9 @@ export async function meliCredit(connection: { transport: "console" | "panel"; a
   } catch { throw new SmsError("ارتباط با وب‌سرویس ملی‌پیامک برقرار نشد"); }
   if (!response.ok) throw new SmsError(`ملی‌پیامک درخواست بررسی اعتبار را نپذیرفت (HTTP ${response.status})`);
   const raw: unknown = await response.json().catch(() => null);
-  const data = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
+  const data = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
   const amount: unknown = panel ? data?.Value : data?.amount;
-  if ((panel ? String(data?.RetStatus) !== "1" : Boolean(data?.status)) ||
+  if ((panel ? !panelStatusOk(data?.RetStatus) : !noConsoleError(data?.status)) ||
       (typeof amount !== "number" && typeof amount !== "string") || !/^\d+(?:\.\d+)?$/.test(String(amount)) ||
       !Number.isFinite(Number(amount))) throw new SmsError("اعتبار حساب تأیید نشد؛ نوع کلید و نام کاربری را بررسی کنید");
   return Number(amount);
