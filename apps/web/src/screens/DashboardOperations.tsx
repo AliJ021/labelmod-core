@@ -89,6 +89,12 @@ export function DashboardOperations({ branchId, links, register }: {
         ? <ResultState kind="error" title="کارهای عملیاتی خوانده نشد" reference={load.reference}
             description={`${load.message} این به معنای «کاری نیست» نیست.`} />
         : <div className="ops-grid">
+            {load.data.managerReviews?.firstId && <Tile title="پیش‌نویس‌های منتظر مدیر"
+              verdict={{state:"attention",label:`${formatCount(load.data.managerReviews.count)} درخواست در انتظار تصمیم`}}
+              link={`/?page=invoices&invoices.id=${encodeURIComponent(load.data.managerReviews.firstId)}`}
+              linkLabel="بررسی قدیمی‌ترین درخواست">
+              <p>تا زمان تصمیم شما، صندوق‌دار نمی‌تواند فروش را ادامه دهد.</p>
+            </Tile>}
             {load.data.shifts.state === "ready" ? <Shifts data={load.data.shifts} link={links.reports ? DRILL.shifts : null} /> : null}
             {load.data.cheques.state === "ready" ? <Cheques data={load.data.cheques} link={links.treasury ? DRILL.cheques : null} /> : null}
             {load.data.receivables.state === "ready" ? <Receivables data={load.data.receivables} link={links.reports ? DRILL.receivables : null} /> : null}

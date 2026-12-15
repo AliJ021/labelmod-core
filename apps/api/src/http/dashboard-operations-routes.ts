@@ -46,10 +46,18 @@ export function registerDashboardOperationsRoutes(app: FastifyInstance, db: Db):
     const day = await sql<{ business_date: string }>`SELECT platform.business_date()::text AS business_date`.execute(db);
     const businessDate = day.rows[0]!.business_date;
 
+    const mayReview = reportView && !s.pinUnlocked && !("apiClientId" in s) && await allowed("invoice.cancel")
+      && (await allowed("sale.create") || await allowed("return.same_day") || await allowed("return.late"));
+    const queue = mayReview ? (await sql<{count:number; firstId:string}>`
+      SELECT count(*) OVER ()::int AS count, r.invoice_id AS "firstId"
+      FROM sales.invoice_review r JOIN sales.invoice i ON i.id=r.invoice_id
+      WHERE r.manager_request_id IS NOT NULL AND i.status='draft' AND i.branch_id=${branchId}::uuid
+      ORDER BY r.marked_at, r.invoice_id LIMIT 1`.execute(db)).rows[0] : undefined;
     reply.header("cache-control", "no-store");
     return {
       businessDate,
       branchId,
+      ...(mayReview && { managerReviews: queue ?? { count: 0, firstId: null } }),
       shifts: reportView ? await readShifts(db, branchId) : ({ state: "denied" } satisfies Denied),
       cheques: chequeManage ? await readCheques(db, branchId) : ({ state: "denied" } satisfies Denied),
       receivables: reportView ? await readReceivables(db, branchId) : ({ state: "denied" } satisfies Denied),

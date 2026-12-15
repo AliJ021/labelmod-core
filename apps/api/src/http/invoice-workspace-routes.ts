@@ -9,7 +9,7 @@ import { assertBranch, branchesOf } from "../sales/scope.ts";
 import { requireInvoiceRead, requireInvoiceReadOf } from "../sales/invoice-access.ts";
 import { InvoiceError, InvoiceService, invoiceToJson } from "../sales/invoice.ts";
 import { invoicePage, INVOICE_PAGE_CSP, receiptFooterFromSettings, latinDigits } from "../sales/invoice-page.ts";
-import { setActor } from "../lib/idempotency.ts";
+import { reviewBody, changeReview } from "../sales/invoice-review.ts";
 import { parseMoney } from "../lib/money.ts";
 import { STORE_BRAND } from "../lib/store-brand.ts";
 
@@ -126,11 +126,13 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       i.received::text AS "receivedAmount",i.methods AS "paymentMethods",
       i.remaining::text AS "remainingAmount",
       EXISTS(SELECT FROM sales.checkout_hold h WHERE h.invoice_id=i.id AND h.state='active' AND h.review_at<=now()) AS "checkoutDue",
-      (i.status='draft' AND i.created_by=${s.userId}::uuid AND sh.user_id=${s.userId}::uuid AND i.channel='pos') AS "canResume",
-      (EXISTS(SELECT 1 FROM sales.invoice_review r WHERE r.invoice_id=i.id) OR i.status='draft' AND i.last_activity_at < now()-make_interval(hours=>
+      (rv.manager_request_id IS NOT NULL) AS "waitingForManager",
+      (rv.manager_request_id IS NULL AND i.status='draft' AND i.created_by=${s.userId}::uuid AND sh.user_id=${s.userId}::uuid AND i.channel='pos') AS "canResume",
+      (rv.invoice_id IS NOT NULL OR i.status='draft' AND i.last_activity_at < now()-make_interval(hours=>
         (SELECT value::text::int FROM platform.setting WHERE key='sale.draft_attention_hours'))) AS "needsReview"
       FROM i JOIN platform.branch b ON b.id=i.branch_id
       LEFT JOIN identity.app_user creator ON creator.id=coalesce(i.seller_id,i.created_by) LEFT JOIN identity.app_user finisher ON finisher.id=i.finalized_by
+      LEFT JOIN sales.invoice_review rv ON rv.invoice_id=i.id
       LEFT JOIN sales.cash_shift sh ON sh.id=i.shift_id
       WHERE ${filter} ORDER BY i.occurred_at DESC,i.id DESC LIMIT 50 OFFSET ${(q.page-1)*50}`.execute(db);
     const count = await sql<{ total: string }>`WITH i AS (${scoped}) SELECT count(*)::text AS total FROM i WHERE ${filter}`.execute(db);
@@ -227,28 +229,8 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
   app.patch("/invoices/:id/review", async req => {
     const s = session(req.session);
     const { id } = z.object({id:z.uuid()}).parse(req.params);
-    const body = z.object({hold:z.boolean(), reason:z.string().trim().min(1).max(200)}).parse(req.body);
-    await db.transaction().execute(async trx => {
-      const inv = await trx.selectFrom("sales.invoice").select(["branch_id","status","created_by","channel","shift_id"])
-        .where("id","=",id).forUpdate().executeTakeFirst();
-      if (!inv) throw new InvoiceError("invoice_not_found","فاکتور یافت نشد",404);
-      await assertBranch(trx,s.userId,inv.branch_id);
-      if (inv.status === "draft" && inv.created_by === s.userId) {
-        await requireForSession(trx,s,inv.channel === "instagram" ? "instagram.pos.sell" : "sale.create");
-      } else await requireForSession(trx,s,"invoice.cancel");
-      if (body.hold && !["draft","finalized","paid","partially_returned"].includes(inv.status)) throw new InvoiceError("invalid_state","این سند قابل تعلیق نیست.");
-      if (body.hold && inv.status === "draft") {
-        const uncertain = await trx.selectFrom("treasury.payment").select("id").where("invoice_id","=",id)
-          .where("status","in",["initiated","pending","unknown"]).executeTakeFirst();
-        if (uncertain) throw new InvoiceError("payment_review_required","ابتدا نتیجهٔ دریافت وجه روشن شود.");
-      }
-      await setActor(trx,s.userId);
-      const change = body.hold ? await sql`INSERT INTO sales.invoice_review(invoice_id,reason,actor_id)
-        VALUES(${id}::uuid,${body.reason},${s.userId}::uuid) ON CONFLICT DO NOTHING RETURNING invoice_id`.execute(trx)
-        : await sql`DELETE FROM sales.invoice_review WHERE invoice_id=${id}::uuid RETURNING invoice_id`.execute(trx);
-      if (change.rows.length) await sql`SELECT platform.audit(${body.hold ? "invoice.hold" : "invoice.resume"},'invoice',${id},
-        jsonb_build_object('reason',${body.reason}::text),${s.userId}::uuid)`.execute(trx);
-    });
+    const body = reviewBody.parse(req.body);
+    await db.transaction().execute(trx => changeReview(trx, s, id, body));
     return {held: body.hold};
   });
 
@@ -266,7 +248,16 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
         other.id=CASE WHEN e.original_invoice_id=${id}::uuid THEN e.replacement_invoice_id ELSE e.original_invoice_id END
       WHERE e.original_invoice_id=${id}::uuid OR e.replacement_invoice_id=${id}::uuid ORDER BY e.created_at,e.id`.execute(db);
     const canManage = (await can(db,{userId:s.userId,operation:"invoice.cancel",viaPin:s.pinUnlocked})).verdict === "allow";
-    const canEditLines = inv.status === "draft" && (inv.createdBy === s.userId || canManage)
+    const reviewHistory = (await sql`
+      SELECT a.id::text, a.at, a.action, u.full_name AS actor, a.after->>'reason' AS reason
+      FROM platform.audit_log a LEFT JOIN identity.app_user u ON u.id=a.actor_id
+      WHERE a.entity='invoice' AND a.entity_id=${inv.id}::text
+        AND a.action IN ('invoice.hold','invoice.resume','invoice.manager_hold',
+          'invoice.manager_resume','invoice.manager_cancel','invoice.manager_refund')
+      ORDER BY a.id DESC LIMIT 50`.execute(db)).rows;
+    const canDecide = !!inv.managerRequestId && canManage && !s.pinUnlocked && !("apiClientId" in s)
+      && (await can(db,{userId:s.userId,operation:"report.view",viaPin:s.pinUnlocked})).verdict === "allow";
+    const canEditLines = !inv.reviewReason && inv.status === "draft" && (inv.createdBy === s.userId || canManage)
       && (inv.channel === "pos" || inv.channel === "instagram");
     const accounting = (await sql<{remaining:string; exchanged:boolean}>`
       SELECT greatest(i.payable_amount-i.paid_amount-sales.exchange_in(i.id)-coalesce(sum(r.receivable_applied),0),0)::text AS remaining,
@@ -277,7 +268,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       FROM platform.invoice_sms_dispatch WHERE invoice_id=${id}::uuid`.execute(db)).rows[0] ?? null;
     const family = await readExchangeReceipt(db,id);
     return { invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments: await invoices.draftPayments(id,db,family?.root), exchanges: family ? [] : exchanges.rows,
-      remaining: family?.remaining ?? accounting.remaining, exchangesOnly: family ? family.lines.length > 0 : accounting.exchanged, canManage, canEditLines };
+      remaining: family?.remaining ?? accounting.remaining, exchangesOnly: family ? family.lines.length > 0 : accounting.exchanged, canManage, canEditLines, canDecide, reviewHistory };
 
   });
 }

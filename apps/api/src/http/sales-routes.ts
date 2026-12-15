@@ -14,7 +14,7 @@ import { latinDigits } from "../sales/invoice-page.ts";
  */
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { AuthError } from "../auth/service.ts";
+import { AuthError, type ResolvedSession } from "../auth/service.ts";
 import { can, requireForSession, requireSellerForSession, saleOperationFor } from "../auth/permission.ts";
 import type { Db } from "../db/client.ts";
 import { parseMoney, serializeMoney } from "../lib/money.ts";
@@ -23,6 +23,7 @@ import { CONTROL_CHARS_MESSAGE, hasControlChars } from "../lib/text.ts";
 import { InvoiceError, invoiceToJson, PAYMENT_INBOX_SOURCE, paymentIntentToJson, settlementToJson,
   type InvoiceService } from "../sales/invoice.ts";
 import { ShiftError, shiftToJson, type ShiftService } from "../sales/shift.ts";
+import { resolveManagerReview } from "../sales/invoice-review.ts";
 import { assertBranch, assertWarehouseInBranch } from "../sales/scope.ts";
 import { assertMarkdownAllowed as markdownGate } from "../sales/markdown-gate.ts";
 import { requireInvoiceRead, requireInvoiceReadOf } from "../sales/invoice-access.ts";
@@ -135,9 +136,7 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
   const { db, invoices, shifts } = deps;
 
   const session = (req: { session: unknown }) => {
-    const s = req.session as
-      | { sessionId: string; userId: string; pinUnlocked: boolean; fullName: string }
-      | null;
+    const s = req.session as ResolvedSession | null;
     if (!s) throw new AuthError("no_session", "وارد نشده‌اید");
     return s;
   };
@@ -957,7 +956,7 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
   app.post("/invoices/:id/cancel", async (req) => {
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);
-    const body = z.object({ reason: z.string().trim().max(200).optional(), archive: z.boolean().optional() }).parse(req.body ?? {});
+    const body = z.object({ reason: z.string().trim().max(200).optional(), archive: z.boolean().optional(), requestId: uuid.optional() }).parse(req.body ?? {});
     if (body.archive && !body.reason) throw new InvoiceError("reason_required", "دلیل حذف را وارد کنید.", 422);
     const archiveOwnOnly = !!body.archive && (await can(db,{userId:s.userId,operation:"invoice.cancel",viaPin:s.pinUnlocked})).verdict !== "allow";
     try { await assertInvoiceInScope(db, s.userId, id, invoices); }
@@ -967,7 +966,8 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
       await requireForSession(db, s, "invoice.cancel");
     }
     await requireSaleFor(s, id);
-    const inv = await invoices.cancelDraft(id, s.userId, body.reason, body.archive, archiveOwnOnly);
+    const inv = await invoices.cancelDraft(id, s.userId, body.reason, body.archive, archiveOwnOnly,
+      body.requestId ? tx => resolveManagerReview(tx,s,id,body.requestId,body.reason ?? "","cancel") : undefined);
     return invoiceToJson(inv);
   });
 
@@ -996,6 +996,7 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const body = z.object({
       reason: z.string().trim().min(3).max(200),
       confirmed: z.literal(true),
+      requestId: uuid.optional(),
       paymentIds: z.array(uuid).min(1).max(100),
       payoutMethod: z.enum(["cash","transfer"]).optional(),
       refundReference: z.string().trim().min(1).max(120).optional(),
@@ -1007,6 +1008,7 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const out = await runOnce<string>(db, {
       key, source: "api.invoice.refund_draft", payload: { actorId: s.userId, invoiceId: id, ...body },
       run: async (trx) => {
+        if (body.requestId) await resolveManagerReview(trx,s,id,body.requestId,body.reason,"refund");
         const value = await invoices.refundDraftIn(trx, { invoiceId: id, actorId: s.userId,
           reason: body.reason, paymentIds: body.paymentIds, payoutMethod: body.payoutMethod,
           authorize: async (amount) => {

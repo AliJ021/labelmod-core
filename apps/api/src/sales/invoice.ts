@@ -86,6 +86,7 @@ export interface Invoice {
   sellerId?: string | null;
   stockHold?: { expiresAt: string | null; reviewAt: string | null } | null;
   reviewReason?: string | null;
+  managerRequestId?: string | null;
   number: string | null;
   branchId: string;
   warehouseId: string;
@@ -171,6 +172,7 @@ export class InvoiceService {
       .selectAll()
       .select(sql<NonNullable<Invoice["stockHold"]> | null>`(SELECT json_build_object('expiresAt',h.expires_at,'reviewAt',h.review_at)
         FROM sales.checkout_hold h WHERE h.invoice_id=sales.invoice.id AND h.state='active')`.as("stock_hold"))
+      .select(sql<string | null>`(SELECT r.manager_request_id FROM sales.invoice_review r WHERE r.invoice_id=sales.invoice.id)`.as("manager_request_id"))
       .select(sql<string | null>`(SELECT r.reason FROM sales.invoice_review r WHERE r.invoice_id=sales.invoice.id)`.as("review_reason"))
       .select(sql<string | null>`sales.invoice_display_number(id)`.as("display_number"))
       .select(sql<string | null>`(SELECT u.full_name FROM identity.app_user u WHERE u.id = sales.invoice.created_by)`.as("created_by_name"))
@@ -214,7 +216,7 @@ export class InvoiceService {
       id: inv.id,
       createdBy: inv.created_by,
       createdByName: inv.created_by_name,
-      sellerName: inv.seller_name, sellerId: inv.seller_id, reviewReason: inv.review_reason, stockHold: inv.stock_hold,
+      sellerName: inv.seller_name, sellerId: inv.seller_id, reviewReason: inv.review_reason, managerRequestId: inv.manager_request_id, stockHold: inv.stock_hold,
       number: inv.display_number,
       branchId: inv.branch_id,
       warehouseId: inv.warehouse_id,
@@ -1213,7 +1215,8 @@ export class InvoiceService {
       .orderBy("p.occurred_at").orderBy("p.id").execute();
   }
 
-  async cancelDraft(invoiceId: string, actorId: string, reason?: string, archive = false, archiveOwnOnly = false): Promise<Invoice> {
+  async cancelDraft(invoiceId: string, actorId: string, reason?: string, archive = false, archiveOwnOnly = false,
+    resolveReview?: (trx: Transaction<Database>) => Promise<void>): Promise<Invoice> {
     await this.#db.transaction().execute(async (trx) => {
       await trx.selectFrom("sales.invoice").select("id").where("id", "=", invoiceId).forUpdate().execute();
       const inv = await this.byId(invoiceId, trx);
@@ -1234,6 +1237,7 @@ export class InvoiceService {
         await archiveInvoice();
         return;
       }
+      if (resolveReview) await resolveReview(trx);
       await this.requireDraft(invoiceId, trx);
       const payments = await this.draftPayments(invoiceId, trx);
       if (payments.some((p) => !["failed", "reversed"].includes(p.status))) {
@@ -1551,7 +1555,7 @@ export function invoiceToJson(inv: Invoice) {
     id: inv.id,
     createdBy: inv.createdBy,
     createdByName: inv.createdByName,
-    sellerName: inv.sellerName, sellerId: inv.sellerId, reviewReason: inv.reviewReason, stockHold: inv.stockHold ?? null,
+    sellerName: inv.sellerName, sellerId: inv.sellerId, reviewReason: inv.reviewReason, managerRequestId: inv.managerRequestId, stockHold: inv.stockHold ?? null,
     number: inv.number,
     branchId: inv.branchId,
     warehouseId: inv.warehouseId,

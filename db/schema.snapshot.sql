@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 4X3fKC4bR9lkVHJbTn61h7zYEVsn41m5PWhBF5WcXWw1JpRKTgqbJ2uKpPWkxeb
+\restrict 3TPJIdjorlpZuocIPy2z2DdZJMYXW0USieKBTRNlg5qxKMafDQTJh8U13RSIUp1
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -14343,6 +14343,7 @@ CREATE TABLE sales.invoice_review (
     reason text NOT NULL,
     actor_id uuid NOT NULL,
     marked_at timestamp with time zone DEFAULT now() NOT NULL,
+    manager_request_id uuid,
     CONSTRAINT invoice_review_reason_check CHECK (((length(TRIM(BOTH FROM reason)) >= 1) AND (length(TRIM(BOTH FROM reason)) <= 200)))
 );
 
@@ -16639,6 +16640,13 @@ CREATE INDEX external_id_map_entity_type_entity_id_idx ON platform.external_id_m
 
 
 --
+-- Name: invoice_review_history; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX invoice_review_history ON platform.audit_log USING btree (entity_id, id DESC) WHERE ((entity = 'invoice'::text) AND (action = ANY (ARRAY['invoice.hold'::text, 'invoice.resume'::text, 'invoice.manager_hold'::text, 'invoice.manager_resume'::text, 'invoice.manager_cancel'::text, 'invoice.manager_refund'::text])));
+
+
+--
 -- Name: invoice_sms_dispatch_recent; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -16811,6 +16819,13 @@ CREATE INDEX invoice_customer_id_occurred_at_idx ON sales.invoice USING btree (c
 --
 
 CREATE INDEX invoice_line_variation_id_idx ON sales.invoice_line USING btree (variation_id);
+
+
+--
+-- Name: invoice_manager_queue; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX invoice_manager_queue ON sales.invoice_review USING btree (marked_at, invoice_id) WHERE (manager_request_id IS NOT NULL);
 
 
 --
@@ -20032,4 +20047,4 @@ REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 4X3fKC4bR9lkVHJbTn61h7zYEVsn41m5PWhBF5WcXWw1JpRKTgqbJ2uKpPWkxeb
+\unrestrict 3TPJIdjorlpZuocIPy2z2DdZJMYXW0USieKBTRNlg5qxKMafDQTJh8U13RSIUp1
