@@ -66,7 +66,7 @@ export class ExchangeService {
           i.payable_amount,
           coalesce((SELECT sum(CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END)
             FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
-            WHERE p.invoice_id=i.id AND m.kind<>'credit' AND p.status IN ('succeeded','settled','reconciled')),0) received,
+            WHERE p.invoice_id=i.id AND m.kind<>'credit' AND p.status IN ('succeeded','settled','reconciled')),0)+sales.receipt_allocated(i.id) received,
           coalesce((SELECT sum(refund_amount) FROM sales.sale_return WHERE invoice_id=i.id AND status='posted'),0) refunded,
           coalesce((SELECT sum(net_amount+tax_amount+shipping_amount) FROM sales.sale_return WHERE invoice_id=i.id AND status='posted'),0) previous,
           platform.setting_text('exchange.debt_policy','unset') policy

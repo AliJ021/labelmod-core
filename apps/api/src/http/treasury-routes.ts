@@ -33,7 +33,7 @@ import { AuthError } from "../auth/service.ts";
 import { can, requireForSession } from "../auth/permission.ts";
 import type { Db } from "../db/client.ts";
 import { parseMoney } from "../lib/money.ts";
-import { runOnce } from "../lib/idempotency.ts";
+import { runOnce, setActor } from "../lib/idempotency.ts";
 import { resolveCashDrawer } from "../treasury/cash-drawer.ts";
 import { assertBranch, branchesOf } from "../sales/scope.ts";
 import type { ShiftService } from "../sales/shift.ts";
@@ -94,8 +94,13 @@ const MONEY_LIMIT = { rateLimit: { max: 30, timeWindow: "1 minute" } };
  * **دو نسخه از یک قاعده نیست**: دیتابیس مرجع است و این فقط بازخورد
  * زودتر — اگر روزی قید عوض شود، دیتابیس همچنان جلویش را می‌گیرد.
  */
+const allocations = z.array(z.object({
+  invoiceId:uuid, expectedDue:moneyString, amount:moneyString.refine(value => /^\d{1,18}$/.test(value) && BigInt(value)>0n, "مبلغ باید مثبت باشد"),
+}).strict()).min(1).max(100);
+
 const txBody = z
   .object({
+    allocations: allocations.optional(),
     branchId: uuid,
     purpose: z.enum([
       "supplier_payment",
@@ -374,9 +379,60 @@ export function registerTreasuryRoutes(
    *    شیفت باشد. بدون این، پول از کشو می‌رود و در شمارش پایان شیفت
    *    نمی‌آید — یک مغایرت کاذب که هیچ‌کس نمی‌تواند توضیحش بدهد.
    */
+  app.get("/treasury/customer-receipts", async req => {
+    const s = session(req);
+    const q = z.object({ branchId: uuid, customerId: uuid }).parse(req.query);
+    await requireForSession(db, s, "treasury.manage");
+    await requireForSession(db, s, "report.view");
+    await assertBranch(db, s.userId, q.branchId);
+    const receipts = await sql`
+      SELECT r.id,r.number,r.ref_no AS "refNo",r.occurred_at AS "occurredAt",a.name AS account,
+             r.amount::text AS amount,r.available::text AS available
+      FROM treasury.customer_receipt_source r JOIN treasury.account a ON a.id=r.to_account_id
+      WHERE r.branch_id=${q.branchId}::uuid AND r.party_id=${q.customerId}::uuid AND r.available>0
+      ORDER BY r.occurred_at DESC,r.id`.execute(db);
+    const invoices = await sql`
+      SELECT i.id,sales.invoice_display_number(i.id) AS number,i.occurred_at AS "occurredAt",sum(b.due)::text AS due
+      FROM sales.credit_balance b JOIN sales.invoice i ON i.id=b.root_id
+      WHERE b.customer_id=${q.customerId}::uuid AND b.branch_id=${q.branchId}::uuid
+        AND i.customer_id=b.customer_id AND i.branch_id=b.branch_id
+      GROUP BY i.id HAVING sum(b.due)>0 ORDER BY i.occurred_at,i.id`.execute(db);
+    return { receipts: receipts.rows, invoices: invoices.rows };
+  });
+
+  // Matching a posted receipt must never call the posting service or resolve today's drawer.
+  app.post("/treasury/customer-receipts/:id/allocate", { config: MONEY_LIMIT }, async req => {
+    const s = session(req);
+    const { id } = z.object({ id:uuid }).parse(req.params);
+    const body = z.object({ branchId:uuid, customerId:uuid, available:moneyString, allocations }).strict().parse(req.body);
+    const key = idempotencyKey(req);
+    if (!key) throw new TreasuryError("idempotency_required","شناسهٔ یکتای درخواست لازم است.",400);
+    await requireForSession(db, s, "treasury.manage", {
+      amount: body.allocations.reduce((sum,item) => sum + parseMoney(item.amount),0n),
+    });
+    await requireForSession(db, s, "report.view");
+    await assertBranch(db,s.userId,body.branchId);
+    const out = await runOnce<string>(db, {
+      key, source:"api.treasury.allocate",payload:{ actorId:s.userId, id, ...body },
+      run: async trx => {
+        await setActor(trx,s.userId);
+        await sql`SELECT treasury.allocate_receipt(${id}::uuid,${body.branchId}::uuid,${body.customerId}::uuid,
+          ${body.available}::numeric,${JSON.stringify(body.allocations)}::jsonb,${s.userId}::uuid)`.execute(trx);
+        return {value:id,ref:id};
+      },
+      replay: async ref => ref,
+    });
+    return { id:out.value, replayed:out.replayed };
+  });
+
   app.post("/treasury/transactions", { config: MONEY_LIMIT }, async (req, reply) => {
     const s = session(req);
     const body = txBody.parse(req.body);
+    if (body.allocations) {
+      if (body.purpose !== "customer_receipt" || body.partyType !== "customer" || !body.partyId || !idempotencyKey(req))
+        throw new TreasuryError("invalid_receipt","تسویه به دریافت مشتری و شناسهٔ یکتای درخواست نیاز دارد.",422);
+      await requireForSession(db, s, "report.view");
+    }
     await requireForSession(db, s, "treasury.manage", {
       amount: parseMoney(body.amount),
     });
@@ -406,10 +462,21 @@ export function registerTreasuryRoutes(
       payload: { actorId: s.userId, ...body, shiftId },
       // اثر مالی روی **همان** تراکنش Inbox — نه تراکنش جدا (LM-04).
       run: async (trx) => {
+        if (body.purpose === "customer_receipt" && body.refNo) {
+          await sql`SELECT id FROM treasury.account WHERE id=${body.toAccountId}::uuid FOR UPDATE`.execute(trx);
+          const prior = await sql`SELECT id FROM treasury.transaction WHERE purpose='customer_receipt' AND status='posted'
+            AND to_account_id=${body.toAccountId}::uuid AND ref_no=${body.refNo} LIMIT 1`.execute(trx);
+          if (prior.rows.length) throw new TreasuryError("duplicate_receipt","این شماره پیگیری قبلاً ثبت شده است. دریافت قبلی را انتخاب کنید.");
+        }
         const id = await treasury.createAndPostIn(trx, {
           ...input,
           ...(shiftId === null ? {} : { shiftId }),
         });
+        if (body.allocations) {
+          await setActor(trx,s.userId);
+          await sql`SELECT treasury.allocate_receipt(${id}::uuid,${body.branchId}::uuid,${body.partyId}::uuid,
+            ${body.amount}::numeric,${JSON.stringify(body.allocations)}::jsonb,${s.userId}::uuid)`.execute(trx);
+        }
         return { value: id, ref: id };
       },
       replay: async (ref) => ref,

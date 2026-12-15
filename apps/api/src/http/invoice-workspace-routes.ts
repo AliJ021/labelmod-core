@@ -42,7 +42,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
         actor.full_name AS "creatorName", c.full_name AS "customerName",
         coalesce(e.replacement_value-e.returned_value,i.payable_amount)::text AS "payableAmount",
         coalesce(pay.methods,'') AS "paymentMethods",
-        greatest(0,i.payable_amount-i.paid_amount-coalesce(e.transfer_amount,0)
+        greatest(0,i.payable_amount-i.paid_amount-sales.receipt_allocated(i.id)-coalesce(e.transfer_amount,0)
           -coalesce((SELECT sum(r.receivable_applied) FROM sales.sale_return r WHERE r.invoice_id=i.id AND r.status='posted'),0))::text AS "remainingAmount"
       FROM recent i LEFT JOIN sales.exchange e ON e.replacement_invoice_id=i.id
       LEFT JOIN sales.invoice root ON root.id=sales.report_root(coalesce(e.receipt_root_id,e.original_invoice_id))
@@ -87,15 +87,15 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const scoped = sql`SELECT i.*, c.full_name AS customer_name,
         CASE WHEN length(c.mobile_normalized) >= 8 THEN left(c.mobile_normalized, 4) || ' *** ' || right(c.mobile_normalized, 4) END AS customer_mobile_masked,
         coalesce(family.payable,i.payable_amount) AS customer_total,
-        coalesce(family.received,pay.amount,0) AS received,
-        concat_ws('، ', NULLIF(pay.methods,''), CASE WHEN ex.transfer_amount>0 THEN 'انتقال از تعویض' END) AS methods,
-        coalesce(family.due,greatest(i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt,0)) AS remaining,
+        coalesce(family.received,coalesce(pay.amount,0)+sales.receipt_allocated(i.id)) AS received,
+        concat_ws('، ', NULLIF(pay.methods,''), CASE WHEN sales.receipt_allocated(i.id)>0 THEN 'وصول خزانه' END, CASE WHEN ex.transfer_amount>0 THEN 'انتقال از تعویض' END) AS methods,
+        coalesce(family.due,greatest(i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt-sales.receipt_allocated(i.id),0)) AS remaining,
         CASE WHEN family.payable IS NOT NULL THEN CASE WHEN EXISTS
           (SELECT FROM sales.receipt_members(i.id) m JOIN sales.invoice_line l ON l.invoice_id=m.id WHERE l.qty>l.returned_qty)
           THEN 'exchanged' ELSE 'returns' END
              WHEN ret.exchanged THEN 'exchanged'
              WHEN i.status IN ('partially_returned','returned') THEN 'returns'
-             WHEN i.status IN ('finalized','paid') THEN CASE WHEN i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt > 0 THEN 'open' ELSE 'settled' END
+             WHEN i.status IN ('finalized','paid') THEN CASE WHEN i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt-sales.receipt_allocated(i.id) > 0 THEN 'open' ELSE 'settled' END
              ELSE i.status END AS chip
       FROM sales.invoice i LEFT JOIN sales.customer c ON c.id=i.customer_id
       LEFT JOIN (SELECT DISTINCT receipt_root_id FROM sales.exchange WHERE receipt_root_id IS NOT NULL) roots ON roots.receipt_root_id=i.id
@@ -269,14 +269,22 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const canEditLines = inv.status === "draft" && (inv.createdBy === s.userId || canManage)
       && (inv.channel === "pos" || inv.channel === "instagram");
     const accounting = (await sql<{remaining:string; exchanged:boolean}>`
-      SELECT greatest(i.payable_amount-i.paid_amount-sales.exchange_in(i.id)-coalesce(sum(r.receivable_applied),0),0)::text AS remaining,
+      SELECT greatest(i.payable_amount-i.paid_amount-sales.exchange_in(i.id)-sales.receipt_allocated(i.id)-coalesce(sum(r.receivable_applied),0),0)::text AS remaining,
         coalesce(bool_and(r.kind='exchange') FILTER (WHERE r.id IS NOT NULL),false) AS exchanged
       FROM sales.invoice i LEFT JOIN sales.sale_return r ON r.invoice_id=i.id AND r.status='posted'
       WHERE i.id=${id}::uuid GROUP BY i.id`.execute(db)).rows[0]!;
     const dispatch = (await sql<{ state:string; reference:string | null; rendered:string|null; pattern:number|null }>`SELECT state,provider_ref AS reference,rendered,pattern_id AS pattern
       FROM platform.invoice_sms_dispatch WHERE invoice_id=${id}::uuid`.execute(db)).rows[0] ?? null;
     const family = await readExchangeReceipt(db,id);
-    return { invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments: await invoices.draftPayments(id,db,family?.root), exchanges: family ? [] : exchanges.rows,
+    const linked = await sql<{number:string;amount:string;at:Date}>`
+      SELECT t.number,sum(a.amount)::text AS amount,t.occurred_at AS at
+      FROM treasury.receipt_allocation a JOIN treasury.transaction t ON t.id=a.receipt_id
+      WHERE a.invoice_id=${id}::uuid OR a.invoice_id IN (SELECT id FROM sales.receipt_members(${id}::uuid))
+      GROUP BY t.id ORDER BY t.occurred_at,t.id`.execute(db);
+    const canSettle = inv.customerId !== null && inv.status !== "draft" &&
+      (await can(db,{userId:s.userId,operation:"treasury.manage",viaPin:s.pinUnlocked})).verdict==="allow" &&
+      (await can(db,{userId:s.userId,operation:"report.view",viaPin:s.pinUnlocked})).verdict==="allow";
+    return { linkedReceipts:linked.rows, canSettle, invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments: await invoices.draftPayments(id,db,family?.root), exchanges: family ? [] : exchanges.rows,
       remaining: family?.remaining ?? accounting.remaining, exchangesOnly: family ? family.lines.length > 0 : accounting.exchanged, canManage, canEditLines };
 
   });

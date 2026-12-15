@@ -1157,4 +1157,94 @@ describe("خزانه و چک", { skip }, () => {
     assert.equal(r.json().cheque.id, late.json().id);
     assert.equal(r.json().cheque.amount, "1230000");
   });
+
+  test("تطبیق دریافت قبلی، ماندهٔ چند فاکتور و دریافت تازه فقط یک بار", async () => {
+    const a = await loginAs(admin);
+    const shift = await openShift(a);
+    const wh = "00000000-0000-7000-8000-000000000101";
+    await sql`UPDATE sales.customer SET credit_limit=50000000 WHERE id=${customerId}::uuid`.execute(handle.db);
+    const v = (await sql<{id:string}>`WITH p AS (INSERT INTO catalog.product(code,name_internal)
+      VALUES (${suffix},'کالای نسیه') RETURNING id)
+      INSERT INTO catalog.variation(product_id,sku,color,size) SELECT id,${suffix},'سبز','M' FROM p RETURNING id`.execute(handle.db)).rows[0]!.id;
+    const credit = async () => handle.db.transaction().execute(async trx => {
+      await sql`SELECT platform.set_actor(${ids.admin}::uuid)`.execute(trx);
+      await sql`SELECT inventory.apply_movement(${v}::uuid,${wh}::uuid,1,'opening',NULL,NULL,${ids.admin}::uuid,1000000)`.execute(trx);
+      const id = (await sql<{id:string}>`INSERT INTO sales.invoice(branch_id,warehouse_id,shift_id,customer_id,channel,created_by)
+        VALUES(${BRANCH}::uuid,${wh}::uuid,${shift}::uuid,${customerId}::uuid,'pos',${ids.admin}::uuid) RETURNING id`.execute(trx)).rows[0]!.id;
+      await sql`INSERT INTO sales.invoice_line(invoice_id,line_no,variation_id,qty,unit_price,net_amount)
+        VALUES(${id}::uuid,1,${v}::uuid,1,4000000,4000000)`.execute(trx);
+      await sql`SELECT sales.finalize_invoice(${id}::uuid,${ids.admin}::uuid)`.execute(trx);
+      return id;
+    });
+    const first = await credit(), second = await credit();
+    const post = (url:string,payload:object,key=crypto.randomUUID(),session=a) =>
+      app.inject({method:"POST",url,...session,remoteAddress:"10.9.1.50",headers:{...session.headers,"idempotency-key":key},payload});
+    const tx = "/treasury/transactions";
+    const base = {branchId:BRANCH,partyType:"customer",partyId:customerId,purpose:"customer_receipt",toAccountId:bank.id};
+    const old = await post(tx,{...base,amount:"6000000",refNo:"old"});
+    assert.equal(old.statusCode,201,old.body);
+    const url = `/treasury/customer-receipts/${old.json().id}/allocate`;
+    const detail = async (id:string) => {
+      const row = await app.inject({method:"GET",url:`/invoices/${id}/overview`,...a});
+      assert.equal(row.statusCode,200,row.body);
+      return row.json().remaining;
+    };
+    const snapshot = async () => (await sql<{tx:string;payments:string;entries:string;moves:string;drawer:unknown;balances:unknown}>`SELECT
+      (SELECT count(*) FROM treasury.transaction) tx, (SELECT count(*) FROM treasury.payment) payments,
+      (SELECT count(*) FROM ledger.journal_entry) entries,(SELECT count(*) FROM inventory.stock_movement) moves,
+      (SELECT jsonb_object_agg(account_code,balance) FROM
+        (SELECT account_code,sum(debit-credit) balance FROM ledger.journal_line GROUP BY account_code) b) balances,
+      (SELECT to_jsonb(s) FROM sales.cash_shift s WHERE id=${shift}::uuid) drawer`.execute(handle.db)).rows[0];
+    const before = await snapshot();
+    const body = {branchId:BRANCH,customerId,available:"6000000",allocations:[
+      {invoiceId:first,expectedDue:"4000000",amount:"4000000"},{invoiceId:second,expectedDue:"4000000",amount:"1000000"}]};
+    assert.equal((await post(url,body,crypto.randomUUID(),await loginAs(cashier))).statusCode,403);
+    assert.equal((await post(url,{...body,customerId:crypto.randomUUID()})).statusCode,409);
+    assert.equal((await post(url,{...body,allocations:body.allocations.map(item=>({...item,amount:"4000000"}))})).statusCode,409);
+    assert.equal(await detail(first),"4000000");
+    const key = crypto.randomUUID();
+    const results = await Promise.all([post(url,body,key),post(url,body,key)]);
+    assert.deepEqual(results.map(r=>r.statusCode),[200,200],results.map(r=>r.body).join(" "));
+    assert.deepEqual(results.map(r=>r.json().replayed).sort(),[false,true]);
+    assert.equal((await post(url,body)).statusCode,409);
+    assert.equal(await detail(first),"0");
+    assert.equal(await detail(second),"3000000");
+    const options = await app.inject({method:"GET",url:`/treasury/customer-receipts?branchId=${BRANCH}&customerId=${customerId}`,...a});
+    assert.equal(options.statusCode,200,options.body);
+    assert.equal(options.json().receipts.find((r:{id:string})=>r.id===old.json().id).available,"1000000");
+    const pending = {...body,available:"1000000",allocations:[{invoiceId:second,expectedDue:"3000000",amount:"1000000"}]};
+    const race = await Promise.all([post(url,pending),post(url,pending)]);
+    assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,409]);
+    assert.deepEqual(await snapshot(),before);
+    const fresh = {...base,amount:"2000000",refNo:"fresh",allocations:[{invoiceId:second,expectedDue:"2000000",amount:"2000000"}]};
+    assert.equal((await post(tx,{...fresh,amount:"1000000"})).statusCode,409);
+    assert.equal((await post(tx,{...fresh,allocations:pending.allocations})).statusCode,409);
+    assert.equal((await post(tx,{...fresh,refNo:"old"})).statusCode,409);
+    assert.equal((await post(tx,{...fresh,allocations:[{...fresh.allocations[0],amount:"abc"}]})).statusCode,400);
+    assert.deepEqual(await snapshot(),before);
+    const freshKey = crypto.randomUUID();
+    const created = await post(tx,fresh,freshKey);
+    assert.equal(created.statusCode,201,created.body);
+    const after = await snapshot();
+    assert.equal(Number(after!.tx),Number(before!.tx)+1);
+    assert.equal(Number(after!.entries),Number(before!.entries)+1);
+    assert.equal(after!.payments,before!.payments);
+    assert.equal(after!.moves,before!.moves);
+    assert.deepEqual(after!.drawer,before!.drawer);
+    assert.equal((await post(tx,fresh,freshKey)).json().replayed,true);
+    assert.equal((await post(tx,fresh)).statusCode,409);
+    assert.deepEqual(await snapshot(),after);
+    assert.equal(await detail(second),"0");
+    const list = await app.inject({method:"GET",url:"/invoices?status=settled",...a});
+    assert.equal(list.statusCode,200,list.body);
+    for (const id of [first,second]) {
+      const row = list.json().rows.find((x:{id:string})=>x.id===id);
+      assert.equal(row.remainingAmount,"0");
+      assert.equal(row.receivedAmount,"4000000");
+    }
+    const preview = await sql<{outstanding:string;max_refund:string}>`SELECT trim_scale(outstanding)::text outstanding,trim_scale(max_refund)::text max_refund
+      FROM sales.return_account_preview(${first}::uuid,
+        (SELECT jsonb_agg(jsonb_build_object('invoiceLineId',id,'qty',1)) FROM sales.invoice_line WHERE invoice_id=${first}::uuid),NULL)`.execute(handle.db);
+    assert.deepEqual(preview.rows[0],{outstanding:"0",max_refund:"4000000"});
+  });
 });
