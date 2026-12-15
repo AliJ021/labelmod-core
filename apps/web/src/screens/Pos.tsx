@@ -407,6 +407,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const [discounting, setDiscounting] = useState<string | null>(null);
   const [pricing, setPricing] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [managerReason, setManagerReason] = useState<string | null>(null);
   const toolsTrigger = useRef<HTMLButtonElement>(null);
   const [camera, setCamera] = useState(false);
   /** شماره مشتری؛ اختیاری یا الزامی طبق تنظیم جاری صندوق. */
@@ -611,6 +612,11 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
       try {
         const inv = await pos.invoice(target);
         if (!active) return;
+        if (inv.status === "draft" && inv.reviewReason && !held) {
+          forgetCart();
+          setNote(inv.managerRequestId ? "پیش‌نویس قبلی منتظر تصمیم مدیر است." : "پیش‌نویس معلق را از فهرست فاکتورها ادامه دهید.");
+          return;
+        }
         if (inv.status === "draft" && inv.createdBy === actorId && belongs(inv, shift) && inv.branchId === shift.branchId && shift.userId === actorId && shift.status === "open") {
           restored = inv;
           setInvoice(inv);
@@ -1530,6 +1536,18 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const layout = paymentLayout(methods, { hasCustomer: (invoice?.customerId ?? null) !== null, instagram });
   const hasCart = invoice !== null && lines.length > 0;
   const payIdle = payPhase.kind === "idle";
+  async function suspendDraft(mode: "temporary" | "manager") {
+    const reason = mode === "manager" ? managerReason?.trim() : "تعلیق در صندوق";
+    if (!invoice || !reason || completed || !payIdle || busy) return;
+    await guarded(async () => {
+      const result = await api.patch<{held:boolean}>(`/invoices/${invoice.id}/review`, {hold:true, mode, reason});
+      if (result?.held !== true) throw new Error("تعلیق تأیید نشد. وضعیت پیش‌نویس را بررسی کنید.");
+      setManagerReason(null);
+      nextSale();
+      setNote(mode === "manager" ? "پیش‌نویس برای مدیر فرستاده شد. تا تصمیم مدیر امکان ادامهٔ فروش نیست."
+        : "پیش‌نویس معلق شد؛ از فهرست فاکتورها می‌توانید آن را ادامه دهید.");
+    });
+  }
   // پیش‌فاکتور فقط برای سبد حضوری است (سرور `channel = pos` می‌خواهد).
   const canPrintProforma = !instagram && hasCart && invoice.status === "draft" && !busy && payIdle && completed === null;
   async function printProforma() {
@@ -1616,20 +1634,29 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
             <Icon name="print" size="sm" />{proformaPrinting ? "در حال آماده‌سازی پیش‌فاکتور…" : "چاپ پیش‌فاکتور"}
           </button>}
           <button type="button" className="tool" ref={toolsTrigger} aria-haspopup="dialog" aria-expanded={toolsOpen} onClick={() => setToolsOpen(true)}>ابزارهای فروش</button>
+          <Dialog open={managerReason !== null} onClose={() => setManagerReason(null)} dismissible={!busy}
+            title="انتظار برای تصمیم مدیر" returnFocus={() => toolsTrigger.current}
+            description="فقط مدیر مجاز می‌تواند ادامهٔ این فروش را تأیید کند. پرداخت و رزرو فعلی حفظ می‌شوند."
+            footer={<>
+              <button type="button" className="btn" disabled={busy} onClick={() => setManagerReason(null)}>انصراف</button>
+              <button type="button" className="btn btn--primary" disabled={busy || !managerReason?.trim() || !payIdle}
+                onClick={() => void suspendDraft("manager")}>{busy ? "در حال ارسال…" : "ارسال برای مدیر"}</button>
+            </>}>
+            <label className="stack">دلیل ارجاع
+              <input maxLength={200} disabled={busy} value={managerReason ?? ""} onChange={e => setManagerReason(e.target.value)} />
+            </label>
+            {managerReason !== null && error && <p role="alert">{error}</p>}
+          </Dialog>
           <Dialog open={toolsOpen} onClose={() => setToolsOpen(false)} title="ابزارهای فروش" variant="sheet" returnFocus={() => toolsTrigger.current}>
           <div className="pos-tools-list" onClick={e => {
             if ((e.target as HTMLElement).closest("button:enabled, a")) setToolsOpen(false);
           }}>
           {/* بی دسترسی به فهرست فاکتور، پیش‌نویس کنارگذاشته راه برگشتی ندارد؛ پس فقط «رها کردن». */}
           {browseInvoices ? <>
-          <button type="button" className="tool" disabled={busy || !invoice || completed !== null || !payIdle} onClick={() => {
-            if (!invoice || busy) return;
-            void guarded(async () => {
-              await api.patch(`/invoices/${invoice.id}/review`, {hold:true,reason:"تعلیق در صندوق"});
-              dropCart(); setInvoice(null); setReceived(0n); scans.current.reset();
-              setNote("پیش‌نویس معلق شد؛ از فهرست فاکتورها می‌توانید آن را ادامه دهید.");
-            });
-          }}>تعلیق پیش‌نویس و فروش جدید</button>
+          <button type="button" className="tool" disabled={busy || !invoice || completed !== null || !payIdle}
+            onClick={() => void suspendDraft("temporary")}>تعلیق پیش‌نویس و فروش جدید</button>
+          <button type="button" className="tool" disabled={busy || !invoice || completed !== null || !payIdle}
+            onClick={() => { setError(null); setManagerReason(""); }}>انتظار برای تصمیم مدیر</button>
           </> : null}
           <button type="button" className="tool" disabled={!hasCart || busy || !payIdle || completed !== null} onClick={() => void abandon()}>
             رها کردن سبد

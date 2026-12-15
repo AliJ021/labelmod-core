@@ -38,6 +38,7 @@ export interface LowStockReady {
 export interface LowStockUnknown { state: "unknown"; reason: string }
 
 export interface DashboardOperations {
+  managerReviews?: { count: number; firstId: string | null };
   businessDate: string; branchId: string;
   shifts: ShiftsReady | Denied;
   cheques: ChequesReady | Denied;

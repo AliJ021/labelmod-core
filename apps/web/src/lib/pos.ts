@@ -108,6 +108,7 @@ export interface Invoice {
   sellerId?: string | null;
   stockHold?: { expiresAt: string | null; reviewAt: string | null } | null;
   reviewReason?: string | null;
+  managerRequestId?: string | null;
   number: string | null;
   branchId: string;
   warehouseId: string;
@@ -710,7 +711,7 @@ export const pos = {
     api.post<SaleReturn>(`/returns/${returnId}/cancel`, {}),
 
   draftPayments: (id: string) => api.get<{ payments: DraftPayment[] }>(`/invoices/${id}/draft-payments`),
-  refundDraft: (id: string, body: { reason: string; confirmed: true; paymentIds: string[]; payoutMethod?: string; refundReference?: string }, key: string) =>
+  refundDraft: (id: string, body: { requestId?: string; reason: string; confirmed: true; paymentIds: string[]; payoutMethod?: string; refundReference?: string }, key: string) =>
     api.post<{ invoice: Invoice; replayed: boolean }>(`/invoices/${id}/refund-draft`, body, { idempotencyKey: key }),
 
   cancel: (invoiceId: string, reason?: string) =>
