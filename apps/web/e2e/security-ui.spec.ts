@@ -39,6 +39,62 @@ for (const action of ["lock", "logout"] as const) {
   });
 }
 
+test("account menu can sign out just this browser", async ({ page, api }) => {
+  await page.goto("/");
+  const scope = await accountScope(page);
+  await scope.getByRole("button", { name: "حساب مدیر آزمایشی" }).click();
+  await scope.getByRole("button", { name: "خروج از این دستگاه", exact: true }).click();
+  await expect(page.getByRole("button", { name: "قفل صفحه" })).toHaveCount(0);
+  expect(api.calls.filter(call => call === "POST /auth/logout")).toHaveLength(1);
+  expect(api.calls).not.toContain("POST /auth/revoke-all");
+});
+
+test("account logout on all devices requires confirmation and a valid server result", async ({ page, api }) => {
+  let attempts = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  api.handlers.set("POST /auth/revoke-all", async route => {
+    attempts++;
+    if (attempts === 1) return route.abort();
+    if (attempts === 2) return route.fulfill({ json: { revoked: 0 } });
+    await pending;
+    await route.fulfill({ json: { revoked: 2 } });
+  });
+  await page.goto("/");
+  const scope = await accountScope(page);
+  const account = scope.getByRole("button", { name: "حساب مدیر آزمایشی" });
+  const choose = async () => {
+    await account.click();
+    await expect(scope.getByRole("button", { name: "خروج از این دستگاه", exact: true })).toBeVisible();
+    await scope.getByRole("button", { name: "خروج از همهٔ دستگاه‌ها", exact: true }).click();
+  };
+  await choose();
+  const dialog = page.getByRole("dialog", { name: "خروج از همهٔ دستگاه‌ها", exact: true });
+  await expect(dialog).toContainText("این دستگاه");
+  await expect(dialog).toContainText("ذخیره‌نشده");
+  await dialog.getByRole("button", { name: "انصراف" }).click();
+  await expect(account).toBeFocused();
+  expect(attempts).toBe(0);
+  await choose();
+  const confirm = dialog.getByRole("button", { name: "تأیید خروج" });
+  for (let i = 0; i < 2; i++) {
+    await confirm.click();
+    await expect(dialog.getByRole("alert")).toContainText("تأیید نشد");
+  }
+  await confirm.click();
+  try {
+    const busy = dialog.getByRole("button", { name: "در حال خروج…" });
+    await expect(busy).toBeDisabled();
+    await busy.click({ force: true });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+  } finally { release(); }
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "قفل صفحه" })).toHaveCount(0);
+  expect(attempts).toBe(3);
+  expect(api.calls).not.toContain("POST /auth/logout");
+});
+
 test("treasury retries use the normalized full payment body as their identity", async ({ page, api }) => {
   api.defaults["GET /treasury/accounts"] = { accounts: [{ id: "a1", name: "بانک آزمایشی", kind: "bank", isActive: true }] };
   const calls: Array<{ key: string | undefined; body: Record<string, unknown> }> = [];

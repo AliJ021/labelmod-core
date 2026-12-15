@@ -6,6 +6,7 @@ import { GlassFilters, Solid } from "./components/Glass.tsx";
 import { TabPanels, useTabsId } from "./components/Tabs.tsx";
 import { HeaderTools } from "./components/HeaderTools.tsx";
 import { Icon } from "./components/Icon.tsx";
+import { Dialog } from "./components/ui/Dialog.tsx";
 import { PasswordDialog } from "./components/PasswordDialog.tsx";
 const Dashboard = lazy(() => import("./screens/Dashboard.tsx").then(m => ({ default: m.Dashboard })));
 import { Login, LockScreen, ReauthPanel } from "./screens/Login.tsx";
@@ -95,6 +96,7 @@ export function App() {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [confirmLogoutAll, setConfirmLogoutAll] = useState(false);
   const [sessionBusy, setSessionBusy] = useState(false);
 
   const [me, setMe] = useState<Me | null>(null);
@@ -154,18 +156,28 @@ export function App() {
     finally { setSessionBusy(false); }
   }
 
-  async function signOut() {
+  async function signOut(scope: "current" | "all" = "current") {
     if (sessionBusy) return;
     setSessionBusy(true); setSessionError(null);
     try {
-      const result = await session.logout();
-      if (result?.ok !== true) throw new Error("logout not confirmed");
+      if (scope === "all") {
+        const result = await session.logoutEverywhere();
+        if (!Number.isSafeInteger(result?.revoked) || result.revoked < 1) throw new Error("revocation not confirmed");
+        setConfirmLogoutAll(false);
+      } else {
+        const result = await session.logout();
+        if (result?.ok !== true) throw new Error("logout not confirmed");
+      }
+      setMore(false);
       forgetLock();
       setLockedUser(null);
       setMe(null);
       toDashboardAfterSessionEnd();
-    } catch { setSessionError("خروج در سرور تأیید نشد. دوباره خروج را بزنید و تا تأیید، دستگاه را ترک نکنید."); }
-    finally { setSessionBusy(false); }
+    } catch {
+      setSessionError(scope === "all"
+        ? "خروج از همهٔ دستگاه‌ها تأیید نشد. اتصال را بررسی کنید و دوباره تلاش کنید."
+        : "خروج در سرور تأیید نشد. دوباره خروج را بزنید و تا تأیید، دستگاه را ترک نکنید.");
+    } finally { setSessionBusy(false); }
   }
 
   /**
@@ -274,6 +286,18 @@ export function App() {
     });
   }
 
+  function requestLogout(scope: "current" | "all") {
+    if (sessionBusy) return;
+    if (scope === "current") return void signOut();
+    setSessionError(null);
+    setConfirmLogoutAll(true);
+  }
+
+  function cancelLogoutAll() {
+    setConfirmLogoutAll(false);
+    setSessionError(null);
+  }
+
   function cycleTheme() {
     const next: Theme =
       theme === "system" ? "light" : theme === "light" ? "dark" : "system";
@@ -296,13 +320,13 @@ export function App() {
       {/* صندوق در گوشی (تصمیم مالک): نوار پایین پنهان است تا سبد و تسویه جا داشته باشند؛ منو از ☰ در دسترس است. */}
       <div className={`app workspace${railed ? " workspace--collapsed" : ""}${more ? " workspace--more" : ""}${keyboard ? " workspace--keyboard" : ""}${compact && zone === "pos" && !uiKit ? " workspace--pos-phone" : ""}`}>
         <a className="skip-content" href="#workspace-content">رفتن به محتوا</a>
-        {sessionError && <p className="solid pos-alert" role="alert">{sessionError}</p>}
+        {!confirmLogoutAll && sessionError && <p className="solid pos-alert" role="alert">{sessionError}</p>}
         <ShellHeader searchKey={`${me?.id}:${me?.elevated}`}
           menu={compact && me ? <button type="button" className="icon-button shell-menu" aria-label="بازکردن منو" title="منو"
             aria-haspopup="dialog" aria-expanded={more} aria-controls="more-sheet" onClick={e => openMore(true, e.currentTarget)}><Icon name="menu" /></button> : null}
           trail={trailItem ? <ShellTrail group={trailItem.group} label={trailItem.label} /> : null} tools={me ? <HeaderTools theme={theme} onTheme={cycleTheme} onLock={() => void lockScreen()} /> : null} />
 
-        <ShellNav top={<><ShellBrand />{me ? <ShellBranch key={me.id} /> : null}</>} bottom={me ? <ShellUser me={me} onPassword={() => setPasswordOpen(true)} onReauth={() => setUpgrading(true)} onLogout={() => void signOut()} /> : null} collapsed={railed} onToggle={toggleNav} id={tabsId} items={navItems} pending={pendingItems} access={access.state} onRetry={access.retry} zone={zone} onZone={switchZone} compact={compact} more={more} onMore={openMore} opener={() => moreOpener.current} />
+        <ShellNav top={<><ShellBrand />{me ? <ShellBranch key={me.id} /> : null}</>} bottom={me ? <ShellUser me={me} onPassword={() => setPasswordOpen(true)} onReauth={() => setUpgrading(true)} onLogout={requestLogout} /> : null} collapsed={railed} onToggle={toggleNav} id={tabsId} items={navItems} pending={pendingItems} access={access.state} onRetry={access.retry} zone={zone} onZone={switchZone} compact={compact} more={more} onMore={openMore} opener={() => moreOpener.current} />
         <main id="workspace-content" tabIndex={-1}>
         {uiKit && UiKit ? <SectionBoundary key="ui-kit"><Suspense fallback={<p className="solid pad" role="status">در حال بارگذاری UI Kit…</p>}><UiKit /></Suspense></SectionBoundary> : null}
         <SectionBoundary key={`${me?.id}:${zone}:${homeVisit}`}>
@@ -345,6 +369,20 @@ export function App() {
           {me && <VisibleExcel zone={zone} title={trailItem?.label ?? "گزارش فروشگاه"} />}
         </main>
 
+        {confirmLogoutAll && me && <Dialog open size="sm" tone="destructive" title="خروج از همهٔ دستگاه‌ها"
+          dismissible={!sessionBusy} initialFocus={dialog => dialog.querySelector("[data-cancel]")}
+          onClose={cancelLogoutAll}
+          description="در این دستگاه و همهٔ دستگاه‌های دیگر از حساب خود خارج می‌شوید. وضعیت شیفت صندوق تغییر نمی‌کند."
+          footer={<>
+            <button type="button" className="btn" data-cancel="" disabled={sessionBusy}
+              onClick={cancelLogoutAll}>انصراف</button>
+            <button type="button" className="btn btn--danger" disabled={sessionBusy} onClick={() => void signOut("all")}>
+              {sessionBusy ? "در حال خروج…" : "تأیید خروج"}
+            </button>
+          </>}>
+          <p>پیش از خروج، فاکتورها و تغییرات ذخیره‌نشده را در همهٔ دستگاه‌ها ذخیره کنید.</p>
+          {sessionError && <p className="auth-error" role="alert">{sessionError}</p>}
+        </Dialog>}
         {passwordOpen && me ? <PasswordDialog name={me.fullName} own onCancel={() => setPasswordOpen(false)} onApply={async (password, currentPassword) => {
           await session.changePassword(currentPassword, password);
           setPasswordOpen(false);
