@@ -992,6 +992,7 @@ describe("گزارش‌ها", { skip }, () => {
       assert.equal(row.onHand, "5.125");
       assert.equal(row.reserved, "1.125");
       assert.equal(row.available, "4.000");
+      assert.equal(row.availabilityReason, "بخشی از موجودی رزرو شده");
       assert.equal(row.totalValue, "2050000", "رزرو ارزش دفتری را کم نمی‌کند");
       assert.equal(row.unitCost, "400000");
       const csv = await get(admin, url+"&format=csv");
@@ -1017,9 +1018,9 @@ describe("گزارش‌ها", { skip }, () => {
       assert.ok(!(await posRows()).includes(id));
       const scoped = url + "&branchId=" + BRANCH;
       const paused = (await get(admin, scoped)).json().rows.find((r: { variationId: string }) => r.variationId === id);
-      assert.deepEqual(paused, { ...row, available: "0.000" });
+      assert.deepEqual(paused, { ...row, available: "0.000", availabilityReason: "فروش این تنوع متوقف است · بخشی از موجودی رزرو شده" });
       const pausedCsv = (await get(admin, scoped + "&format=csv")).body.split("\r\n").find(r => r.includes("RES-REPORT-" + suffix));
-      assert.ok(pausedCsv?.includes("0.000"));
+      assert.ok(pausedCsv?.includes("0.000") && pausedCsv.includes(paused.availabilityReason));
       assert.equal((await status("active", "active")).statusCode, 409);
       const resumed = await status("active", "paused");
       assert.equal(resumed.statusCode, 200, resumed.body);
@@ -1045,6 +1046,7 @@ describe("گزارش‌ها", { skip }, () => {
       assert.equal(nonSellable.onHand, "1.000");
       assert.equal(nonSellable.available, "0.000");
       assert.equal(nonSellable.totalValue, "400000");
+      assert.equal(nonSellable.availabilityReason, { defective: "انبار کالای معیوب", transit: "کالا در راه است", stock: "انبار غیرفعال است" }[kind]);
     }
   });
 });

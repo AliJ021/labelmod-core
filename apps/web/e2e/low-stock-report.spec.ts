@@ -20,7 +20,7 @@ test.describe("گزارش کمبود موجودی", () => {
     expect(calls(api)).toEqual(["GET /reports/low-stock?branchId=b1"]);
     await expect(page.getByRole("tab", { name: "کمبود موجودی" })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("status").filter({ hasText: "۲ مورد" })).toBeVisible();
-    await expect(page.getByText(/به آستانهٔ 2 یا کمتر رسیده؛ ناموجود هم/)).toBeVisible();
+    await expect(page.getByText(/موجودی قابل‌فروش برابر با 2 یا کمتر است/)).toBeVisible();
     for (const header of ["موجودی فیزیکی", "رزروشده", "قابل‌فروش"]) {
       await expect(table.getByRole("columnheader", { name: header, exact: true })).toBeAttached();
     }
@@ -71,7 +71,7 @@ test.describe("گزارش کمبود موجودی", () => {
 
     api.defaults["GET /reports/low-stock"] = { threshold: "2", total: 0, page: 1, pageSize: 2000, pages: 1, truncated: false, rows: [] };
     await page.reload();
-    await expect(page.getByText("موردی به آستانهٔ 2 یا کمتر نرسیده.")).toBeVisible();
+    await expect(page.getByText("در این محدوده موردی با کمبود موجودی پیدا نشد.")).toBeVisible();
     await expect(page.getByRole("link", { name: "دانلود CSV" })).toHaveCount(0);
   });
 });

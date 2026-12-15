@@ -129,6 +129,9 @@ describe("گزارش کمبود موجودی: یک snapshot و صفحه‌بند
     assert.equal(csv.statusCode, 200);
     const lines = csv.body.replace(/^\uFEFF/, "").trim().split(/\r?\n/);
     assert.equal(lines.length, MANY + 1, "CSV کامل: سرآیند + همهٔ موارد همین انبار");
+    assert.equal(a.rows[0].availabilityReason, "قابل‌فروش");
+    assert.ok(lines[0]!.includes("وضعیت فروش و دلیل"));
+    assert.ok(lines[1]!.includes(a.rows[0].availabilityReason));
     assert.doesNotMatch(lines[0]!, /بها|ارزش|cost/i, "بی ستون بها");
     assert.ok(!JSON.stringify(a.rows[0]).match(/cost|value/i), "JSON بی بها");
     assert.equal(await moves(), before, "گزارش چیزی ننوشت");

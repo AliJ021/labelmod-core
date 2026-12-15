@@ -147,8 +147,13 @@ async function readLowStock(db: Db, branchId: string) {
   const threshold = t.rows[0]?.v ?? null;
   if (threshold === null) return { state: "unknown" as const, reason: "آستانهٔ کمبود موجودی تعریف نشده است." };
   // هر انبار فروشِ فعال این شعبه یک ردیف دارد، حتی با شمار صفر؛ صفرِ واقعی از «نخوانده» جداست.
-  const r = await sql<{ id: string; name: string; n: string }>`
-    SELECT w.id::text, w.name, count(l.variation_id)::text AS n
+  // Split the same scoped rows into disjoint buckets before pagination, including empty warehouses.
+  const r = await sql<{ id: string; name: string; n: string; empty: string; negative: string; held: string; low: string }>`
+    SELECT w.id::text, w.name, count(l.variation_id)::text AS n,
+           (count(*) FILTER (WHERE l.on_hand = 0))::text AS empty,
+           (count(*) FILTER (WHERE l.on_hand < 0))::text AS negative,
+           (count(*) FILTER (WHERE l.on_hand > 0 AND l.available = 0))::text AS held,
+           (count(*) FILTER (WHERE l.available > 0))::text AS low
       FROM inventory.warehouse w
       LEFT JOIN inventory.low_stock(${threshold}::numeric) l ON l.warehouse_id = w.id
      WHERE w.branch_id = ${branchId}::uuid AND w.is_active AND w.kind IN ('store', 'stock', 'outlet')
@@ -159,6 +164,12 @@ async function readLowStock(db: Db, branchId: string) {
     state: "ready" as const,
     threshold,
     total: warehouses.reduce((a, w) => a + w.count, 0),
+    breakdown: r.rows.reduce((counts, row) => ({
+      empty: counts.empty + Number(row.empty),
+      negative: counts.negative + Number(row.negative),
+      held: counts.held + Number(row.held),
+      low: counts.low + Number(row.low),
+    }), { empty: 0, negative: 0, held: 0, low: 0 }),
     warehouses,
   };
 }

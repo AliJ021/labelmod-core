@@ -10,7 +10,8 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../lib/api.ts";
-import { formatCount, formatJalali, formatJalaliMoment, formatQty } from "../lib/format.ts";
+import { lowStockSummary } from "../lib/low-stock.ts";
+import { formatCount, formatJalali, formatJalaliMoment } from "../lib/format.ts";
 import {
   chequesNeedAttention, dashboardOperations, DRILL, lowStockLink,
   type ChequeCell, type ChequesReady, type DashboardOperations as Data, type LowStockReady, type LowStockUnknown,
@@ -186,10 +187,9 @@ function LowStock({ data, link }: { data: LowStockReady | LowStockUnknown; link:
       <p className="muted small">{data.reason} این به معنای «کمبودی نیست» نیست.</p>
     </Tile>;
   }
-  const threshold = formatQty(data.threshold);
   const verdict = data.total > 0
-    ? { state: "warning" as const, label: `${formatCount(data.total)} مورد به آستانهٔ ${threshold} یا کمتر رسیده` }
-    : { state: "completed" as const, label: `موردی به آستانهٔ ${threshold} نرسیده` };
+    ? { state: "warning" as const, label: `${formatCount(data.total)} مورد با کمبود موجودی` }
+    : { state: "completed" as const, label: "موردی با کمبود موجودی پیدا نشد" };
   return <Tile title="کمبود موجودی" verdict={verdict} link={data.total > 0 ? link : null} linkLabel="فهرست کمبود موجودی">
     {data.warehouses.length > 0
       ? <dl className="ops-dl">
@@ -199,6 +199,6 @@ function LowStock({ data, link }: { data: LowStockReady | LowStockUnknown; link:
           </div>)}
         </dl>
       : <p className="muted small">این شعبه انبار فروش فعالی ندارد.</p>}
-    <p className="muted small">هر مورد یک تنوع در یک انبار فروش است: قابل‌فروش (موجودی منهای رزرو) به آستانه یا کمتر، ناموجود هم. تنوعی که هرگز به آن انبار نیامده شمرده نمی‌شود. آستانه در تنظیمات انبار عوض می‌شود.</p>
+    <p className="muted small">{lowStockSummary(data)}. هر تنوع فعال با سابقهٔ موجودی در آن انبار یک بار شمرده می‌شود.</p>
   </Tile>;
 }

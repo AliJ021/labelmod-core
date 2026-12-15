@@ -208,6 +208,7 @@ describe("کارهای عملیاتی داشبورد", { skip }, () => {
     assert.equal(body.lowStock.state, "ready");
     assert.equal(body.lowStock.threshold, "2");
     assert.equal(body.lowStock.total, 3);
+    assert.deepEqual(body.lowStock.breakdown, { empty: 1, negative: 0, held: 0, low: 2 });
     // هر انبار فروش فعال یک ردیف، حتی با صفرِ واقعی (آوتلتِ Seed)؛ معیوب ردیف ندارد.
     assert.deepEqual(body.lowStock.warehouses.map((w: { name: string; count: number }) => `${w.name}:${w.count}`),
       ["آوتلت — تک‌سایز حراجی:0", "انبار پشتیبان:1", "قفسه فروشگاه:2"]);
@@ -240,6 +241,34 @@ describe("کارهای عملیاتی داشبورد", { skip }, () => {
     const cash = await loginAs(users.cashier);
     assert.equal((await app.inject({ method: "GET", url: `/reports/low-stock?branchId=${BRANCH}`, ...cash })).statusCode, 403);
     assert.deepEqual(JSON.parse((await get(users.cashier)).body).lowStock, { state: "denied" });
+  });
+
+  test("zero threshold includes both physically empty and fully reserved rows without merging locations", async () => {
+    const auth = await loginAs(users.admin);
+    const reserve = (action: string) => sql`SELECT inventory.web_order_reserve(${ids.admin}::uuid,
+      'zero-threshold-test',${BRANCH}::uuid,'00000000-0000-7000-8000-000000000101',
+      '[{"sku":"OPS-LS-A","qty":"1"}]'::jsonb,${action})`.execute(owner.db);
+    await reserve("reserve");
+    try {
+      await sql`SELECT platform.set_setting('inventory.low_stock_threshold', '0'::jsonb, 'آزمون صفر', ${ids.admin}::uuid)`.execute(owner.db);
+      const dashboard = (await get(users.admin)).json().lowStock;
+      assert.equal(dashboard.total, 2);
+      assert.deepEqual(dashboard.breakdown, { empty: 1, negative: 0, held: 1, low: 0 });
+      const url = `/reports/low-stock?branchId=${BRANCH}`;
+      const report = (await app.inject({ method: "GET", url, ...auth })).json();
+      assert.equal(report.total, dashboard.total);
+      assert.equal(report.threshold, "0");
+      assert.deepEqual(report.rows.map((r: { sku: string; onHand: string; reserved: string; available: string; availabilityReason: string }) =>
+        [r.sku, r.onHand, r.reserved, r.available, r.availabilityReason]), [
+        ["OPS-LS-A", "0.000", "0.000", "0.000", "موجودی فیزیکی صفر است"],
+        ["OPS-LS-A", "1.000", "1.000", "0.000", "تمام موجودی رزرو شده"],
+      ]);
+      const csv = await app.inject({ method: "GET", url: url + "&format=csv", ...auth });
+      for (const row of report.rows) assert.ok(csv.body.includes(row.availabilityReason));
+    } finally {
+      await reserve("release");
+      await sql`SELECT platform.set_setting('inventory.low_stock_threshold', '2'::jsonb, 'برگشت آزمون', ${ids.admin}::uuid)`.execute(owner.db);
+    }
   });
 
   test("کمبود موجودی: آستانهٔ تازه از تنظیم خوانده می‌شود؛ نبودِ آستانه «unknown» است، نه صفر", async () => {

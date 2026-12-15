@@ -95,11 +95,13 @@ test.describe("کارهای عملیاتی داشبورد", () => {
   });
 
   test("low stock: exact count per selling warehouse and a link to the same list for this branch; zero is calm and has no link", async ({ page, api }) => {
-    api.defaults["GET /dashboard/operations"] = opsBody({ lowStock: { state: "ready", threshold: "2", total: 7, warehouses: [
+    api.defaults["GET /dashboard/operations"] = opsBody({ lowStock: { state: "ready", threshold: "2", total: 7, breakdown: { negative: 1, empty: 2, held: 1, low: 3 }, warehouses: [
       { id: "w2", name: "انبار پشتیبان", count: 2 }, { id: "w1", name: "قفسه فروشگاه", count: 5 }] } });
     await page.goto("/?page=dashboard&dashboard.tab=ops");
     const low = tile(page, "کمبود موجودی");
-    await expect(low).toContainText("۷ مورد به آستانهٔ 2 یا کمتر رسیده");
+    await expect(low).toContainText("۷ مورد با کمبود موجودی");
+    await expect(low).toContainText("۱ ردیف با موجودی فیزیکی منفی");
+    await expect(low).toContainText("۳ ردیف با موجودی قابل‌فروش مثبت");
     await expect(low.locator('.ops-verdict [data-state="warning"]')).toHaveCount(1);
     await expect(low.locator(".ops-row").filter({ hasText: "قفسه فروشگاه" })).toContainText("۵ مورد");
     await expect(low.locator(".ops-row").filter({ hasText: "انبار پشتیبان" })).toContainText("۲ مورد");
@@ -108,7 +110,7 @@ test.describe("کارهای عملیاتی داشبورد", () => {
 
     api.defaults["GET /dashboard/operations"] = opsBody();
     await page.reload();
-    await expect(tile(page, "کمبود موجودی")).toContainText("موردی به آستانهٔ 2 نرسیده");
+    await expect(tile(page, "کمبود موجودی")).toContainText("موردی با کمبود موجودی پیدا نشد");
     await expect(tile(page, "کمبود موجودی").getByRole("link")).toHaveCount(0);
   });
 

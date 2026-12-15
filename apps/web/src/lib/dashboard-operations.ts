@@ -30,6 +30,7 @@ export interface ReceivablesReady {
 }
 /** کمبود موجودی (۱۰۴): شمار دقیق سطرهای (تنوع، انبار) در هر انبار فروش فعال شعبه؛ آستانه رشته است. */
 export interface LowStockReady {
+  breakdown?: { empty: number; negative: number; held: number; low: number };
   state: "ready"; threshold: string; total: number;
   warehouses: { id: string; name: string; count: number }[];
 }

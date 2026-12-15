@@ -61,6 +61,7 @@ export interface ProfitRow {
 }
 
 export interface ValuationRow {
+  availabilityReason?: string;
   warehouseId: string;
   warehouseName: string;
   variationId: string;
@@ -77,6 +78,7 @@ export interface ValuationRow {
 
 /** کمبود موجودی (۱۰۴): یک سطر = (تنوع، انبار). تعداد رشته است. */
 export interface LowStockRow {
+  availabilityReason?: string;
   warehouseId: string;
   warehouseName: string;
   variationId: string;

@@ -10,6 +10,7 @@
 import { useCallback } from "react";
 import { api, ApiError } from "../lib/api.ts";
 import { useLatestQuery } from "../lib/use-latest-query.ts";
+import { lowStockSummary } from "../lib/low-stock.ts";
 import { dashboardOperations, DRILL, lowStockLink } from "../lib/dashboard-operations.ts";
 import { navigate } from "../lib/use-url-state.ts";
 import { channelLabel, formatCount } from "../lib/format.ts";
@@ -33,7 +34,7 @@ export function OverviewCards({ branchId, links }: { branchId: string; links: { 
   const o = q.data;
   const cards: Card[] = [];
   if (o.lowStock.state === "ready") cards.push({ key: "low", icon: "box", tone: o.lowStock.total > 0 ? "warn" : "good",
-    title: `${formatCount(o.lowStock.total)} ردیف زیر آستانه`, body: `تنوع و انبار با موجودی کمتر از ${o.lowStock.threshold}`,
+    title: `${formatCount(o.lowStock.total)} ردیف کمبود موجودی`, body: lowStockSummary(o.lowStock),
     href: links.reports ? lowStockLink(branchId) : null });
   else if (o.lowStock.state === "unknown") cards.push({ key: "low", icon: "box", tone: "info", title: "کمبود موجودی نامعلوم", body: o.lowStock.reason, href: null });
   if (o.shifts.state === "ready") cards.push({ key: "shifts", icon: "register", tone: o.shifts.carriedOverCount > 0 ? "warn" : "good",

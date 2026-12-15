@@ -354,7 +354,7 @@ function productColumns(products: readonly Product[]): Column<Product>[] {
         : <span className="cell-inline"><Money rial={BigInt(inv.unitCostMin)} unit={false} /> تا <Money rial={BigInt(inv.unitCostMax)} /></span>;
     } }] : []),
     { key: "status", header: "وضعیت", cell: (p) => p.status === "archived" ? <StatusBadge state="archived" label="بایگانی" />
-      : p.inventory?.lowStock ? <span title={`${formatCount(p.inventory.lowStock)} ردیف تنوع و انبار زیر آستانه`}><StatusBadge state="warning" label="کمبود" /></span>
+      : p.inventory?.lowStock ? <span title={`${formatCount(p.inventory.lowStock)} ردیف تنوع و انبار با موجودی قابل‌فروش برابر یا کمتر از آستانه`}><StatusBadge state="warning" label="کمبود" /></span>
       : p.inventory?.lowStock === 0 ? <StatusBadge state="completed" label="عادی" quiet />
       : <StatusBadge state="active" label="فعال" quiet /> },
   ];
