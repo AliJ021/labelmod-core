@@ -60,7 +60,14 @@ export interface ProfitRow {
   marginPercent: number | null;
 }
 
+export interface ValuationResult {
+  rows: ValuationRow[];
+  total?: number;
+  totals?: { onHand: string; reserved: string; available: string; value: string };
+}
+
 export interface ValuationRow {
+  availabilityReason?: string;
   warehouseId: string;
   warehouseName: string;
   variationId: string;
@@ -77,6 +84,7 @@ export interface ValuationRow {
 
 /** کمبود موجودی (۱۰۴): یک سطر = (تنوع، انبار). تعداد رشته است. */
 export interface LowStockRow {
+  availabilityReason?: string;
   warehouseId: string;
   warehouseName: string;
   variationId: string;
@@ -271,7 +279,7 @@ export const reports = {
     api.get<{ rows: ProfitRow[] }>(`/reports/profit-by-product?${qs(p, { limit })}`, opts),
 
   valuation: (scopeQuery: string, opts?: RequestOptions) =>
-    api.get<{ rows: ValuationRow[] }>(
+    api.get<ValuationResult>(
       `/reports/inventory-valuation${scopeQuery ? `?${scopeQuery}` : ""}`, opts,
     ),
 

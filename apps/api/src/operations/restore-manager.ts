@@ -1,3 +1,4 @@
+import { failureMessage } from "./restore-checks.ts";
 import { randomUUID } from "node:crypto";
 import { BackupStore, type BackupManifest, type RestoreJob, type RestorePhase } from "./backup-store.ts";
 
@@ -8,7 +9,7 @@ export interface RestoreDriver {
   rehearse(job:RestoreJob,backup:BackupManifest):Promise<void>;
   stopWriters():Promise<void>;
   swap(job:RestoreJob):Promise<void>;
-  validatePrimary():Promise<void>;
+  validatePrimary(job:RestoreJob):Promise<void>;
   rollback(job:RestoreJob):Promise<void>;
   startWriters(restored:boolean):Promise<void>;
 }
@@ -30,14 +31,14 @@ export class RestoreManager {
       if(input.confirmedTimestamp!==backup.createdAt) throw new Error("زمان بکاپ با تأیید شما یکسان نیست.");
       await this.driver.compatible(backup);
       // شناسهٔ عملیات تکراری حتی پس از پایان، بازیابی دوم ایجاد نمی‌کند.
-      if((await this.store.jobs()).some(j=>j.id===input.operationId)) throw new Error("این شناسهٔ عملیات قبلاً استفاده شده است؛ تاریخچه را بررسی کنید.");
+      if((await this.store.jobs()).some(j=>j.id.toLowerCase()===input.operationId.toLowerCase())) throw new Error("این شناسهٔ عملیات قبلاً استفاده شده است؛ تاریخچه را بررسی کنید.");
       const now=new Date().toISOString();
-      job={id:input.operationId,backupId:backup.id,actorId:input.actorId,createdAt:now,updatedAt:now,phase:"queued"};
+      job={id:input.operationId.toLowerCase(),backupId:backup.id,actorId:input.actorId,createdAt:now,updatedAt:now,phase:"queued"};
       await this.store.saveJob(job);
       // درخواست HTTP منتظر عملیات طولانی نمی‌ماند؛ قفل تا پایان نگه داشته می‌شود.
       void this.run(job,backup).then(async safe=>{if(safe) await unlock();}).catch(()=>{/* قفل برای بررسی دستی باقی می‌ماند. */});
     } catch(error) {await unlock();throw error;}
-    return job;
+    return { ...job };
   }
   private async run(job:RestoreJob,backup:BackupManifest):Promise<boolean> {
     let writersMayBeStopped=false, swapMayHaveStarted=false, writersMayHaveStarted=false;
@@ -45,24 +46,32 @@ export class RestoreManager {
     try {
       await phase("verifying");await this.store.verify(backup.id);
       await phase("rehearsing");await this.driver.rehearse(job,backup);
+      job.rehearsedAt=new Date().toISOString();
+      job.sourceCompared=!!backup.financialProof;
       await this.driver.compatible(backup);
       await phase("quiescing");writersMayBeStopped=true;await this.driver.stopWriters();
       await phase("safety_backup");
       const safety=await this.driver.backup(randomUUID());await this.store.seal(safety);
       await this.store.verify(safety.id);job.safetyBackupId=safety.id;await this.store.saveJob(job);
       await phase("swapping");swapMayHaveStarted=true;await this.driver.swap(job);
-      await phase("validating");await this.driver.validatePrimary();
+      await phase("validating");await this.driver.validatePrimary(job);
+      job.verifiedAt=new Date().toISOString();
       await phase("resuming");writersMayHaveStarted=true;await this.driver.startWriters(true);
       await phase("completed");return true;
-    } catch {
+    } catch (error) {
       // پیام subprocess ممکن است دادهٔ مالی داشته باشد؛ در وضعیت عمومی نوشته نمی‌شود.
-      job.error="عملیات در مرحلهٔ "+job.phase+" متوقف شد؛ جزئیات فنی نزد مدیر سامانه است.";
+      job.failedAt=job.phase;
+      job.error=failureMessage(job.phase,error);
       if(writersMayHaveStarted) {await phase("manual_recovery");return false;}
       try {
         if(swapMayHaveStarted) await this.driver.rollback(job);
-        if(writersMayBeStopped) await this.driver.startWriters(false);
+        if(writersMayBeStopped) {
+          // A later crash must not trigger another database switch after writers may be active.
+          await phase("resuming");
+          await this.driver.startWriters(false);
+        }
         await phase(swapMayHaveStarted?"rolled_back":"failed");return true;
-      } catch {await phase("manual_recovery");return false;}
+      } catch {job.error+=" بازگشت یا راه‌اندازی نسخهٔ قبلی تأیید نشد.";await phase("manual_recovery");return false;}
     }
   }
 }

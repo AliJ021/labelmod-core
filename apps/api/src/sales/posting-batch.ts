@@ -43,6 +43,9 @@ export class BatchError extends Error {
 }
 
 export interface UnpostedRow {
+  firstDay: string;
+  lastDay: string;
+  review: string | null;
   batchId: string | null;
   batchKind: string | null;
   branchId: string;
@@ -79,6 +82,10 @@ export class PostingBatchService {
         // جاوااسکریپت: تاریخِ دوره، هویت دوره ثبت است و نباید به
         // منطقه زمانی سرور یا رفتار درایور وابسته باشد.
         sql<string>`business_date::text`.as("business_date"),
+        sql<string>`min(platform.business_date(occurred_at))::text`.as("first_day"),
+        sql<string>`max(platform.business_date(occurred_at))::text`.as("last_day"),
+        sql<string | null>`(SELECT s.close_review FROM ledger.posting_batch b
+          JOIN sales.cash_shift s ON s.id=b.shift_id WHERE b.id=batch_id)`.as("review"),
         (eb) => eb.fn.countAll<string>().as("invoice_count"),
         (eb) => eb.fn.sum<string>("payable_amount").as("payable_amount"),
         (eb) => eb.fn.sum<string>("cogs_amount").as("cogs_amount"),
@@ -93,6 +100,9 @@ export class PostingBatchService {
 
     const rows = await q.execute();
     return rows.map((r) => ({
+      firstDay: r.first_day,
+      lastDay: r.last_day,
+      review: r.review,
       batchId: r.batch_id,
       batchKind: r.batch_kind,
       branchId: r.branch_id,
@@ -102,6 +112,21 @@ export class PostingBatchService {
       payableAmount: parseMoney(r.payable_amount ?? "0"),
       cogsAmount: parseMoney(r.cogs_amount ?? "0"),
     }));
+  }
+
+  // Keep the dashboard summary small. Fetch only the requested scoped page.
+  async pendingInvoices(branchIds: string[] | "all", batch: string, page: number) {
+    let q = this.#db.selectFrom("sales.unposted_revenue")
+      .select(["number", sql<string>`platform.business_date(occurred_at)::text`.as("day"),
+        sql<string>`payable_amount::text`.as("amount")])
+      .where("batch_id", "=", batch)
+      .orderBy("occurred_at").orderBy("invoice_id").limit(51).offset(page * 50);
+    if (branchIds !== "all") {
+      if (!branchIds.length) return { invoices: [], more: false };
+      q = q.where("branch_id", "in", branchIds);
+    }
+    const rows = await q.execute();
+    return { invoices: rows.slice(0, 50), more: rows.length > 50 };
   }
 
   /**
@@ -200,6 +225,9 @@ function formatDate(d: Date | string): string {
 
 export function unpostedToJson(rows: UnpostedRow[]) {
   return rows.map((r) => ({
+    firstDay: r.firstDay,
+    lastDay: r.lastDay,
+    review: r.review,
     batchId: r.batchId,
     batchKind: r.batchKind,
     branchId: r.branchId,

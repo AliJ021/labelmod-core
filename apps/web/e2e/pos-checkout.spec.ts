@@ -517,6 +517,47 @@ test("proforma load failure allows safe retry and an empty draft stays disabled"
   expect(api.calls.filter(call => call.endsWith("/proforma-print"))).toHaveLength(1);
 });
 
+test("checkout hold conflict stops the cashier before collecting money", async ({page, api}) => {
+  const s = pos(api);
+  Object.assign(s.invoice, {stockHold:null});
+  api.handlers.set(`POST /invoices/${INV}/checkout-hold`, route => route.fulfill({
+    status:409, json:{error:{code:"rule_violation",message:"موجودی قابل فروش کافی نیست."}},
+  }));
+  await open(page);
+  await pick(page,"نقدی");
+  await expect(page.getByText("موجودی قابل فروش کافی نیست.", {exact:false}).first()).toBeVisible();
+  await expect(row(page,"نقدی")).toHaveCount(0);
+  expect(s.posted).toHaveLength(0);
+});
+
+test("checkout hold protects the last item and a paid reminder never releases it", async ({page, api}) => {
+  const s = pos(api);
+  Object.assign(s.invoice, {stockHold:null});
+  const requests: unknown[] = [];
+  api.handlers.set(`POST /invoices/${INV}/checkout-hold`, async route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    const stockHold = {expiresAt:body.minutes === undefined ? new Date(Date.now()+600000).toISOString() : null,
+      reviewAt:body.minutes ? new Date(Date.now()-1000).toISOString() : null};
+    Object.assign(s.invoice, {stockHold:{expiresAt:null, reviewAt:null}});
+    await route.fulfill({ json:{stockHold} });
+  });
+  await open(page);
+  await pick(page,"نقدی");
+  await expect(page.getByText(/رزرو پیش از دریافت/)).toBeVisible();
+  expect(requests).toEqual([{}]);
+  expect(s.posted).toHaveLength(0);
+  await page.getByLabel("مبلغ (تومان)",{exact:true}).fill("10000");
+  await receive(page,"نقدی").click();
+  const choice = page.getByLabel(/رزرو پس از دریافت بخشی/);
+  await choice.selectOption("30");
+  await expect(page.getByText(/زمان پیگیری رسیده/)).toBeVisible();
+  await choice.selectOption("manual");
+  await expect(choice).toHaveValue("manual");
+  expect(requests).toEqual([{}, {minutes:30}, {minutes:null}]);
+  expect(s.posted).toHaveLength(1);
+});
+
 test("cash sale: confirm dialog, one finalize under double click, persistent success with change, print and next sale", async ({ page, api }) => {
   const s = pos(api);
   await open(page);

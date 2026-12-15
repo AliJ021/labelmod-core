@@ -162,6 +162,11 @@
 .tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .task { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); padding-block: var(--s-3); border-block-end: var(--border-w) solid var(--rule); min-inline-size: 0; }
 .task:last-child { border-block-end: 0; }
+.task > .pending-details { flex: 1 0 100%; min-inline-size: 0; max-inline-size: 100%; }
+.task > .pending-details > summary { cursor: pointer; padding-block: var(--s-2); }
+.pending-invoices { overflow: auto; max-block-size: min(45vh, 24rem); }
+.pending-invoices table { inline-size: 100%; }
+.pending-invoices td, .pending-invoices th { text-align: start; white-space: nowrap; padding: var(--s-2); }
 .task-label { flex: 1 1 14rem; min-inline-size: 0; overflow-wrap: anywhere; }
 .task-detail { flex: 0 0 auto; }
 .task-cause { display: block; margin-block-start: 2px; font-size: var(--text-xs); color: var(--ink-2); }
@@ -552,6 +557,9 @@
 .ops-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-1); }
 .ops-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-2); }
 .ops-flag { font-size: var(--text-xs); font-weight: 600; padding-inline: var(--s-1); border: var(--border-w) solid var(--rule-2); border-radius: var(--r-xs); }
+.stock-sku { min-block-size: 44px; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+.stock-details { display: grid; gap: var(--s-3); overflow-wrap: anywhere; }
+.stock-details p { margin: 0; padding: var(--s-2); background: var(--neutral-soft); border-radius: var(--s-2); }
 .ops-dl { margin: 0; display: flex; flex-direction: column; gap: var(--s-1); }
 .ops-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s-1) var(--s-3); }
 .ops-row dt { color: var(--ink-2); font-size: var(--text-sm); }
@@ -582,6 +590,10 @@
 }
 .ui-table--stack > tbody > .ui-table-detail > td::before { content: none; }
 
+.stock-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--s-3); margin-block: var(--s-3); }
+.stock-controls > *, .stock-controls :is(input, select) { min-inline-size: 0; max-inline-size: 100%; }
+.stock-pages { justify-content: space-between; margin-block-end: var(--s-2); }
+.stock-pages, .stock-pages nav { flex-wrap: wrap; }
 .stock-mobile-totals { display: none; }
 @media (min-width: 641px) {
   .stock-valuation > .table-scroll > table > tfoot { position: sticky; inset-block-end: 0; z-index: 1; }
@@ -593,3 +605,22 @@
   .stock-mobile-totals dt { font-size: var(--text-xs); color: var(--ink-2); }
   .stock-mobile-totals dd { margin: 0; overflow-wrap: anywhere; }
 }
+
+.credit-settlement {
+  margin: 0;
+  min-inline-size: 0;
+  border: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.credit-settlement legend { font-weight: 700; margin-block-end: var(--s-2); }
+.credit-settlement .row { flex-wrap: wrap; gap: var(--s-2); }
+.credit-settlement label, .credit-settlement select, .credit-settlement input { min-inline-size: 0; max-inline-size: 100%; }
+.credit-settlement input[type="checkbox"] { inline-size: 1.25rem; block-size: 1.25rem; flex: none; }
+.bank-match, .bank-match article, .bank-match .stack { min-inline-size: 0; overflow-wrap: anywhere; }
+.bank-match .row { flex-wrap: wrap; gap: var(--s-2); }
+.deposit-values { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap: var(--s-3); }
+.deposit-values dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.deposit-form { min-inline-size: 0; margin: 0; border: 0; padding: 0; max-inline-size: 36rem; }
+.deposit-form legend { font-weight: 700; margin-block-end: var(--s-3); }
+.deposit-form input[type="checkbox"] { inline-size: 1.25rem; block-size: 1.25rem; flex: none; }

@@ -11,6 +11,13 @@ import type { DailyBucket } from "../src/lib/pos";
 
 const panel = (page: Page) => page.locator(".today [role=tabpanel]");
 const grain = (page: Page, name: string) => panel(page).getByRole("radio", { name, exact: true });
+async function chooseGrain(page: Page, name: string) {
+  // The label's caption is the pointer target. Keep asserting the native radio state.
+  await panel(page).locator("label.segmented-option").filter({
+    has: page.getByRole("radio", { name, exact: true }),
+  }).click();
+  await expect(grain(page, name)).toBeChecked();
+}
 const trendCalls = (api: MockApi) => api.calls.filter(c => c.startsWith("GET /reports/daily/trend"));
 const boundsOf = (call: string) => decodeURIComponent(new URL(call.replace(/^GET /, "http://x")).searchParams.get("bounds") ?? "").split(",");
 
@@ -55,14 +62,14 @@ test.describe("روند داشبورد", () => {
     await page.goto("/");
     await expect(grain(page, "تا این لحظه")).toBeChecked();
     await expect(panel(page).getByRole("figure", { name: "فروش تجمعی امروز (تومان)" })).toBeVisible();
-    await grain(page, "هر ساعت").check();
+    await chooseGrain(page, "هر ساعت");
     const hourly = panel(page).getByRole("figure", { name: "فروش هر ساعت (تومان)" });
     // پیش‌فرض فقط شاخص انتخاب‌شده (بازطراحی مصوب مالک)؛ مقایسه صریح است.
     await expect(hourly.locator(".line-chart-line")).toHaveCount(1);
     await expect(hourly.locator('g[data-series="sales"] .line-chart-line')).toHaveCount(1);
     expect(trendCalls(api), "nothing fetched before a choice").toHaveLength(0);
 
-    await grain(page, "روزانه").check();
+    await chooseGrain(page, "روزانه");
     await expect(panel(page).getByRole("heading", { name: "روند فروش روزانه" })).toBeVisible();
     const daily = panel(page).getByRole("figure", { name: "فروش هر روز (تومان)" });
     await expect(daily).toBeVisible();
@@ -78,7 +85,7 @@ test.describe("روند داشبورد", () => {
     // یک نقطهٔ ناقص برای هر خطِ نشان‌داده؛ پیش‌فرض فقط شاخص انتخاب‌شده.
     await expect(daily.locator(".line-chart-dot.is-partial")).toHaveCount(1);
 
-    await grain(page, "ماهانه").check();
+    await chooseGrain(page, "ماهانه");
     const monthly = panel(page).getByRole("figure", { name: "فروش هر ماه (تومان)" });
     await expect(monthly).toBeVisible();
     const monthBounds = boundsOf(trendCalls(api)[1]!);
@@ -93,10 +100,10 @@ test.describe("روند داشبورد", () => {
     // KPI tab and grain are independent; switching back never refetches.
     await page.getByRole("tab", { name: "وجه دریافتی", exact: true }).click();
     await expect(panel(page).getByRole("heading", { name: "روند وجه دریافتی ماهانه" })).toBeVisible();
-    await grain(page, "روزانه").check();
-    await grain(page, "هر ساعت").check();
+    await chooseGrain(page, "روزانه");
+    await chooseGrain(page, "هر ساعت");
     await expect(panel(page).getByRole("figure", { name: "وجه دریافتی هر ساعت (تومان)" })).toBeVisible();
-    await grain(page, "تا این لحظه").check();
+    await chooseGrain(page, "تا این لحظه");
     await expect(panel(page).getByRole("figure", { name: "وجه دریافتی تجمعی امروز (تومان)" })).toBeVisible();
     expect(trendCalls(api), "hourly views share the one hourly answer").toHaveLength(2);
   });
@@ -107,7 +114,7 @@ test.describe("روند داشبورد", () => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto("/");
       for (const g of ["روزانه", "ماهانه", "هر ساعت", "تا این لحظه"]) {
-        await grain(page, g).check();
+        await chooseGrain(page, g);
         const chart = panel(page).getByRole("figure");
         await expect(chart).toBeVisible();
         await fontsReady(page);
@@ -132,7 +139,7 @@ test.describe("روند داشبورد", () => {
     const cumulative = panel(page).getByRole("figure", { name: "فروش تجمعی امروز (تومان)" });
     await expect(cumulative.locator("table tbody tr").filter({ hasText: "ساعت ۱۹" })).toContainText("هنوز نرسیده");
     await expect(cumulative.locator('g[data-series="sales"] .line-chart-dot')).toHaveCount(11);
-    await grain(page, "هر ساعت").check();
+    await chooseGrain(page, "هر ساعت");
     const chart = panel(page).getByRole("figure", { name: "فروش هر ساعت (تومان)" });
     await expect(chart).toContainText("ساعت ۱۸ هنوز تمام نشده");
     await expect(chart).toContainText("۴ ساعت بعدی هنوز نرسیده");
@@ -149,11 +156,11 @@ test.describe("روند داشبورد", () => {
     });
     await page.goto("/");
     await expect(panel(page).getByRole("figure")).toBeVisible();
-    await grain(page, "روزانه").check();
+    await chooseGrain(page, "روزانه");
     await expect(panel(page).getByText("روند روزانه برای این نقش در دسترس نیست.")).toBeVisible();
     await expect(panel(page)).toContainText("روند ساعتی امروز در دسترس است");
     expect(trendCalls(api), "explicit deny sends nothing").toHaveLength(0);
-    await grain(page, "هر ساعت").check();
+    await chooseGrain(page, "هر ساعت");
     await expect(panel(page).getByRole("figure", { name: "فروش هر ساعت (تومان)" })).toBeVisible();
 
     api.handlers.delete("GET /auth/can");
@@ -163,16 +170,16 @@ test.describe("روند داشبورد", () => {
       else await route.fulfill({ json: bucketsFor((url.searchParams.get("bounds") ?? "").split(",")) });
     });
     await page.reload();
-    await grain(page, "ماهانه").check();
+    await chooseGrain(page, "ماهانه");
     await expect(panel(page).getByText("روند ماهانه برای این نقش در دسترس نیست.")).toBeVisible();
     status = 500;
-    await grain(page, "روزانه").check();
+    await chooseGrain(page, "روزانه");
     await expect(panel(page).getByText("روند روزانه خوانده نشد.")).toBeVisible();
     await expect(panel(page)).toContainText("req-42");
     await expect(panel(page).getByRole("figure")).toHaveCount(0);
     status = 200;
-    await grain(page, "هر ساعت").check();
-    await grain(page, "روزانه").check();
+    await chooseGrain(page, "هر ساعت");
+    await chooseGrain(page, "روزانه");
     // روز بی رویداد «خالی» است: متن خاص روزانه، نه خط صفر.
     await expect(panel(page).getByText("در ۳۰ روز اخیر فروشی ثبت نشده است.", { exact: true })).toBeVisible();
   });
@@ -181,7 +188,7 @@ test.describe("روند داشبورد", () => {
 test.describe("بررسی نمودار و مقایسه", () => {
   test("compare-all is explicit: three lines with distinct colours AND dash patterns; off again shows only the selected metric", async ({ page }) => {
     await page.goto("/");
-    await grain(page, "هر ساعت").check();
+    await chooseGrain(page, "هر ساعت");
     const chart = panel(page).getByRole("figure", { name: "فروش هر ساعت (تومان)" });
     await expect(chart.locator(".line-chart-line")).toHaveCount(1);
     const compare = panel(page).getByRole("checkbox", { name: "مقایسهٔ هر سه شاخص" });
@@ -201,7 +208,7 @@ test.describe("بررسی نمودار و مقایسه", () => {
 
   test("keyboard and touch inspection: one Tab stop, axis-direction arrows/Home/End move the readout; tap picks the nearest point; table can be shown", async ({ page }) => {
     await page.goto("/");
-    await grain(page, "هر ساعت").check();
+    await chooseGrain(page, "هر ساعت");
     // کلیک روی گزینه نشانگر موس را بالای نمودار جا می‌گذارد؛ WebKit پس از اسکرولِ فوکوس یک mousemove
     // مصنوعی می‌فرستد و انتخاب با هاور (رفتار درست نمودار) کلید Home را می‌پوشاند. موس از نمودار بیرون می‌رود
     // تا این آزمون فقط کیبورد را بسنجد؛ لمس و کلیک پایین‌تر جدا سنجیده می‌شوند (webkit-*-768، run 42259777992).
@@ -246,7 +253,7 @@ test.describe("بررسی نمودار و مقایسه", () => {
   test("axis has a unit and round ticks that include zero; negative profit stays below zero, not clamped", async ({ page }) => {
     await page.goto("/");
     await page.getByRole("tab", { name: "سود", exact: true }).click();
-    await grain(page, "هر ساعت").check();
+    await chooseGrain(page, "هر ساعت");
     const chart = panel(page).getByRole("figure", { name: "سود هر ساعت (تومان)" });
     await expect(chart.locator(".line-chart-unit")).toHaveText("تومان");
     const ys = await chart.locator(".line-chart-y").allTextContents();
@@ -263,13 +270,13 @@ test.describe("بررسی نمودار و مقایسه", () => {
     // نمای ساعتی (طرح ۱۰) ردیف جدا ندارد: توضیح کارت خودش «امروز» را می‌گوید.
     await expect(scope).toHaveCount(0);
     await expect(panel(page).locator(".section-description")).toContainText("امروز");
-    await grain(page, "هر ساعت").check();
+    await chooseGrain(page, "هر ساعت");
     await expect(scope).toHaveCount(0);
     await expect(panel(page).locator(".section-description")).toContainText("امروز");
-    await grain(page, "روزانه").check();
+    await chooseGrain(page, "روزانه");
     await expect(scope).toContainText("کارت‌های بالا: فقط امروز");
     await expect(scope).toContainText("۳۰ روز اخیر");
-    await grain(page, "ماهانه").check();
+    await chooseGrain(page, "ماهانه");
     await expect(scope).toContainText("۱۲ ماه شمسی اخیر");
   });
 });
@@ -349,9 +356,9 @@ test.describe("«تا این لحظه» و دیروز تا همین لحظه (ط
 test.describe("پیگیری ثبت حسابداری فروش", () => {
   const row = { branchId: "b1", invoiceCount: 12, payableAmount: "12340000", cogsAmount: "9000000" };
   const section = (page: Page) => page.getByRole("region", { name: "پیگیری ثبت حسابداری فروش" });
-  const summary = (page: Page) => section(page).locator("summary");
+  const summary = (page: Page) => section(page).locator(":scope > details > summary");
   async function expand(page: Page) {
-    const d = section(page).locator("details");
+    const d = section(page).locator(":scope > details");
     await expect(d, "بسته به‌طور پیش‌فرض").not.toHaveAttribute("open", "");
     await summary(page).click();
     await expect(d).toHaveAttribute("open", "");

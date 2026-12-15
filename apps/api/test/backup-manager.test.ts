@@ -6,7 +6,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BackupStore, hashFile, terminalPhase, type RestoreJob } from "../src/operations/backup-store.ts";
 import { RestoreManager, type RestoreDriver } from "../src/operations/restore-manager.ts";
-import { recoverAbandonedBackupLock } from "../src/operations/recover-restore.ts";
+import { compareProof, failureMessage, type FinancialProof } from "../src/operations/restore-checks.ts";
+import { recoverAbandonedBackupLock, recoverInterruptedRestore } from "../src/operations/recover-restore.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 
@@ -38,6 +39,74 @@ async function finished(store:BackupStore,id:string) {
   for(let n=0;n<200;n++) {const job=await store.job(id);if(terminalPhase(job.phase))return job;await new Promise(r=>setTimeout(r,10));}
   throw new Error("operation did not finish");
 }
+
+test("a polling reader keeps the old checkpoint while a reopened store finds only the latest committed phase",async()=>{
+  const f=await fixture();
+  try {
+    const now=new Date().toISOString();
+    const job:RestoreJob={id:randomUUID(),backupId:f.backup.id,actorId:randomUUID(),phase:"queued",createdAt:now,updatedAt:now};
+    const old=f.store.file(job.id,"job");
+    await writeFile(old,JSON.stringify(job));
+    await writeFile(old+".99.tmp","incomplete");
+    for(let i=0;i<12;i++) await f.store.saveJob({...job,phase:"rehearsing",updatedAt:new Date(Date.now()+i).toISOString()});
+    const reopened=new BackupStore(f.store.root,"test-instance","a".repeat(64));
+    await reopened.saveJob({...job,phase:"completed"});
+    assert.equal(JSON.parse(await readFile(old,"utf8")).phase,"queued");
+    assert.equal((await reopened.job(job.id)).phase,"completed");
+    assert.deepEqual((await reopened.jobs()).map(j=>j.phase),["completed"]);
+  }finally{await f.cleanup();}
+});
+
+test("checkpoint publication failure never reaches swap or discloses filesystem details",async()=>{
+  const f=await fixture();
+  try {
+    const write=f.store.saveJob.bind(f.store);
+    f.store.saveJob=async job=>{
+      if(job.phase==="swapping")throw Object.assign(new Error("private diagnostic"),{code:"ENOSPC"});
+      await write(job);
+    };
+    const job=await finished(f.store,(await f.start()).id);
+    assert.equal(job.phase,"failed");
+    assert.equal(job.failedAt,"swapping");
+    assert.match(job.error!,/فضای ذخیره/);
+    assert.ok(!f.events.includes("swap")&&f.events.includes("start-original"));
+    assert.doesNotMatch(JSON.stringify(job),/private diagnostic/);
+  }finally{await f.cleanup();}
+});
+
+test("only one recovery is allowed and an uncertain writer restart cannot be rolled back",async()=>{
+  const f=await fixture();
+  try {
+    const now=new Date().toISOString();
+    const job:RestoreJob={id:randomUUID(),backupId:f.backup.id,actorId:randomUUID(),phase:"validating",createdAt:now,updatedAt:now};
+    await f.store.saveJob(job);
+    let signal!:()=>void,release!:()=>void;
+    const entered=new Promise<void>(r=>{signal=r;});
+    const held=new Promise<void>(r=>{release=r;});
+    f.driver.stopWriters=async()=>{signal();await held;};
+    const recovery=recoverInterruptedRestore(f.store,f.driver,job.id);
+    await entered;
+    try {
+      await assert.rejects(recoverInterruptedRestore(f.store,f.driver,job.id),{code:"EEXIST"});
+      await assert.rejects(f.manager.createBackup(),/بازیابی/);
+    } finally {release();}
+    assert.equal((await recovery).phase,"rolled_back");
+    assert.deepEqual(f.events,["rollback","start-original"]);
+    await f.store.saveJob({...job,phase:"resuming"});
+    await assert.rejects(recoverInterruptedRestore(f.store,f.driver,job.id),/مرحله/);
+    assert.deepEqual(f.events,["rollback","start-original"]);
+  }finally{await f.cleanup();}
+});
+
+test("each financial group must match independently and failures disclose only the category",()=>{
+  const proof:FinancialProof={invoices:"a",stock:"b",accounts:"c",ledger:"d"};
+  compareProof(proof,{...proof});
+  assert.throws(()=>compareProof({...proof,version:2},proof),/نسخه/);
+  for(const [key,label] of Object.entries({invoices:/فاکتور/,stock:/موجودی/,accounts:/حساب/,ledger:/اسناد/})) {
+    assert.throws(()=>compareProof(proof,{...proof,[key]:"changed"}),label);
+  }
+  assert.doesNotMatch(failureMessage("validating",new Error("private diagnostic")),/private diagnostic/);
+});
 
 test("trusted backup detects corruption, forged metadata, wrong instance and traversal",async()=>{
   const f=await fixture();try {

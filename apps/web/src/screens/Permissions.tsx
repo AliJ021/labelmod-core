@@ -177,8 +177,7 @@ export function Permissions() {
                     {r.allowed ? <StatusBadge state="completed" label="مجاز" /> : <StatusBadge state="cancelled" label="ممنوع" />}
                     {/* سقف تهی «بی‌سقف» است، نه «نامعلوم»؛ پس Money فقط برای مقدار واقعی. */}
                     <span className="muted small perm-caps">
-                      {r.maxPercent === null ? "بی‌سقف درصدی" : `تا ${formatCount(r.maxPercent)}٪`}
-                      {" · "}
+                      {operation !== "sale.refund_draft" && <>{r.maxPercent === null ? "بی‌سقف درصدی" : `تا ${formatCount(r.maxPercent)}٪`} · </>}
                       {r.maxAmount === null ? "بی‌سقف مبلغی" : <>تا <Money rial={r.maxAmount} /></>}
                     </span>
                     <Button variant="quiet" onClick={() => setEditing(key(r))} disabled={busy}
@@ -249,9 +248,9 @@ function RuleForm(props: {
     <form className="perm-form settings-form" onSubmit={submit} aria-label={`ویرایش مجوز ${r.roleName}`}>
       <span className="perm-role">{r.roleName}</span>
       <Switch label="اجازهٔ این نقش" checked={allowed} onChange={setAllowed} stateLabels={["مجاز", "ممنوع"]} />
-      <Field label="سقف درصدی" optional hint="خالی یعنی بی‌سقف؛ صفر یعنی هیچ درصدی مجاز نیست.">
+      {r.operation !== "sale.refund_draft" && <Field label="سقف درصدی" optional hint="خالی یعنی بی‌سقف؛ صفر یعنی هیچ درصدی مجاز نیست.">
         <input className="num" type="text" inputMode="decimal" value={percent} onChange={(e) => setPercent(e.target.value)} />
-      </Field>
+      </Field>}
       <Field label="سقف مبلغی (تومان)" optional hint="خالی یعنی بی‌سقف؛ صفر یعنی هیچ مبلغی مجاز نیست.">
         <AmountInput className="num" type="text" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
       </Field>

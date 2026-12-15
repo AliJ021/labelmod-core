@@ -1,5 +1,6 @@
+import { CustomerReceipts } from "../components/CreditSettlement.tsx";
 import { AmountInput } from "../components/ui/AmountInput.tsx";
-import { routeUrl } from "../lib/navigation.ts";
+import { routeUrl, type NavAccess } from "../lib/navigation.ts";
 import { useUrlState, useUrlTab } from "../lib/use-url-state.ts";
 
 const PURPOSES = ["supplier_payment", "customer_receipt", "expense", "capital", "transfer"] as const;
@@ -38,6 +39,7 @@ import { formatQty } from "../lib/format.ts";
  */
 import { useCallback, useEffect, useState } from "react";
 import { Solid } from "../components/Glass.tsx";
+import { BankDeposits } from "../components/BankDeposits.tsx";
 import { TreasuryBalances } from "../components/TreasuryBalances.tsx";
 import { TreasuryDesk, TreasuryTerminals } from "../components/TreasuryDesk.tsx";
 import { ApiError } from "../lib/api.ts";
@@ -72,9 +74,10 @@ const TABS = [
   { key: "cash", label: "حرکت پول" },
   { key: "cheques", label: "چک‌ها" },
   { key: "due", label: "سررسیدها" },
+  { key: "deposits", label: "تطبیق واریزی بانک" },
 ] as const;
 /** آیکون تزئینی زبانه‌ها (طرح ۱۰). */
-const TAB_ITEMS = TABS.map(t => ({ ...t, icon: <Icon name={t.key === "cash" ? "wallet" : t.key === "cheques" ? "doc" : "calendar"} size="sm" /> }));
+const TAB_ITEMS = TABS.map(t => ({ ...t, icon: <Icon name={t.key === "cash" || t.key === "deposits" ? "wallet" : t.key === "cheques" ? "doc" : "calendar"} size="sm" /> }));
 
 
 function message(err: unknown): string {
@@ -113,7 +116,8 @@ function Urgency({ level }: { level: string }) {
   );
 }
 
-export function Treasury() {
+export function Treasury({ access }: { access: NavAccess }) {
+  const matchReceipts = access.verdicts.get("customer.manage") === "allow" && access.verdicts.get("report.view") === "allow";
   const tabsId = useTabsId();
   const [tab, setTab] = useUrlTab("treasury.tab", TABS, "cash");
 
@@ -122,7 +126,7 @@ export function Treasury() {
       <TabList hrefFor={key => routeUrl("treasury", key)} id={tabsId} items={TAB_ITEMS} value={tab} onChange={setTab} label="بخش‌های خزانه" />
       <TabPanels id={tabsId} items={TABS} value={tab} className="stack section-stack">
 
-      {tab === "cash" ? <CashMoves /> : tab === "cheques" ? <Cheques /> : <DueList />}
+      {tab === "cash" ? <CashMoves matchReceipts={matchReceipts} /> : tab === "cheques" ? <Cheques /> : tab === "deposits" ? <BankDeposits /> : <DueList />}
       </TabPanels>
     </div>
   );
@@ -130,10 +134,11 @@ export function Treasury() {
 
 // ── حرکت پول ─────────────────────────────────────────────────────────
 
-function CashMoves() {
+function CashMoves({matchReceipts}: {matchReceipts:boolean}) {
   const [accounts, setAccounts] = useState<TreasuryAccount[]>([]);
   const [expenses, setExpenses] = useState<ExpenseAccount[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [branch, setBranch] = useState<Branch | null>(null);
   const [rows, setRows] = useState<TreasuryTransaction[] | null>(null);
   /** پس از هر حرکت تازه، کشوها و حرکت‌های امروز دوباره از سرور خوانده می‌شوند. */
@@ -163,6 +168,7 @@ function CashMoves() {
     try {
       const [a, b] = await Promise.all([treasury.accounts(), pos.branches()]);
       setAccounts(a.accounts);
+      setBranches(b.branches);
       setBranch(b.branches[0] ?? null);
       setRows((await treasury.transactions()).transactions);
       setError(null);
@@ -202,7 +208,7 @@ function CashMoves() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!ready || busy || rial === null || branch === null) return;
+    if ((matchReceipts && purpose === "customer_receipt") || !ready || busy || rial === null || branch === null) return;
     setBusy(true);
     setError(null);
     const body: Parameters<typeof treasury.createTransaction>[0] = {
@@ -252,7 +258,7 @@ function CashMoves() {
           <span className="dot dot--crit" aria-hidden="true">●</span> {error}
         </p>
       ) : null}
-      <TreasuryBalances />
+      <TreasuryBalances key={deskVersion} />
       <TreasuryDesk branchId={branch?.id ?? null} version={deskVersion} />
       {note !== null ? (
         <p className="solid pos-alert" role="status">
@@ -286,6 +292,17 @@ function CashMoves() {
             </select>
           </label>
 
+          {matchReceipts && purpose === "customer_receipt" ? (
+            branches.length > 0 && <CustomerReceipts branches={branches} onDone={text => {
+              setNote(text);
+              setDeskVersion(v => v + 1);
+              void load();
+            }} />
+          ) : <>
+          {purpose === "customer_receipt" && <label>شناسه مشتری
+            <input value={partyId} onChange={e=>setPartyId(e.target.value)} />
+            <small>فقط ثبت دریافت تازه. برای اتصال به فاکتور، دسترسی گزارش و پروندهٔ مشتری لازم است.</small>
+          </label>}
           <div className="row" style={{ gap: "var(--s-2)", flexWrap: "wrap" }}>
             {needsFrom ? (
               <label style={{ flex: 1, minWidth: "12rem" }}>
@@ -351,21 +368,6 @@ function CashMoves() {
             </label>
           ) : null}
 
-          {purpose === "customer_receipt" ? (
-            <label>
-              <span>شناسه مشتری</span>
-              <input
-                type="text"
-                value={partyId}
-                onChange={(e) => setPartyId(e.target.value)}
-                placeholder="شناسه مشتری"
-              />
-              <small className="muted">
-                تا صفحه مشتریان ساخته شود، شناسه دستی وارد می‌شود.
-              </small>
-            </label>
-          ) : null}
-
           <div className="row" style={{ gap: "var(--s-2)", flexWrap: "wrap" }}>
             <label style={{ flex: 1, minWidth: "10rem" }}>
               <span>مبلغ (تومان)</span>
@@ -403,6 +405,7 @@ function CashMoves() {
           <button type="submit" className="btn btn--primary" disabled={!ready || busy}>
             {busy ? "در حال ثبت…" : "ثبت و ارسال به دفتر"}
           </button>
+          </>}
         </form> : null}
 
         {rows === null ? (

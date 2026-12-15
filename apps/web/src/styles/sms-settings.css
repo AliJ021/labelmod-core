@@ -1,0 +1,61 @@
+.sms-center {
+  display: grid;
+  gap: var(--s-4);
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+  padding-block-end: 6rem;
+  overflow-wrap: anywhere;
+}
+.sms-center :is(h2,h3,p) { margin: 0; }
+.sms-top,.sms-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+.sms-top { justify-content: space-between; padding-inline-start: var(--s-3); border-inline-start: 4px solid var(--brand); }
+.sms-top h2 { font-size: 1.24rem; }
+.sms-center small,.sms-record span { color: var(--ink-3); line-height: 1.9; }
+.sms-center .sms-warn { color: var(--warn); }
+.sms-center .sms-ready { color: var(--good); }
+.sms-nav,.sms-grid { display: grid; gap: var(--s-2); grid-template-columns: repeat(2,minmax(0,1fr)); }
+.sms-nav button,.sms-route {
+  font: inherit;
+  color: var(--ink);
+  text-align: center;
+  min-height: 46px;
+  padding: var(--s-2);
+  background: var(--surface-solid);
+  border: 1px solid var(--rule-2);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.sms-nav button { font-size: .88rem; font-weight: 650; }
+.sms-center button:hover:not(:disabled) { border-color: var(--accent); }
+.sms-nav [aria-pressed=true] {
+  background: color-mix(in srgb,var(--brand) 14%,var(--surface-solid));
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.sms-grid { grid-template-columns: minmax(0,1fr); gap: var(--s-3); }
+.sms-route { display: grid; gap: var(--s-1); text-align: start; padding: var(--s-3); align-content: space-between; }
+.sms-route span { font-size: .95rem; line-height: 1.9; font-weight: 650; }
+.sms-center .sms-rows[hidden],.sms-center .sms-rows > [hidden] { display: none; }
+.sms-center .sms-rows .set-row { grid-template-columns: minmax(0,1fr); }
+.sms-editor,.sms-editor fieldset,.sms-editor label,.sms-record { display: grid; gap: var(--s-3); min-width: 0; }
+.sms-editor fieldset { border: 0; padding: 0; margin: 0; }
+.sms-editor legend { padding: 0; margin-block-end: var(--s-2); }
+.sms-editor label { gap: var(--s-1); }
+.sms-editor :is(input:not([type=checkbox]),textarea,select) { width: 100%; min-width: 0; min-height: 48px; }
+.sms-editor textarea { min-height: 8rem; resize: vertical; }
+.sms-editor .sms-check { display: flex; gap: var(--s-2); align-items: center; min-height: 44px; }
+.sms-editor [type=checkbox] { width: 22px; height: 22px; flex: none; }
+.sms-preview,.sms-record { background:var(--surface-solid-2); border-radius: 12px; padding:var(--s-3); white-space: pre-line; }
+.sms-center .btn { white-space: normal; max-width: 100%; min-height: 46px; }
+.sms-feedback { scroll-margin-block: 8rem; }
+.sms-feedback:empty { display: none; }
+.sms-feedback:not(:empty) { border-inline-start: 3px solid var(--accent); padding-inline: var(--s-3); }
+@container (min-width: 490px) {
+  .sms-nav { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .sms-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container (min-width: 790px) {
+  .sms-center .sms-rows .set-row { grid-template-columns: minmax(12rem, 1fr) minmax(0, 2fr); }
+  .sms-nav { grid-template-columns: repeat(6,minmax(0,1fr)); }
+  .sms-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}

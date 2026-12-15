@@ -34,7 +34,7 @@ import { readPendingScan, retainClosedShiftScans, appendScans, bindScanCart, cle
  * **هر عمل کاربر یک کلید Idempotency دارد** که روی Retry ثابت می‌ماند
  * و برای عمل بعدی تازه می‌شود — `lib/action-key.ts`.
  */
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CameraScan } from "../components/CameraScan.tsx";
 import { PosProductPicker } from "../components/PosProductPicker.tsx";
 import { PaymentBreakdown } from "../components/PaymentBreakdown.tsx";
@@ -402,11 +402,12 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const [note, setNote] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [draftRefund, setDraftRefund] = useState<{ invoiceId: string; payments: DraftPayment[] } | null>(null);
+  const [draftRefund, setDraftRefund] = useState<{ invoiceId: string; originalOnly:boolean; payments: DraftPayment[] } | null>(null);
   const [cartDiscountFor, setCartDiscountFor] = useState<string | null>(null);
   const [discounting, setDiscounting] = useState<string | null>(null);
   const [pricing, setPricing] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [managerReason, setManagerReason] = useState<string | null>(null);
   const toolsTrigger = useRef<HTMLButtonElement>(null);
   const [camera, setCamera] = useState(false);
   /** شماره مشتری؛ اختیاری یا الزامی طبق تنظیم جاری صندوق. */
@@ -530,8 +531,8 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     return () => { active = false; };
   }, [branchId, instagram, actorId, shiftReadVersion]);
 
-  // Another device can close the drawer while this page is in the background.
-  useEffect(() => {
+  // Subscribe before the first visible frame so a resume cannot miss the shift recheck.
+  useLayoutEffect(() => {
     if (instagram || shiftRead?.branchId !== branchId || shiftRead.failed || working || proformaPrinting ||
         scanStorageError || paymentStoreError || payPhase.kind !== "idle" || completed) return;
     const deadline = shift?.saleCutoffAt ? Date.parse(shift.saleCutoffAt) : NaN;
@@ -611,6 +612,11 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
       try {
         const inv = await pos.invoice(target);
         if (!active) return;
+        if (inv.status === "draft" && inv.reviewReason && !held) {
+          forgetCart();
+          setNote(inv.managerRequestId ? "پیش‌نویس قبلی منتظر تصمیم مدیر است." : "پیش‌نویس معلق را از فهرست فاکتورها ادامه دهید.");
+          return;
+        }
         if (inv.status === "draft" && inv.createdBy === actorId && belongs(inv, shift) && inv.branchId === shift.branchId && shift.userId === actorId && shift.status === "open") {
           restored = inv;
           setInvoice(inv);
@@ -1372,6 +1378,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
 
   /** «فروش بعدی» — تنها جایی که صفحهٔ «ثبت شد» برداشته و سبد تازه می‌شود. */
   const nextSale = () => {
+    setDraftRefund(null);
     dropCart();
     setCompleted(null);
     setInvoice(null);
@@ -1412,8 +1419,13 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         await pos.cancel(invoice.id, "رها شد");
       } catch (err) {
         if (!(err instanceof ApiError) || err.code !== "invoice_has_payment") throw err;
-        const { payments } = await pos.draftPayments(invoice.id);
-        setDraftRefund({ invoiceId: invoice.id, payments:payments.filter(p=>!["failed","reversed"].includes(p.status)) });
+        const { payments, originalOnly } = await pos.draftPayments(invoice.id).catch((error:unknown) => {
+          if (error instanceof ApiError && error.status===403) {
+            throw new Error("مجوز یا سقف بازپرداخت کافی نیست. از ابزارهای فروش، «انتظار برای تصمیم مدیر» را انتخاب کنید.");
+          }
+          throw error;
+        });
+        setDraftRefund({ invoiceId: invoice.id, originalOnly, payments:payments.filter(p=>!["failed","reversed"].includes(p.status)) });
         return;
       }
       dropCart();
@@ -1423,13 +1435,12 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     });
 
   const confirmDraftRefund = (reason: string, refundReference: string, payoutMethod: string) => guarded(async () => {
-    if (!draftRefund) return;
-    const body = { reason, ...(payoutMethod && {payoutMethod}), confirmed: true as const, paymentIds: draftRefund.payments.map((p) => p.id),
+    if (!draftRefund || invoice?.id !== draftRefund.invoiceId) return;
+    const body = { reason, ...(payoutMethod && {payoutMethod}), paymentIds: draftRefund.payments.map((p) => p.id),
       ...(refundReference.trim() ? { refundReference: refundReference.trim() } : {}) };
     await keys.current.run(`refund-draft:${draftRefund.invoiceId}:${JSON.stringify(body)}`, (key) =>
       pos.refundDraft(draftRefund.invoiceId, body, key));
-    setDraftRefund(null);
-    dropCart(); setInvoice(null); setReceived(0n); scans.current.reset();
+    nextSale();
     setNote("برگشت پرداخت پیش‌نویس ثبت و سبد لغو شد.");
   });
 
@@ -1468,6 +1479,20 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
 
   // ── نماها ─────────────────────────────────────────────────────────
 
+  const hold = invoice?.stockHold;
+  const [holdClock, setHoldClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hold?.expiresAt && !hold?.reviewAt) return;
+    const refresh = () => setHoldClock(Date.now());
+    refresh();
+    const due = Date.parse(hold.expiresAt ?? hold.reviewAt ?? "");
+    const timer = window.setTimeout(refresh, Math.max(0, Math.min(2147483647, due - Date.now() + 10)));
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [hold?.expiresAt, hold?.reviewAt]);
   if (!ready) return <Solid className="pad">در حال بارگذاری…</Solid>;
 
   if (branches.length === 0) {
@@ -1507,9 +1532,27 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const counts = cartCounts(lines);
   const countLabel = `${formatCount(counts.lines)} ردیف · ${formatCount(counts.units)} عدد`;
   const totals = checkoutTotals(invoice, received);
+  const expired = !!hold?.expiresAt && Date.parse(hold.expiresAt) <= holdClock && received === 0n;
+  const updateHold = (minutes?: number | null) => guarded(async () => {
+    if (!invoice) throw new Error("سبد در دسترس نیست.");
+    const { stockHold } = await pos.checkoutHold(invoice.id, minutes);
+    setInvoice(current => current?.id === invoice.id ? { ...current, stockHold } : current);
+  });
   const layout = paymentLayout(methods, { hasCustomer: (invoice?.customerId ?? null) !== null, instagram });
   const hasCart = invoice !== null && lines.length > 0;
   const payIdle = payPhase.kind === "idle";
+  async function suspendDraft(mode: "temporary" | "manager") {
+    const reason = mode === "manager" ? managerReason?.trim() : "تعلیق در صندوق";
+    if (!invoice || !reason || completed || !payIdle || busy) return;
+    await guarded(async () => {
+      const result = await api.patch<{held:boolean}>(`/invoices/${invoice.id}/review`, {hold:true, mode, reason});
+      if (result?.held !== true) throw new Error("تعلیق تأیید نشد. وضعیت پیش‌نویس را بررسی کنید.");
+      setManagerReason(null);
+      nextSale();
+      setNote(mode === "manager" ? "پیش‌نویس برای مدیر فرستاده شد. تا تصمیم مدیر امکان ادامهٔ فروش نیست."
+        : "پیش‌نویس معلق شد؛ از فهرست فاکتورها می‌توانید آن را ادامه دهید.");
+    });
+  }
   // پیش‌فاکتور فقط برای سبد حضوری است (سرور `channel = pos` می‌خواهد).
   const canPrintProforma = !instagram && hasCart && invoice.status === "draft" && !busy && payIdle && completed === null;
   async function printProforma() {
@@ -1596,20 +1639,29 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
             <Icon name="print" size="sm" />{proformaPrinting ? "در حال آماده‌سازی پیش‌فاکتور…" : "چاپ پیش‌فاکتور"}
           </button>}
           <button type="button" className="tool" ref={toolsTrigger} aria-haspopup="dialog" aria-expanded={toolsOpen} onClick={() => setToolsOpen(true)}>ابزارهای فروش</button>
+          <Dialog open={managerReason !== null} onClose={() => setManagerReason(null)} dismissible={!busy}
+            title="انتظار برای تصمیم مدیر" returnFocus={() => toolsTrigger.current}
+            description="فقط مدیر مجاز می‌تواند ادامهٔ این فروش را تأیید کند. پرداخت و رزرو فعلی حفظ می‌شوند."
+            footer={<>
+              <button type="button" className="btn" disabled={busy} onClick={() => setManagerReason(null)}>انصراف</button>
+              <button type="button" className="btn btn--primary" disabled={busy || !managerReason?.trim() || !payIdle}
+                onClick={() => void suspendDraft("manager")}>{busy ? "در حال ارسال…" : "ارسال برای مدیر"}</button>
+            </>}>
+            <label className="stack">دلیل ارجاع
+              <input maxLength={200} disabled={busy} value={managerReason ?? ""} onChange={e => setManagerReason(e.target.value)} />
+            </label>
+            {managerReason !== null && error && <p role="alert">{error}</p>}
+          </Dialog>
           <Dialog open={toolsOpen} onClose={() => setToolsOpen(false)} title="ابزارهای فروش" variant="sheet" returnFocus={() => toolsTrigger.current}>
           <div className="pos-tools-list" onClick={e => {
             if ((e.target as HTMLElement).closest("button:enabled, a")) setToolsOpen(false);
           }}>
           {/* بی دسترسی به فهرست فاکتور، پیش‌نویس کنارگذاشته راه برگشتی ندارد؛ پس فقط «رها کردن». */}
           {browseInvoices ? <>
-          <button type="button" className="tool" disabled={busy || !invoice || completed !== null || !payIdle} onClick={() => {
-            if (!invoice || busy) return;
-            void guarded(async () => {
-              await api.patch(`/invoices/${invoice.id}/review`, {hold:true,reason:"تعلیق در صندوق"});
-              dropCart(); setInvoice(null); setReceived(0n); scans.current.reset();
-              setNote("پیش‌نویس معلق شد؛ از فهرست فاکتورها می‌توانید آن را ادامه دهید.");
-            });
-          }}>تعلیق پیش‌نویس و فروش جدید</button>
+          <button type="button" className="tool" disabled={busy || !invoice || completed !== null || !payIdle}
+            onClick={() => void suspendDraft("temporary")}>تعلیق پیش‌نویس و فروش جدید</button>
+          <button type="button" className="tool" disabled={busy || !invoice || completed !== null || !payIdle}
+            onClick={() => { setError(null); setManagerReason(""); }}>انتظار برای تصمیم مدیر</button>
           </> : null}
           <button type="button" className="tool" disabled={!hasCart || busy || !payIdle || completed !== null} onClick={() => void abandon()}>
             رها کردن سبد
@@ -1688,7 +1740,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         <CameraScan onCode={(code) => void addByBarcode(code)} onClose={() => setCamera(false)} />
       ) : null}
 
-      {draftRefund ? <DraftRefundPanel payments={draftRefund.payments} busy={busy}
+      {draftRefund && invoice?.id===draftRefund.invoiceId ? <DraftRefundPanel key={draftRefund.invoiceId} originalOnly={draftRefund.originalOnly} payments={draftRefund.payments} busy={busy}
         onCancel={() => setDraftRefund(null)} onConfirm={(reason, ref, payout) => void confirmDraftRefund(reason, ref, payout)} /> : null}
       {closing ? (
         <CloseShiftPanel
@@ -1822,9 +1874,32 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
           </div>
           <div className="pay-body">
           {invoice && received > 0n ? <PaymentBreakdown invoiceId={invoice.id} received={received} /> : null}
-          <PaymentSelector layout={layout} remaining={totals.remaining} received={received} phase={payPhase}
+          {hold?.expiresAt && received === 0n && payIdle ? <div role="status">
+            {expired ? <>مهلت رزرو تمام شد. پیش از دریافت وجه، موجودی را بررسی کنید.
+              <button type="button" className="btn" disabled={busy} onClick={() => void updateHold()}>بررسی دوباره و رزرو</button></>
+              : <>رزرو پیش از دریافت تا {new Date(hold.expiresAt).toLocaleTimeString("fa-IR", {timeZone:"Asia/Tehran"})}</>}
+          </div> : null}
+          {invoice && invoice.stockHold !== undefined && received > 0n && totals.remaining > 0n ? (
+            <div className="checkout-reminder">
+              <label>رزرو پس از دریافت بخشی از مبلغ
+                <select value={hold?.reviewAt ? "saved" : "manual"} disabled={busy || !payIdle}
+                  onChange={e => void updateHold(e.target.value === "manual" ? null : Number(e.target.value))}>
+                  {hold?.reviewAt ? <option value="saved" disabled>یادآوری {new Date(hold.reviewAt).toLocaleString("fa-IR", { timeZone:"Asia/Tehran" })}</option> : null}
+                  <option value="manual">تا تعیین تکلیف، بدون یادآوری</option>
+                  <option value="30">یادآوری ۳۰ دقیقه دیگر</option>
+                  <option value="120">یادآوری ۲ ساعت دیگر</option>
+                  <option value="1440">یادآوری ۲۴ ساعت دیگر</option>
+                </select>
+              </label>
+              <small role="status">{hold?.reviewAt && Date.parse(hold.reviewAt) <= holdClock ? "زمان پیگیری رسیده است. " : ""}
+                {hold ? "کالا با رسیدن موعد آزاد نمی‌شود." : "این پرداخت قدیمی رزرو ندارد."}</small>
+              {!hold ? <button type="button" className="btn" disabled={busy || !payIdle} onClick={() => void updateHold(null)}>بررسی و رزرو تا تعیین تکلیف</button> : null}
+            </div>
+          ) : null}
+          <PaymentSelector key={invoice?.id} layout={layout}
+            {...(invoice && invoice.stockHold !== undefined ? { onPrepare: () => updateHold() } : {})} remaining={totals.remaining} received={received} phase={payPhase}
             {...(instagram && branchId ? { cashBranchId: branchId } : {})}
-            disabled={!hasCart || busy || customerGate} onPay={takePayment} onCheck={() => void checkPayment()}
+            disabled={!hasCart || busy || customerGate || expired} onPay={takePayment} onCheck={() => void checkPayment()}
             onRetry={retryPayment} onAbandon={() => void abandonPayment()} />
           </div>
           {hasCart ? <label className="receipt-auto"><input type="checkbox" checked={printOnComplete} disabled={busy || !payIdle}

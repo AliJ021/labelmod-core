@@ -19,6 +19,7 @@
  * دسترسی دارد و نباید بداند؛ همان جدایی که در `treasury-routes.ts` هست.
  */
 import { sql } from "kysely";
+import { availabilityReason } from "./stock-availability.ts";
 import type { Db } from "../db/client.ts";
 
 /** یک بازه تاریخ — همیشه شامل هر دو سر. */
@@ -106,6 +107,7 @@ export interface ProfitRow {
 }
 
 export interface LowStockRow {
+  availabilityReason: string;
   warehouseId: string;
   warehouseName: string;
   variationId: string;
@@ -135,6 +137,7 @@ export interface LowStockResult {
 }
 
 export interface ValuationRow {
+  availabilityReason: string;
   warehouseId: string;
   warehouseName: string;
   variationId: string;
@@ -460,32 +463,50 @@ export class ReportService {
       pageSize: q.pageSize,
       pages: q.pageSize === null ? 1 : Math.max(1, Math.ceil(total / q.pageSize)),
       truncated: total > x.rows.length,
-      rows: x.rows.map(y => ({ ...y, color: y.color ?? "", size: y.size ?? "" })),
+      rows: x.rows.map(y => ({ ...y, color: y.color ?? "", size: y.size ?? "", availabilityReason: availabilityReason(y.onHand, y.reserved) })),
     };
   }
 
-  async valuation(warehouseId?: string, branchId?: string): Promise<ValuationRow[]> {
+  async valuation(q: {
+    warehouseId?: string | undefined;
+    branchId?: string | undefined;
+    search: string;
+    state: "all" | "zero" | "negative" | "paused" | "reserved";
+    sort: "name" | "qtyAsc" | "qtyDesc" | "valueAsc" | "valueDesc" | "availableAsc" | "availableDesc";
+    page: number;
+    pageSize: number | null;
+  }) {
+    const { warehouseId, branchId, page, pageSize } = q;
+    const state = {
+      all: sql`(b.on_hand<>0 OR b.total_value<>0 OR b.reserved<>0)`,
+      zero: sql`b.on_hand=0`,
+      negative: sql`b.on_hand<0`,
+      paused: sql`v.status='paused'`,
+      reserved: sql`b.reserved>0`,
+    }[q.state];
+    const primary = {
+      name: sql`warehouse_name, product_name, color, size`,
+      qtyAsc: sql`f.on_hand ASC`, qtyDesc: sql`f.on_hand DESC`,
+      availableAsc: sql`f.available ASC`, availableDesc: sql`f.available DESC`,
+      valueAsc: sql`f.total_value ASC`, valueDesc: sql`f.total_value DESC`,
+    }[q.sort];
+    const order = sql`${primary}, warehouse_id, variation_id`;
+    const needle = q.search.replace(/[۰-۹٠-٩]/g, digit => String(digit.charCodeAt(0) % 16));
+    const search = q.search ? sql`AND (
+      strpos(lower(translate(p.name_internal, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك', '01234567890123456789یک')),
+             lower(translate(${needle}, 'يك', 'یک'))) > 0 OR
+      strpos(lower(p.code), lower(${needle})) > 0 OR
+      strpos(lower(v.sku), lower(${needle})) > 0 OR
+      strpos(lower(v.barcode), lower(${needle})) > 0)` : sql``;
     // رزرو فقط ظرفیت فروش را کم می‌کند؛ بهای واحد و ارزش همچنان از موجودی فیزیکی‌اند.
     // برخلاف گزارش قدیمی، ردیفِ صرفاً رزروشده هم باید برای رسیدگی دیده شود.
-    const r = await sql<{
-      warehouse_id: string;
-      warehouse_name: string;
-      variation_id: string;
-      sku: string;
-      product_name: string;
-      color: string;
-      size: string;
-      on_hand: string;
-      reserved: string;
-      available: string;
-      total_value: string;
-      unit_cost: string | null;
-    }>`SELECT w.id AS warehouse_id, w.name AS warehouse_name, v.id AS variation_id,
+    const filtered = sql`SELECT w.id AS warehouse_id, w.name AS warehouse_name, v.id AS variation_id,
               v.sku, p.name_internal AS product_name, v.color, v.size,
-              b.on_hand::text, b.reserved::text,
+              p.status AS product_status, v.status AS variation_status, w.is_active AS warehouse_active, w.kind AS warehouse_kind,
+              b.on_hand, b.reserved,
               (CASE WHEN p.status='active' AND v.status='active' AND w.is_active AND w.kind IN ('store','stock','outlet')
-                THEN greatest(b.on_hand-b.reserved,0) ELSE 0 END)::platform.qty::text AS available,
-              b.total_value::text,
+                THEN greatest(b.on_hand-b.reserved,0) ELSE 0 END)::platform.qty AS available,
+              b.total_value,
               (CASE WHEN b.on_hand>0 THEN round(b.total_value/b.on_hand) ELSE NULL END)::text AS unit_cost
          FROM inventory.stock_balance b
          JOIN inventory.warehouse w ON w.id=b.warehouse_id
@@ -493,10 +514,33 @@ export class ReportService {
          JOIN catalog.product p ON p.id=v.product_id
         WHERE (${warehouseId ?? null}::uuid IS NULL OR b.warehouse_id=${warehouseId ?? null}::uuid)
           AND (${branchId ?? null}::uuid IS NULL OR w.branch_id=${branchId ?? null}::uuid)
-          AND (b.on_hand<>0 OR b.total_value<>0 OR b.reserved<>0)
-        ORDER BY w.name,p.name_internal,v.color,v.size`
-      .execute(this.#db);
-    return r.rows.map((x) => ({
+          AND ${state} ${search}`;
+    // Keep numbers numeric for sorting, but encode quantities and money as exact strings.
+    const fields = sql`warehouse_id, warehouse_name, variation_id, sku, product_name, color, size,
+      product_status, variation_status, warehouse_active, warehouse_kind,
+      f.on_hand::text, f.reserved::text, f.available::text, f.total_value::text, unit_cost`;
+    // The total survives an out-of-range page. CSV and legacy requests skip the aggregate.
+    const statement = pageSize === null
+      ? sql`SELECT ${fields} FROM (${filtered}) f ORDER BY ${order}`
+      : sql`WITH matched AS MATERIALIZED (${filtered}),
+          summary AS (
+            SELECT count(*) AS hits, coalesce(sum(on_hand),0)::text AS physical,
+                   coalesce(sum(reserved),0)::text AS held, coalesce(sum(available),0)::text AS sellable,
+                   coalesce(sum(total_value),0)::text AS worth FROM matched
+          )
+          SELECT summary.*, ${fields} FROM summary
+          LEFT JOIN (SELECT * FROM matched f ORDER BY ${order}
+                     LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}) f ON true
+          ORDER BY ${order}`;
+    const r = await sql<{
+      hits: string; physical: string; held: string; sellable: string; worth: string;
+      warehouse_id: string; warehouse_name: string; variation_id: string;
+      sku: string; product_name: string; color: string; size: string;
+      on_hand: string; reserved: string; available: string;
+      product_status: string; variation_status: string; warehouse_active: boolean; warehouse_kind: string;
+      total_value: string; unit_cost: string | null;
+    }>`${statement}`.execute(this.#db);
+    const rows: ValuationRow[] = r.rows.filter(x => x.variation_id !== null).map((x) => ({
       warehouseId: x.warehouse_id,
       warehouseName: x.warehouse_name,
       variationId: x.variation_id,
@@ -507,9 +551,14 @@ export class ReportService {
       onHand: x.on_hand,
       reserved: x.reserved,
       available: x.available,
+      availabilityReason: availabilityReason(x.on_hand, x.reserved, x),
       totalValue: x.total_value,
       unitCost: x.unit_cost,
     }));
+    if (pageSize === null) return { rows };
+    const t = r.rows[0]!;
+    return { rows, total: Number(t.hits), page, pageSize,
+      totals: { onHand: t.physical, reserved: t.held, available: t.sellable, value: t.worth } };
   }
 
   async movements(input: {

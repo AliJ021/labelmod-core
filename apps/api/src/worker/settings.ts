@@ -10,6 +10,7 @@
  *
  * هزینه‌اش یک SELECT کوچک در هر چند ثانیه است. ارزشش را دارد.
  */
+import { smsDigits } from "./sms.ts";
 import { sql } from "kysely";
 import type { Db } from "../db/client.ts";
 
@@ -65,7 +66,7 @@ export async function readNotifySettings(db: Db): Promise<NotifySettings> {
   return {
     smsEnabled: bool("notify.sms_enabled", false),
     provider: text("notify.sms_provider") || "log",
-    sender: text("notify.sms_sender"),
+    sender: smsDigits(text("notify.sms_sender")),
     invoiceSms: bool("notify.invoice_sms", false),
     customerReceiptsEnabled: bool("notify.customer_receipts", true),
     chequeDueSms: bool("notify.cheque_due_sms", false),

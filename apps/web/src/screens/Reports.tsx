@@ -27,11 +27,13 @@ import { JalaliInput } from "../components/ui/JalaliInput.tsx";
  * نداشتی»؛ «—» یعنی «اجازه دیدنش را نداری». یکی‌کردنشان یعنی سرپرست
  * فکر کند فروشگاه ضرر کرده.
  */
+import { Dialog } from "../components/ui/Dialog.tsx";
+import { lowStockCondition } from "../lib/low-stock.ts";
 import { valuationTotals } from "../lib/valuation-totals.ts";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { parseExportCsv } from "../lib/sheet-export.ts";
 import { ManagerOverview } from "../components/ManagerOverview.tsx";
-import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useState, type FormEvent, type ReactNode } from "react";
 import { SnappayReport } from "../components/SnappayReport.tsx";
 import { StaffSales } from "../components/StaffSales.tsx";
 import { TabList, TabPanels, useTabsId } from "../components/Tabs.tsx";
@@ -56,7 +58,7 @@ import { useLatestQuery } from "../lib/use-latest-query.ts";
 import { ApiError } from "../lib/api.ts";
 import { parseRial } from "../lib/money.ts";
 import { normalizeDigits } from "../lib/settings-value.ts";
-import { channelLabel, formatCount, formatHour, formatJalali, formatJalaliMoment, formatMoney, formatQty } from "../lib/format.ts";
+import { channelLabel, formatCount, formatHour, formatJalali, formatJalaliMoment, formatMoney } from "../lib/format.ts";
 import { jalaliInputOf, parseJalaliDate, periodLabel, readJalaliPeriod } from "../lib/report-filters.ts";
 import { pos, type Branch, type Warehouse } from "../lib/pos.ts";
 import {
@@ -82,6 +84,7 @@ import {
   type ShiftRow,
   type TrialRow,
   type ValuationRow,
+  type ValuationResult,
 } from "../lib/reports.ts";
 import { previousPeriod } from "../lib/jalali-period.ts";
 
@@ -275,12 +278,12 @@ export function Reports() {
  * سه حالتی که اگر یکی‌شان جا بیفتد، جدول خالی «داده نیست» و «خطا خورد»
  * را یکی نشان می‌دهد — و کاربر گزارش غلط را باور می‌کند.
  */
-function useReport<T>(key: readonly unknown[], load: (signal: AbortSignal) => Promise<T[]>, enabled = true) {
+function useReport<T>(key: readonly unknown[], load: (signal: AbortSignal) => Promise<T[]>, enabled = true, delay = 0) {
   const [version, setVersion] = useState(0);
   const id = JSON.stringify(key);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- هویت پرس‌وجو همان `key` صریح است
   const run = useCallback(load, [id]);
-  const q = useLatestQuery({ key: id, version, load: run, enabled });
+  const q = useLatestQuery({ key: id, version, load: run, enabled, delay });
   return {
     rows: q.data,
     error: q.error === null ? null : loadError(q.error),
@@ -562,6 +565,41 @@ function ProfitReport({ period }: { period: Period }) {
 
 // ── موجودی و کاردکس ──────────────────────────────────────────────────
 
+type StockLine = ValuationRow | LowStockRow;
+
+// Keep one dialog per report. A changed scope or refreshed result invalidates the selection.
+function useStockDetails<T extends StockLine>(rows: readonly T[] | null | undefined) {
+  const [picked, setPicked] = useState<T | null>(null);
+  const row = picked && rows?.includes(picked) ? picked : null;
+  const columns: Column<T>[] = [
+    { key: "warehouse", header: "انبار", cell: r => r.warehouseName },
+    { key: "product", header: "کالا", cell: r => <>{r.productName}
+      <span className="cell-sub">{r.color} · <bdi>{r.size}</bdi></span>
+      {r.availabilityReason && <span className="cell-sub">{r.availabilityReason}</span>}</> },
+    { key: "sku", header: "SKU", cell: r => <button type="button" className="stock-sku" aria-haspopup="dialog"
+      aria-label={`مشخصات ${r.sku} در ${r.warehouseName}`} onClick={() => setPicked(r)}><Ltr>{r.sku}</Ltr></button> },
+    { key: "onHand", header: "موجودی فیزیکی", numeric: true, cell: r => <Qty value={r.onHand} /> },
+    { key: "reserved", header: "رزروشده", numeric: true, cell: r => <Qty value={r.reserved} /> },
+    { key: "available", header: "قابل‌فروش", numeric: true, cell: r => <Qty value={r.available} /> },
+  ];
+  const dialog = <Dialog open={row !== null} onClose={() => setPicked(null)} title="مشخصات تنوع" size="sm">
+    {row && <div className="stock-details">
+      <strong>{row.productName}</strong>
+      <dl className="ops-dl">
+        <div className="ops-row"><dt>کد تنوع</dt><dd><Ltr>{row.sku}</Ltr></dd></div>
+        <div className="ops-row"><dt>رنگ</dt><dd>{row.color || "—"}</dd></div>
+        <div className="ops-row"><dt>سایز</dt><dd><bdi>{row.size || "—"}</bdi></dd></div>
+        <div className="ops-row"><dt>انبار</dt><dd>{row.warehouseName}</dd></div>
+        <div className="ops-row"><dt>موجودی فیزیکی</dt><dd><Qty value={row.onHand} /></dd></div>
+        <div className="ops-row"><dt>رزروشده</dt><dd><Qty value={row.reserved} /></dd></div>
+        <div className="ops-row"><dt>قابل‌فروش</dt><dd><Qty value={row.available} /></dd></div>
+      </dl>
+      <p>{row.availabilityReason || "دلیل در این نسخه از گزارش موجود نیست."}</p>
+    </div>}
+  </Dialog>;
+  return { columns, dialog };
+}
+
 function StockReport({ period, periodIssue, branches, allBranches, filters }: {
   period: Period; periodIssue: string | null; branches: Branch[]; allBranches: boolean; filters: PeriodFilters;
 }) {
@@ -570,56 +608,139 @@ function StockReport({ period, periodIssue, branches, allBranches, filters }: {
   const [warehouseRaw, setWarehouse] = useUrlState("reports.warehouse");
   // انباری که در نشانی مانده ولی در دامنهٔ این کاربر نیست، پذیرفته نمی‌شود.
   const warehouseId = warehouses.some(w => w.id === warehouseRaw) ? warehouseRaw : fallback;
-  const [picked, setPicked] = useState<ValuationRow | null>(null);
-  const inline = useInlineDetail(picked && [picked.warehouseId, picked.variationId].join("-"));
-
   const scope = new URLSearchParams();
   if (period.branchId) scope.set("branchId", period.branchId);
   if (warehouseId) scope.set("warehouseId", warehouseId);
   const scopeQuery = scope.toString();
-  const query = useReport<ValuationRow>([scopeQuery, allBranches], async signal => {
-    if (!allBranches && warehouseId === "") return [];
-    return (await reports.valuation(scopeQuery, { signal })).rows;
-  });
-
-  const columns: Column<ValuationRow>[] = [
-    { key: "warehouse", header: "انبار", cell: r => r.warehouseName },
-    { key: "product", header: "کالا", cell: r => <>{r.productName}<span className="cell-sub">{r.color} · {r.size}</span></> },
-    { key: "sku", header: "SKU", cell: r => <Ltr>{r.sku}</Ltr> },
-    { key: "onHand", header: "موجودی فیزیکی", numeric: true, cell: r => <Qty value={r.onHand} /> },
-    { key: "reserved", header: "رزروشده", numeric: true, cell: r => <Qty value={r.reserved} /> },
-    { key: "available", header: "قابل‌فروش", numeric: true, cell: r => <Qty value={r.available} /> },
-    { key: "unitCost", header: "بهای واحد", numeric: true, cell: r => <Money rial={r.unitCost} unit={false} exact /> },
-    { key: "value", header: "ارزش", numeric: true, cell: r => <Money rial={r.totalValue} unit={false} exact /> },
-  ];
-
   const extra = warehouses.length > 0 ? <Field label="انبار">
-    <select value={warehouseId} onChange={e => { setWarehouse(e.target.value === fallback ? "" : e.target.value); setPicked(null); }}>
+    <select value={warehouseId} onChange={e => setWarehouse(e.target.value === fallback ? "" : e.target.value)}>
       {allBranches ? <option value="">همه انبارها</option> : null}
       {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
     </select>
   </Field> : null;
-
   return <>
     <ReportFilters filters={filters} extra={extra} />
-    <ReportSection title="موجودی و ارزش دفتری" query={query}
-      empty={allBranches || warehouseId ? "موجودی فیزیکی، رزرو، قابل‌فروش و ارزش موجودی در این محدوده همگی صفر هستند." : "انباری در دسترس نیست."}
-      description={`${TOMAN} رزرو سفارش، موجودی قابل‌فروش را کم می‌کند؛ خروج فیزیکی و اثر مالی هنگام ثبت قطعی فروش انجام می‌شود. موجودی انبار معیوب، در راه یا غیرفعال قابل‌فروش نیست. «کاردکس» گردش همان کالا را در بازهٔ انتخابی زیر همین جدول باز می‌کند.`}
-      csv={csvUrl("/reports/inventory-valuation", scopeQuery)}>
-      {rows => {
-        const totals = valuationTotals(rows);
+    <ValuationPages key={scopeQuery} scopeQuery={scopeQuery} enabled={allBranches || !!warehouseId}
+      period={period} periodIssue={periodIssue} />
+  </>;
+}
+
+const STOCK_BATCH = 20;
+function ValuationPages({ scopeQuery, enabled, period, periodIssue }: {
+  scopeQuery: string; enabled: boolean; period: Period; periodIssue: string | null;
+}) {
+  const [search, setSearch] = useState("");
+  const [state, setState] = useState("all");
+  const [sort, setSort] = useState("name");
+  const [pageSize, setPageSize] = useState(50);
+  const [page, setPage] = useState(1);
+  const [visible, setVisible] = useState(STOCK_BATCH);
+  const [picked, setPicked] = useState<ValuationRow | null>(null);
+  const inline = useInlineDetail(picked && [picked.warehouseId, picked.variationId].join("-"));
+  function go(next = 1) {
+    setPicked(null);
+    setVisible(STOCK_BATCH);
+    setPage(next);
+  }
+
+  const params = new URLSearchParams(scopeQuery);
+  if (search.trim()) params.set("search", search.trim());
+  if (state !== "all") params.set("state", state);
+  if (sort !== "name") params.set("sort", sort);
+  const exportQuery = params.toString();
+  params.set("page", String(page));
+  params.set("pageSize", String(pageSize));
+  const pageQuery = params.toString();
+  const query = useReport<ValuationResult>([pageQuery, enabled], async signal =>
+    enabled ? [await reports.valuation(pageQuery, { signal })] : [], true, search ? 250 : 0);
+  const result = query.rows?.[0];
+  const total = result?.total ?? result?.rows.length ?? 0;
+  // A legacy response contained every row and no metadata. Never sum a partial page.
+  const incomplete = result && (
+    result.total === undefined
+      ? result.rows.length > pageSize || page !== 1 || exportQuery !== scopeQuery
+      : !result.totals || result.rows.length !== Math.max(0, Math.min(pageSize, total - (page - 1) * pageSize))
+  );
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const details = useStockDetails<ValuationRow>(result?.rows);
+  const columns: Column<ValuationRow>[] = [
+    ...details.columns,
+    { key: "unitCost", header: "بهای واحد", numeric: true, cell: r => <Money rial={r.unitCost} unit={false} exact /> },
+    { key: "value", header: "ارزش", numeric: true, cell: r => <Money rial={r.totalValue} unit={false} exact /> },
+  ];
+
+  return <>
+    <div className="stock-controls" role="group" aria-label="فیلترهای موجودی">
+      <Field label="جست‌وجوی کالا">
+        <input type="search" dir="auto" placeholder="نام، بارکد یا کد کالا و تنوع" maxLength={120}
+          value={search} onChange={e => { setSearch(e.target.value); go(); }} />
+      </Field>
+      <Field label="وضعیت موجودی">
+        <select value={state} onChange={e => { setState(e.target.value); go(); }}>
+          <option value="all">دارای مانده یا رزرو</option>
+          <option value="zero">موجودی فیزیکی صفر</option>
+          <option value="negative">موجودی فیزیکی منفی</option>
+          <option value="reserved">رزروشده</option>
+          <option value="paused">فروش متوقف</option>
+        </select>
+      </Field>
+      <Field label="مرتب‌سازی موجودی">
+        <select value={sort} onChange={e => { setSort(e.target.value); go(); }}>
+          <option value="name">انبار و نام کالا</option>
+          <option value="qtyDesc">بیشترین موجودی فیزیکی</option>
+          <option value="qtyAsc">کمترین موجودی فیزیکی</option>
+          <option value="availableDesc">بیشترین قابل‌فروش</option>
+          <option value="availableAsc">کمترین قابل‌فروش</option>
+          <option value="valueDesc">بیشترین ارزش</option>
+          <option value="valueAsc">کمترین ارزش</option>
+        </select>
+      </Field>
+      <Field label="ردیف در صفحه">
+        <select value={pageSize} onChange={e => { setPageSize(Number(e.target.value)); go(); }}>
+          {[25, 50, 100, 200].map(n => <option key={n} value={n}>{formatCount(n)}</option>)}
+        </select>
+      </Field>
+    </div>
+    <ReportSection title="موجودی و ارزش دفتری" query={query} empty="انباری در دسترس نیست."
+      description={`${TOMAN} رزرو سفارش، موجودی قابل‌فروش را کم می‌کند؛ خروج فیزیکی و اثر مالی هنگام ثبت قطعی فروش انجام می‌شود. موجودی انبار معیوب، در راه یا غیرفعال قابل‌فروش نیست. با انتخاب کد تنوع (SKU) مشخصات آن را ببینید. «کاردکس» گردش همان تنوع را زیر ردیف باز می‌کند.`}
+      {...(total && !incomplete ? { csv: csvUrl("/reports/inventory-valuation", exportQuery) } : {})}>
+      {([report]) => {
+        if (incomplete) return <ResultState kind="error" title="پاسخ گزارش موجودی کامل نیست."
+          description="برای جلوگیری از نمایش جمع اشتباه، گزارش را دوباره دریافت کنید."
+          actionLabel="تلاش دوباره" onAction={query.retry} />;
+        const rows = report!.rows;
+        if (!rows.length && page === 1) return <ResultState title={search || state !== "all"
+          ? "کالایی با این فیلترها پیدا نشد."
+          : "موجودی فیزیکی، رزرو، قابل‌فروش و ارزش موجودی در این محدوده همگی صفر هستند."} />;
+        const totals = report!.totals ?? valuationTotals(rows);
+        const more = () => setVisible(n => Math.min(rows.length, n + STOCK_BATCH));
         const cells: Record<string, ReactNode> = {
           onHand: <Qty value={totals.onHand} />,
           reserved: <Qty value={totals.reserved} />,
           available: <Qty value={totals.available} />,
           value: <Money rial={totals.value} unit={false} exact />,
         };
-        return <div className="stock-valuation">
+        return <div className="stock-valuation" onScrollCapture={event => {
+          const el = event.target;
+          if (visible < rows.length && el instanceof HTMLElement && el.parentElement === event.currentTarget
+              && el.scrollTop + el.clientHeight >= el.scrollHeight - 320) more();
+        }}>
+          <div className="row stock-pages">
+            <span className="muted small" role="status">{formatCount(total)} ردیف · جمع و خروجی برای همهٔ نتایج فیلترشده</span>
+            {(pages > 1 || page > 1) && <nav className="row" aria-label="صفحه‌های موجودی">
+              <Button variant="quiet" disabled={page === 1} onClick={() => go(1)}>اول</Button>
+              <Button variant="quiet" disabled={page === 1} onClick={() => go(page - 1)}>قبلی</Button>
+              <span>{formatCount(page)} از {formatCount(pages)}</span>
+              <Button variant="quiet" disabled={page >= pages} onClick={() => go(page + 1)}>بعدی</Button>
+              <Button variant="quiet" disabled={page >= pages} onClick={() => go(pages)}>آخر</Button>
+            </nav>}
+          </div>
+          {!rows.length && <ResultState title="این صفحه خالی است. به صفحهٔ اول برگردید." />}
           <dl className="stock-mobile-totals" aria-label="جمع موجودی">{columns.map(column => {
             const cell = cells[column.key];
             return cell && <div key={column.key}><dt>{column.header}{column.key === "value" && " (تومان)"}</dt><dd>{cell}</dd></div>;
           })}</dl>
-          <DataTable expandedRow={inline.expandedRow} caption="موجودی و ارزش دفتری" columns={columns} rows={rows} stack bounded
+          <DataTable expandedRow={inline.expandedRow} caption="موجودی و ارزش دفتری" columns={columns} rows={rows.slice(0, visible)} stack bounded
             rowKey={r => `${r.warehouseId}-${r.variationId}`}
             rowActions={r => {
               const open = picked?.variationId === r.variationId && picked.warehouseId === r.warehouseId;
@@ -628,9 +749,11 @@ function StockReport({ period, periodIssue, branches, allBranches, filters }: {
               </Button>;
             }}
             foot={{ label: "جمع موجودی", cells }} />
+          {visible < rows.length && <Button variant="quiet" onClick={more}>نمایش ردیف‌های بیشتر این صفحه</Button>}
         </div>;
       }}
     </ReportSection>
+    {details.dialog}
     {inline.render(picked === null ? null : periodIssue !== null
       // کاردکس انتخاب‌شده می‌ماند و پس از اصلاح بازه خوانده می‌شود؛ تاریخ نیمه‌تایپ به سرور نمی‌رود.
       ? <Solid className="pad"><ResultState title={`کاردکس — ${picked.productName} · ${picked.color} ${picked.size}: بازهٔ تاریخ کامل نیست.`} description={periodIssue} /></Solid>
@@ -656,14 +779,7 @@ function LowStockReport({ branches, branchId, filters }: { branches: Branch[]; b
   const query = useReport<LowStockResult>([branchId, warehouseId, page], async signal =>
     [await reports.lowStock({ branchId: branchId === "" ? undefined : branchId, warehouseId: warehouseId === "" ? undefined : warehouseId, page }, { signal })]);
   const result = query.rows?.[0] ?? null;
-  const columns: Column<LowStockRow>[] = [
-    { key: "warehouse", header: "انبار", cell: r => r.warehouseName },
-    { key: "product", header: "کالا", cell: r => <>{r.productName}<span className="cell-sub">{r.color} · {r.size}</span></> },
-    { key: "sku", header: "SKU", cell: r => <Ltr>{r.sku}</Ltr> },
-    { key: "onHand", header: "موجودی فیزیکی", numeric: true, cell: r => <Qty value={r.onHand} /> },
-    { key: "reserved", header: "رزروشده", numeric: true, cell: r => <Qty value={r.reserved} /> },
-    { key: "available", header: "قابل‌فروش", numeric: true, cell: r => <Qty value={r.available} /> },
-  ];
+  const { columns, dialog } = useStockDetails<LowStockRow>(result?.rows);
   const scopeQuery = [branchId === "" ? "" : `branchId=${encodeURIComponent(branchId)}`,
     warehouseId === "" ? "" : `warehouseId=${encodeURIComponent(warehouseId)}`].filter(Boolean).join("&");
   const extra = sellable.length > 0 ? <Field label="انبار فروش">
@@ -674,16 +790,17 @@ function LowStockReport({ branches, branchId, filters }: { branches: Branch[]; b
   </Field> : null;
   return <>
     <ReportFilters filters={filters} extra={extra} />
+    {dialog}
     <ReportSection title="کمبود موجودی" query={query} empty="کمبود موجودی خوانده نشد."
       description={result?.threshold == null ? undefined
-        : `هر سطر یک تنوع در یک انبار فروش است که موجودی قابل‌فروشش (موجودی منهای رزرو) به آستانهٔ ${formatQty(result.threshold)} یا کمتر رسیده؛ ناموجود هم. تنوعی که هرگز به آن انبار نیامده، کالای بایگانی و تنوع متوقف شمرده نمی‌شوند. آستانه در تنظیمات انبار عوض می‌شود.`}
+        : `${lowStockCondition(result.threshold)}. هر ردیف یک تنوع فعال در یک انبار فروش است. رزرو کامل هم تعداد قابل‌فروش را صفر می‌کند. برای دیدن مشخصات، کد تنوع (SKU) را انتخاب کنید. تنوع‌های متوقف در گزارش موجودی و ارزش دفتری بررسی می‌شوند.`}
       {...(result && result.threshold !== null && ((result.total ?? 0) > 0 || result.rows.length > 0) ? { csv: csvUrl("/reports/low-stock", scopeQuery) } : {})}>
       {([r]) => r!.threshold === null
         ? <ResultState kind="error" title="آستانهٔ کمبود موجودی تعریف نشده است."
             description="شمار کمبود معلوم نیست؛ این به معنای «کمبودی نیست» نیست. آستانه را در تنظیمات انبار تعیین کنید." />
         // «صفر» فقط وقتی هیچ سطری هم نیامده؛ شمار و سطرها از یک snapshot سرورند، ولی سطرِ دیده‌شده هرگز پنهان نمی‌شود.
         : r!.total === 0 && r!.rows.length === 0 && r!.page === 1
-          ? <ResultState title={`موردی به آستانهٔ ${formatQty(r!.threshold)} یا کمتر نرسیده.`} />
+          ? <ResultState title="در این محدوده موردی با کمبود موجودی پیدا نشد." />
           : <>
               <p className="muted small" role="status">
                 {formatCount(r!.total ?? 0)} مورد{r!.pages > 1 ? ` — صفحهٔ ${formatCount(r!.page)} از ${formatCount(r!.pages)} (کمترین قابل‌فروش اول)؛ CSV همهٔ موارد همین دامنه را دارد.` : ""}
@@ -726,7 +843,8 @@ function Kardex({ period, variationId, warehouseId, title }: {
 function LedgerReport({ period, filters }: { period: Period; filters: PeriodFilters }) {
   const [applied, setApplied] = useUrlState("reports.account");
   const [code, setCode] = useState(applied);
-  useEffect(() => setCode(applied), [applied]);
+  // Synchronize navigation before paint, never overwrite the first edit after the form appears.
+  useLayoutEffect(() => setCode(applied), [applied]);
   const query = useReport<LedgerRow>([period.from, period.to, period.branchId, applied],
     async signal => (await reports.accountLedger(period, applied, { signal })).rows, applied !== "");
   const columns: Column<LedgerRow & { index: number }>[] = [

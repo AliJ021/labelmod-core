@@ -22,7 +22,11 @@ export async function sendManagerDigest(ctx: HandlerContext, msg: OutboxMessage)
   const cfg = (await sql<{enabled:boolean; template:string; pattern:number|null}>`
     SELECT digest_enabled AS enabled,digest_copy AS template,digest_pattern AS pattern
     FROM platform.melipayamak_credential WHERE singleton`.execute(ctx.db)).rows[0];
-  if (!cfg?.enabled || ctx.settings.provider !== "melipayamak") return {done:true,note:"گزارش پیامکی مدیر غیرفعال است"};
+  if (!cfg?.enabled || ctx.settings.provider !== "melipayamak" || !ctx.settings.smsEnabled) {
+    await sql`UPDATE platform.manager_digest SET state='skipped',updated_at=now()
+      WHERE report_date=${date}::date AND state='queued'`.execute(ctx.db);
+    return {done:true,skipped:true,note:"گزارش پیامکی مدیر غیرفعال است"};
+  }
   const to = toLocalMobile(ctx.settings.managerMobile);
   if (!to) throw new SmsError("موبایل مدیر را در تنظیمات اعلان‌ها وارد کنید");
   const sums = await sql<{channel:string; amount:string}>`
@@ -35,14 +39,15 @@ export async function sendManagerDigest(ctx: HandlerContext, msg: OutboxMessage)
     WHERE report_date=${date}::date AND state='queued' RETURNING report_date`.execute(ctx.db);
   if (!claim.rows.length) {
     const previous=await sql<{state:string}>`SELECT state FROM platform.manager_digest WHERE report_date=${date}::date`.execute(ctx.db);
-    if(previous.rows[0]?.state==="accepted") return {done:true,note:"گزارش پیش‌تر پذیرفته شده"};
+    if (["accepted","skipped","failed"].includes(previous.rows[0]?.state ?? ""))
+      return {done:true,skipped:true,note:"گزارش قبلاً تعیین تکلیف شده است"};
     throw new SmsError("نتیجهٔ ارسال قبلی گزارش مدیر نیازمند تطبیق است", true);
   }
   let ref;
   try {
     ref=await ctx.sms.send(to,content.text,{purpose:"digest",args:content.args,bodyId:cfg.pattern});
   } catch (error) {
-    const state=error instanceof SmsError && !error.uncertain ? "queued" : "unknown";
+    const state=error instanceof SmsError && !error.uncertain ? (error.permanent ? "failed" : "queued") : "unknown";
     await sql`UPDATE platform.manager_digest SET state=${state},updated_at=now() WHERE report_date=${date}::date`.execute(ctx.db);
     throw error;
   }

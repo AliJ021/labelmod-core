@@ -14,7 +14,7 @@ import { latinDigits } from "../sales/invoice-page.ts";
  */
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { AuthError } from "../auth/service.ts";
+import { AuthError, type ResolvedSession } from "../auth/service.ts";
 import { can, requireForSession, requireSellerForSession, saleOperationFor } from "../auth/permission.ts";
 import type { Db } from "../db/client.ts";
 import { parseMoney, serializeMoney } from "../lib/money.ts";
@@ -23,6 +23,8 @@ import { CONTROL_CHARS_MESSAGE, hasControlChars } from "../lib/text.ts";
 import { InvoiceError, invoiceToJson, PAYMENT_INBOX_SOURCE, paymentIntentToJson, settlementToJson,
   type InvoiceService } from "../sales/invoice.ts";
 import { ShiftError, shiftToJson, type ShiftService } from "../sales/shift.ts";
+import { draftRefundMode } from "../sales/draft-refund-access.ts";
+import { resolveManagerReview } from "../sales/invoice-review.ts";
 import { assertBranch, assertWarehouseInBranch } from "../sales/scope.ts";
 import { assertMarkdownAllowed as markdownGate } from "../sales/markdown-gate.ts";
 import { requireInvoiceRead, requireInvoiceReadOf } from "../sales/invoice-access.ts";
@@ -135,9 +137,7 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
   const { db, invoices, shifts } = deps;
 
   const session = (req: { session: unknown }) => {
-    const s = req.session as
-      | { sessionId: string; userId: string; pinUnlocked: boolean; fullName: string }
-      | null;
+    const s = req.session as ResolvedSession | null;
     if (!s) throw new AuthError("no_session", "وارد نشده‌اید");
     return s;
   };
@@ -497,7 +497,12 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
         .where("status","in",["pending","unknown","initiated"]).executeTakeFirst();
       if (unresolved) throw new InvoiceError("payment_review_required", "ابتدا نتیجهٔ پرداخت قبلی را تطبیق دهید.", 409);
       await setActor(trx,s.userId);
-      await trx.updateTable("sales.invoice").set({shift_id:shiftId}).where("id","=",id).execute();
+      // فقط تاریخ پیش‌نویس به روز فروش جدید منتقل می‌شود. تاریخ دریافت‌های قبلی ثابت می‌ماند.
+      await trx.updateTable("sales.invoice").set({
+        shift_id: shiftId,
+        occurred_at: sql<Date>`CASE WHEN platform.business_date(occurred_at) <> platform.business_date()
+          THEN now() ELSE occurred_at END`,
+      }).where("id", "=", id).execute();
       await sql`SELECT platform.audit('invoice.resume_shift','invoice',${id}::text,
         jsonb_build_object('fromShift',${inv.shift_id}::text,'toShift',${shiftId}::text),${s.userId}::uuid)`.execute(trx);
     });
@@ -957,7 +962,7 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
   app.post("/invoices/:id/cancel", async (req) => {
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);
-    const body = z.object({ reason: z.string().trim().max(200).optional(), archive: z.boolean().optional() }).parse(req.body ?? {});
+    const body = z.object({ reason: z.string().trim().max(200).optional(), archive: z.boolean().optional(), requestId: uuid.optional() }).parse(req.body ?? {});
     if (body.archive && !body.reason) throw new InvoiceError("reason_required", "دلیل حذف را وارد کنید.", 422);
     const archiveOwnOnly = !!body.archive && (await can(db,{userId:s.userId,operation:"invoice.cancel",viaPin:s.pinUnlocked})).verdict !== "allow";
     try { await assertInvoiceInScope(db, s.userId, id, invoices); }
@@ -967,7 +972,8 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
       await requireForSession(db, s, "invoice.cancel");
     }
     await requireSaleFor(s, id);
-    const inv = await invoices.cancelDraft(id, s.userId, body.reason, body.archive, archiveOwnOnly);
+    const inv = await invoices.cancelDraft(id, s.userId, body.reason, body.archive, archiveOwnOnly,
+      body.requestId ? tx => resolveManagerReview(tx,s,id,body.requestId,body.reason ?? "","cancel") : undefined);
     return invoiceToJson(inv);
   });
 
@@ -975,10 +981,11 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);
     await assertInvoiceInScope(db, s.userId, id, invoices, false);
-    await requireForSession(db, s, "invoice.cancel");
     const inv = await invoices.byId(id);
     if (inv?.status !== "draft") throw new InvoiceError("invoice_not_draft", "فاکتور پیش‌نویس نیست.");
-    return { payments: (await invoices.draftPayments(id)).filter((p) => !["failed", "reversed"].includes(p.status)) };
+    const payments = (await invoices.draftPayments(id)).filter(p => !["failed","reversed"].includes(p.status));
+    const mode = await draftRefundMode(db,s,inv,payments);
+    return { payments, originalOnly:mode==="original" };
   });
   app.get("/invoices/:id/payments", async (req) => {
     const s=session(req), {id}=z.object({id:uuid}).parse(req.params);
@@ -995,23 +1002,34 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const { id } = z.object({ id: uuid }).parse(req.params);
     const body = z.object({
       reason: z.string().trim().min(3).max(200),
-      confirmed: z.literal(true),
+      confirmed: z.literal(true).optional(), // Accept older clients. Never infer a confirmation.
+      requestId: uuid.optional(),
       paymentIds: z.array(uuid).min(1).max(100),
       payoutMethod: z.enum(["cash","transfer"]).optional(),
       refundReference: z.string().trim().min(1).max(120).optional(),
     }).parse(req.body);
     await assertInvoiceInScope(db, s.userId, id, invoices, false);
-    await requireForSession(db, s, "invoice.cancel");
+    await requireForSession(db, s, "sale.refund_draft");
+    const manager = (await can(db,{userId:s.userId,operation:"invoice.cancel",viaPin:s.pinUnlocked})).verdict==="allow";
+    if (!manager) {
+      await assertInvoiceInScope(db,s.userId,id,invoices);
+      await requireSaleFor(s,id);
+    }
     const key = idempotencyKey(req);
     if (!key) throw new InvoiceError("idempotency_required", "شناسه یکتای درخواست لازم است.", 400);
     const out = await runOnce<string>(db, {
       key, source: "api.invoice.refund_draft", payload: { actorId: s.userId, invoiceId: id, ...body },
       run: async (trx) => {
+        if (body.requestId) await resolveManagerReview(trx,s,id,body.requestId,body.reason,"refund");
         const value = await invoices.refundDraftIn(trx, { invoiceId: id, actorId: s.userId,
           reason: body.reason, paymentIds: body.paymentIds, payoutMethod: body.payoutMethod,
-          authorize: async (amount) => {
-            await requireForSession(trx, s, "invoice.cancel", {amount});
-            if (body.payoutMethod) await requireForSession(trx,s,"refund.cash",{amount});
+          authorize: async (invoice,payments) => {
+            const mode = await draftRefundMode(trx,s,invoice,payments);
+            if (body.payoutMethod) {
+              if (mode==="original") throw new InvoiceError("original_only","فقط روش دریافت اولیه مجاز است.",403);
+              const amount = payments.reduce((sum,p)=>sum+parseMoney(p.amount),0n);
+              await requireForSession(trx,s,"refund.cash",{amount});
+            }
           },
           ...(body.refundReference === undefined ? {} : { refundReference: body.refundReference }) });
         return { value, ref: value };
@@ -1021,6 +1039,21 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const inv = await invoices.byId(out.value);
     if (!inv) throw new InvoiceError("invoice_not_found", "فاکتور یافت نشد", 404);
     return { invoice: invoiceToJson(inv), replayed: out.replayed };
+  });
+
+  app.post("/invoices/:id/checkout-hold", async (req) => {
+    const s = session(req);
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const { minutes } = z.object({ minutes: z.number().int().min(1).max(43200).nullable().optional() }).strict().parse(req.body);
+    await assertInvoiceInScope(db, s.userId, id, invoices);
+    await requireSaleFor(s, id);
+    return db.transaction().execute(async trx => {
+      await setActor(trx, s.userId);
+      await sql`SELECT sales.prepare_checkout(${id}::uuid,${minutes === undefined ? "prepare" : "review"},${minutes ?? null}::int)`.execute(trx);
+      const invoice = await invoices.byId(id, trx);
+      if (!invoice) throw new InvoiceError("invoice_not_found", "فاکتور یافت نشد", 404);
+      return { stockHold: invoice.stockHold };
+    });
   });
 
   app.post("/invoices/:id/payments", async (req, reply) => {

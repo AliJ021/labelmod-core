@@ -84,7 +84,9 @@ export interface Invoice {
   createdByName: string | null;
   sellerName?: string | null;
   sellerId?: string | null;
+  stockHold?: { expiresAt: string | null; reviewAt: string | null } | null;
   reviewReason?: string | null;
+  managerRequestId?: string | null;
   number: string | null;
   branchId: string;
   warehouseId: string;
@@ -168,6 +170,9 @@ export class InvoiceService {
     const inv = await ex
       .selectFrom("sales.invoice")
       .selectAll()
+      .select(sql<NonNullable<Invoice["stockHold"]> | null>`(SELECT json_build_object('expiresAt',h.expires_at,'reviewAt',h.review_at)
+        FROM sales.checkout_hold h WHERE h.invoice_id=sales.invoice.id AND h.state='active')`.as("stock_hold"))
+      .select(sql<string | null>`(SELECT r.manager_request_id FROM sales.invoice_review r WHERE r.invoice_id=sales.invoice.id)`.as("manager_request_id"))
       .select(sql<string | null>`(SELECT r.reason FROM sales.invoice_review r WHERE r.invoice_id=sales.invoice.id)`.as("review_reason"))
       .select(sql<string | null>`sales.invoice_display_number(id)`.as("display_number"))
       .select(sql<string | null>`(SELECT u.full_name FROM identity.app_user u WHERE u.id = sales.invoice.created_by)`.as("created_by_name"))
@@ -211,7 +216,7 @@ export class InvoiceService {
       id: inv.id,
       createdBy: inv.created_by,
       createdByName: inv.created_by_name,
-      sellerName: inv.seller_name, sellerId: inv.seller_id, reviewReason: inv.review_reason,
+      sellerName: inv.seller_name, sellerId: inv.seller_id, reviewReason: inv.review_reason, managerRequestId: inv.manager_request_id, stockHold: inv.stock_hold,
       number: inv.display_number,
       branchId: inv.branch_id,
       warehouseId: inv.warehouse_id,
@@ -889,9 +894,9 @@ export class InvoiceService {
         throw new InvoiceError("bad_mobile", "شماره موبایل معتبر نیست", 400);
       }
       if (r.rows[0]?.created) {
-        if (input.consentSms || input.consentMarketing) {
+        if (input.consentSms !== undefined || input.consentMarketing !== undefined) {
           await sql`SELECT platform.audit('customer.sms_consent','customer',${customerId}::text,
-            jsonb_build_object('receipt',${input.consentSms ?? false}::boolean,'marketing',${input.consentMarketing ?? false}::boolean,'source','pos'),${input.actorId}::uuid)`.execute(trx);
+            jsonb_build_object('receipt',${input.consentSms ?? null}::boolean,'marketing',${input.consentMarketing ?? null}::boolean,'source','pos'),${input.actorId}::uuid)`.execute(trx);
         }
         await sql`INSERT INTO sales.customer_branch (customer_id, branch_id)
           SELECT ${customerId}::uuid, branch_id FROM sales.invoice
@@ -1129,6 +1134,14 @@ export class InvoiceService {
         throw new InvoiceError(`${input.methodCode}_not_configured`, `حساب معتبر ${providerName} برای این شعبه تنظیم نشده است.`, 422);
       if (!input.refNo?.trim()) throw new InvoiceError("ref_required", `شمارهٔ پیگیری پرداخت تأییدشدهٔ ${providerName} لازم است.`, 422);
     }
+    if (input.accountId) {
+      const match = await sql<{ valid: boolean }>`
+        SELECT treasury.payment_account_matches(${input.methodCode}, ${input.accountId}::uuid, ${inv.branchId}::uuid) AS valid
+      `.execute(trx);
+      if (!match.rows[0]?.valid) {
+        throw new InvoiceError("payment_account_mismatch", "حساب انتخاب‌شده با روش پرداخت یا شعبهٔ فاکتور سازگار نیست.", 422);
+      }
+    }
     if (method.requires_ref && !input.refNo) {
       throw new InvoiceError(
         "ref_required",
@@ -1160,6 +1173,7 @@ export class InvoiceService {
     }
     {
       await setActor(trx, input.actorId);
+      await sql`SELECT sales.prepare_checkout(${input.invoiceId}::uuid,'pay')`.execute(trx);
       const row = await trx
         .insertInto("treasury.payment")
         .values({
@@ -1209,7 +1223,8 @@ export class InvoiceService {
       .orderBy("p.occurred_at").orderBy("p.id").execute();
   }
 
-  async cancelDraft(invoiceId: string, actorId: string, reason?: string, archive = false, archiveOwnOnly = false): Promise<Invoice> {
+  async cancelDraft(invoiceId: string, actorId: string, reason?: string, archive = false, archiveOwnOnly = false,
+    resolveReview?: (trx: Transaction<Database>) => Promise<void>): Promise<Invoice> {
     await this.#db.transaction().execute(async (trx) => {
       await trx.selectFrom("sales.invoice").select("id").where("id", "=", invoiceId).forUpdate().execute();
       const inv = await this.byId(invoiceId, trx);
@@ -1230,6 +1245,7 @@ export class InvoiceService {
         await archiveInvoice();
         return;
       }
+      if (resolveReview) await resolveReview(trx);
       await this.requireDraft(invoiceId, trx);
       const payments = await this.draftPayments(invoiceId, trx);
       if (payments.some((p) => !["failed", "reversed"].includes(p.status))) {
@@ -1248,11 +1264,12 @@ export class InvoiceService {
   /** پیش‌نویس هنوز سند فروش ندارد؛ برگشت، وضعیت پرداخت و رزرو اعتبار را با رد حسابرسی می‌بندد. */
   async refundDraftIn(trx: Transaction<Database>, input: {
     invoiceId: string; actorId: string; reason: string; paymentIds: string[]; refundReference?: string; payoutMethod?: string | undefined;
-    authorize: (amount: bigint) => Promise<void>;
+    authorize: (invoice: Invoice, payments: Awaited<ReturnType<InvoiceService["draftPayments"]>>) => Promise<void>;
   }): Promise<string> {
     const { invoiceId, actorId } = input;
     await trx.selectFrom("sales.invoice").select("id").where("id", "=", invoiceId).forUpdate().execute();
     const inv = await this.requireDraft(invoiceId, trx);
+    if (inv.reviewReason) throw new InvoiceError("draft_on_hold","ابتدا تعلیق پیش‌نویس باید رفع شود.");
     const row = await trx.selectFrom("sales.invoice").select("posting_batch_id")
       .where("id", "=", invoiceId).executeTakeFirstOrThrow();
     if (row.posting_batch_id !== null) {
@@ -1268,7 +1285,7 @@ export class InvoiceService {
       .orderBy("id").forUpdate().execute();
     const payments = (await this.draftPayments(invoiceId, trx)).filter((p) => !["failed", "reversed"].includes(p.status));
     if (!payments.length || JSON.stringify(payments.map((p) => p.id).sort()) !== JSON.stringify([...input.paymentIds].sort())) {
-      throw new InvoiceError("payments_changed", "فهرست پرداخت‌ها تغییر کرده؛ دوباره بررسی و تأیید کنید.");
+      throw new InvoiceError("payments_changed", "فهرست پرداخت‌ها تغییر کرده است. پیش‌نویس را دوباره باز کنید.");
     }
     const payout = input.payoutMethod;
     const linkedPayout = (p: typeof payments[number]) =>
@@ -1281,7 +1298,7 @@ export class InvoiceService {
       : p.status !== "succeeded" || p.settlement_id !== null || p.settled_at !== null || parseMoney(p.fee_amount) !== 0n))) {
       throw new InvoiceError("payment_review_required", "پرداخت نامشخص یا تسویه‌شده از این مسیر برگشت نمی‌خورد؛ بررسی حسابدار لازم است.");
     }
-    await input.authorize(payments.reduce((sum, p) => sum + parseMoney(p.amount), 0n));
+    await input.authorize(inv,payments);
     const external = payments.some((p) => ["card_reader", "gateway", "transfer"].includes(p.kind));
     if ((payout === "transfer" || !payout && external) && !input.refundReference?.trim()) {
       throw new InvoiceError("refund_reference_required", "ابتدا وجه را از مسیر بانکی برگردانید و شماره پیگیری برگشت را ثبت کنید.");
@@ -1462,14 +1479,17 @@ export class InvoiceService {
           AND (${excludeLineId ?? null}::uuid IS NULL OR id<>${excludeLineId ?? null}::uuid)
         UNION ALL SELECT ${variationId ?? null}::uuid, ${qty}::numeric WHERE ${variationId ?? null}::uuid IS NOT NULL
       ), totals AS (SELECT variation_id, sum(qty) AS requested FROM quantities GROUP BY variation_id)
-      SELECT concat_ws(' · ', p.name_internal, v.color, v.size) AS product_name, (greatest(coalesce(b.on_hand,0)-coalesce(b.reserved,0),0)+kept.qty)::text AS available, t.requested::text
+      SELECT concat_ws(' · ', p.name_internal, v.color, v.size) AS product_name, (greatest(coalesce(b.on_hand,0)-coalesce(b.reserved,0),0)+kept.qty+own.qty)::text AS available, t.requested::text
       FROM sales.invoice i JOIN totals t ON true JOIN catalog.variation v ON v.id=t.variation_id JOIN catalog.product p ON p.id=v.product_id
       LEFT JOIN inventory.stock_balance b ON b.variation_id=t.variation_id AND b.warehouse_id=i.warehouse_id
+      CROSS JOIN LATERAL (SELECT coalesce(sum(r.qty),0) qty FROM inventory.stock_reservation r
+        WHERE r.source='pos_checkout' AND r.source_ref=i.id::text AND r.variation_id=t.variation_id
+          AND r.warehouse_id=i.warehouse_id AND r.released_at IS NULL) own
       CROSS JOIN LATERAL (SELECT coalesce(sum(k.qty),0) qty FROM sales.exchange e
         JOIN sales.exchange_retained_line k ON k.exchange_id=e.id AND k.variation_id=t.variation_id
         WHERE e.replacement_invoice_id=i.id AND k.cost IS NOT NULL) kept
       WHERE i.id=${invoiceId}::uuid AND i.channel='pos' AND i.status='draft'
-        AND t.requested>greatest(coalesce(b.on_hand,0)-coalesce(b.reserved,0),0)+kept.qty
+        AND t.requested>greatest(coalesce(b.on_hand,0)-coalesce(b.reserved,0),0)+kept.qty+own.qty
       ORDER BY v.sku LIMIT 1`.execute(ex);
     const shortage = result.rows[0];
     if (shortage) throw new InvoiceError("insufficient_stock", `موجودی «${shortage.product_name}» کافی نیست. موجودی قابل‌فروش: ${shortage.available.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")}؛ تعداد قبلی حفظ شد.`, 409);
@@ -1544,7 +1564,7 @@ export function invoiceToJson(inv: Invoice) {
     id: inv.id,
     createdBy: inv.createdBy,
     createdByName: inv.createdByName,
-    sellerName: inv.sellerName, sellerId: inv.sellerId, reviewReason: inv.reviewReason,
+    sellerName: inv.sellerName, sellerId: inv.sellerId, reviewReason: inv.reviewReason, managerRequestId: inv.managerRequestId, stockHold: inv.stockHold ?? null,
     number: inv.number,
     branchId: inv.branchId,
     warehouseId: inv.warehouseId,

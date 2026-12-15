@@ -74,7 +74,9 @@ const TERMINALS_GROUP = "terminals:settlement";
 /** پرسش پیش از دور ریختن پیش‌نویس؛ «لغو» همه‌چیز را همان‌جا نگه می‌دارد. */
 const LEAVE_MESSAGE = "تغییرات ذخیره‌نشدهٔ تنظیمات دور ریخته شود؟ برای ماندن و ذخیره، «لغو» را بزنید.";
 
-export function SettingKeys({ onOpenTerminals }: { onOpenTerminals: () => void }) {
+export function SettingKeys({ onOpenTerminals, onOpenSms, smsOnly }: {
+  onOpenTerminals: () => void; onOpenSms: () => void; smsOnly:boolean;
+}) {
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [loadError, setLoadError] = useState<{ message: string; reference: string | null } | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(() => new URLSearchParams(location.search).get("settings.group"));
@@ -85,7 +87,7 @@ export function SettingKeys({ onOpenTerminals }: { onOpenTerminals: () => void }
     const controller = new AbortController();
     setLoadError(null);
     api.get<{ groups: Group[] }>("/settings", { signal: controller.signal })
-      .then(r => { setGroups(r.groups); setOpenGroup(k => k ?? r.groups[0]?.key ?? null); })
+      .then(r => { setGroups(r.groups); setOpenGroup(k => k && k !== "notify" ? k : r.groups.find(g=>g.key!=="notify")?.key ?? null); })
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;
         setLoadError(e instanceof ApiError ? { message: e.message, reference: e.correlationId } : { message: "ارتباط با سرور برقرار نشد", reference: null });
@@ -111,8 +113,8 @@ export function SettingKeys({ onOpenTerminals }: { onOpenTerminals: () => void }
     setGroups(gs => gs?.map(g => ({ ...g, settings: g.settings.map(s => (s.key === next.key ? next : s)) })) ?? null);
   }
 
-  const header = <PageHeader title="تنظیمات عمومی"
-    context="هر چیزی که اینجا عوض می‌شود بلافاصله روی کل سیستم اثر می‌گذارد و با نام شما در سابقه ثبت می‌شود."
+  const header = <PageHeader title={smsOnly ? "پیامک و اعلان‌ها" : "تنظیمات عمومی"}
+    context={smsOnly ? "وضعیت‌ها از آخرین تنظیمات ذخیره‌شده خوانده می‌شوند." : "هر تغییر با نام شما در سابقه ثبت می‌شود."}
     {...(dirty.size > 0 ? { meta: <StatusBadge state="draft" label={`${formatCount(dirty.size)} تغییر ذخیره‌نشده`} /> } : {})} />;
 
   if (loadError !== null) {
@@ -125,15 +127,22 @@ export function SettingKeys({ onOpenTerminals }: { onOpenTerminals: () => void }
     return <div className="settings-page">{header}<Skeleton variant="row" lines={5} label="در حال بارگذاری تنظیمات…" /></div>;
   }
 
+  const notify = groups.find(g => g.key === "notify");
+  if (smsOnly) return <div className="settings-page">{header}
+    {notify ? <MeliPayamakSettings saved={groups.flatMap(group => group.settings)} onDirty={markDirty}
+      rows={notify.settings.map(s => ({key:s.key, dirty:dirty.has(s.key), content:
+        <Row key={s.key} setting={s} onSaved={replace} onDirty={markDirty} />}))} />
+      : <ResultState title="تنظیمات اعلان‌ها در دسترس نیست" />}
+  </div>;
   return <div className="settings-page">
     {header}
+    {notify && <Button onClick={onOpenSms}>تنظیم پیامک و اعلان‌ها</Button>}
     <Solid as="section" className="settings-groups" aria-label="گروه‌های تنظیمات">
-      {groups.map(g => {
+      {groups.filter(g => g.key !== "notify").map(g => {
         const rows = g.settings.filter(s => s.key !== "payment.snappay_account_id");
         const pending = rows.filter(s => dirty.has(s.key)).length;
         return <SettingsGroup key={g.key} id={g.key} title={g.title} subtitle={g.subtitle} count={rows.length} pending={pending}
           open={openGroup === g.key} onToggle={() => setOpenGroup(k => (k === g.key ? null : g.key))}>
-          {g.key === "notify" ? <div className="set-embedded"><MeliPayamakSettings /></div> : null}
           {rows.map(s => <Row key={s.key} setting={s} onSaved={replace} onDirty={markDirty} />)}
         </SettingsGroup>;
       })}
@@ -253,7 +262,7 @@ function Row({ setting, onSaved, onDirty }: { setting: Setting; onSaved: (s: Set
     try {
       const res = await api.patch<{ value: unknown; updatedAt: string }>(`/settings/${setting.key}`,
         needsReason ? { value: out.value, reason: reason.trim() } : { value: out.value });
-      const next = { ...setting, value: res.value, updatedAt: res.updatedAt };
+      const next = { ...setting, value: res.value, updatedAt: res.updatedAt, updatedBy: null };
       onSaved(next);
       announceSettingSaved(setting.key);
       setDraft(initial(next));
@@ -278,7 +287,7 @@ function Row({ setting, onSaved, onDirty }: { setting: Setting; onSaved: (s: Set
         ? <span className="set-label" aria-hidden="true">{setting.label}</span>
         : setting.kind === "multichoice" ? <span className="set-label">{setting.label}</span>
         : <label className="set-label" htmlFor={id}>{setting.label}</label>}</div>
-      <Ltr><span className="set-key">{setting.key}</span></Ltr>
+      {!setting.key.startsWith("notify.") && <Ltr><span className="set-key">{setting.key}</span></Ltr>}
       {!setting.canEdit ? <LockNote text={setting.isEditable ? "دسترسی ندارید" : "قفل‌شده"} /> : null}
       {setting.requiresApproval ? <span className="set-flag">نیازمند دلیل و تأیید</span> : null}
     </div>

@@ -106,7 +106,9 @@ export interface Invoice {
   createdByName?: string | null;
   sellerName?: string | null;
   sellerId?: string | null;
+  stockHold?: { expiresAt: string | null; reviewAt: string | null } | null;
   reviewReason?: string | null;
+  managerRequestId?: string | null;
   number: string | null;
   branchId: string;
   warehouseId: string;
@@ -329,6 +331,9 @@ export interface DashboardPeriod {
 
 /** درآمدی که هنوز به دفتر نرفته — زنگ خطر داشبورد. */
 export interface UnpostedRow {
+  firstDay?: string;
+  lastDay?: string;
+  review?: string | null;
   batchId: string;
   batchKind: string;
   branchId: string;
@@ -450,6 +455,8 @@ export const pos = {
    * Reload بازیابی می‌شود «دریافتی صفر» نشان می‌داد و همان مبلغ
    * دوباره از مشتری گرفته می‌شد.
    */
+  checkoutHold: (id: string, minutes?: number | null) =>
+    api.post<{ stockHold: NonNullable<Invoice["stockHold"]> }>(`/invoices/${id}/checkout-hold`, minutes === undefined ? {} : { minutes }),
   invoice: (id: string) => api.get<Invoice & { receivedAmount: string }>(`/invoices/${id}`),
 
   /**
@@ -636,6 +643,9 @@ export const pos = {
    * پشت `cost.view` است، پس صندوق‌دار ۴۰۳ می‌گیرد — و داشبورد باید
    * آن را یک «خطا» نداند، بلکه فقط کارت را نشان ندهد.
    */
+  pendingInvoices: (batch: string, page: number, opts?: RequestOptions) =>
+    api.get<{ invoices: { number: string | null; day: string; amount: string }[]; more: boolean }>(
+      `/posting-batches/unposted?batch=${encodeURIComponent(batch)}&page=${page}`, opts),
   unpostedRevenue: (opts?: RequestOptions) => api.get<{ rows: UnpostedRow[] }>("/posting-batches/unposted", opts),
 
   /**
@@ -700,8 +710,8 @@ export const pos = {
   cancelReturn: (returnId: string) =>
     api.post<SaleReturn>(`/returns/${returnId}/cancel`, {}),
 
-  draftPayments: (id: string) => api.get<{ payments: DraftPayment[] }>(`/invoices/${id}/draft-payments`),
-  refundDraft: (id: string, body: { reason: string; confirmed: true; paymentIds: string[]; payoutMethod?: string; refundReference?: string }, key: string) =>
+  draftPayments: (id: string) => api.get<{ payments: DraftPayment[]; originalOnly:boolean }>(`/invoices/${id}/draft-payments`),
+  refundDraft: (id: string, body: { requestId?: string; reason: string; paymentIds: string[]; payoutMethod?: string; refundReference?: string }, key: string) =>
     api.post<{ invoice: Invoice; replayed: boolean }>(`/invoices/${id}/refund-draft`, body, { idempotencyKey: key }),
 
   cancel: (invoiceId: string, reason?: string) =>

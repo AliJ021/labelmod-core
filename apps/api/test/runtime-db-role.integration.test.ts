@@ -46,10 +46,15 @@ describe("نقش واقعی دیتابیس در startup تولید", { skip: DAT
     const address = reservation.address(); assert.ok(address && typeof address !== "string");
     const port = address.port;
     await new Promise<void>((resolve, reject) => reservation.close(err => err ? reject(err) : resolve()));
-    const child = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL(`../src/${entry}.ts`, import.meta.url))], {
+    // Windows kill() terminates the child immediately. Deliver the event via a test-only pipe
+    // so the application's actual shutdown handler still has to finish and exit with code 0.
+    const windows = process.platform === "win32";
+    const signalBridge = "process.stdin.once('data', () => { process.stdin.destroy(); process.emit('SIGTERM'); })";
+    const child = spawn(process.execPath, ["--experimental-strip-types",
+      ...(windows && shouldStart ? ["--import", "data:text/javascript," + encodeURIComponent(signalBridge)] : []), fileURLToPath(new URL(`../src/${entry}.ts`, import.meta.url))], {
       cwd: ROOT, env: { ...process.env, NODE_ENV: "production", DATABASE_URL: url,
         HOST: "127.0.0.1", PORT: String(port), LOG_LEVEL: "info", WORKER_INTERVAL_MS: "500", SMS_API_KEY: "", SMS_CREDENTIAL_KEY: "" },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
     let output = ""; let closed = false; let exitCode: number | null = null;
     child.stdout.on("data", b => { output += String(b); }); child.stderr.on("data", b => { output += String(b); });
@@ -58,7 +63,7 @@ describe("نقش واقعی دیتابیس در startup تولید", { skip: DAT
     });
     try {
       let started = false;
-      const deadline = Date.now() + 12000;
+      const deadline = Date.now() + (windows ? 30_000 : 12_000);
       while (!closed && Date.now() < deadline) {
         started = entry === "worker" ? output.includes("Worker لیبل مد بالا آمد")
           : await fetch(`http://127.0.0.1:${port}/health`).then(r => r.ok).catch(() => false);
@@ -67,7 +72,8 @@ describe("نقش واقعی دیتابیس در startup تولید", { skip: DAT
       }
       assert.equal(started, shouldStart, "وضعیت startup باید با مجوز واقعی نقش منطبق باشد");
       if (shouldStart) {
-        child.kill("SIGTERM");
+        if (windows) child.stdin.end("stop");
+        else child.kill("SIGTERM");
         await Promise.race([completion, pause(6000)]);
         assert.ok(closed, "خاموشی باید کامل شود"); assert.equal(exitCode, 0);
       } else {

@@ -58,6 +58,7 @@ export const VALUATION_COLUMNS: Columns = [
   ["available", "قابل‌فروش"],
   ["unitCost", "بهای واحد (ریال)"],
   ["totalValue", "ارزش کل (ریال)"],
+  ["availabilityReason", "وضعیت فروش و دلیل"],
 ];
 
 /** کمبود موجودی (۱۰۴) — بی ستون بها، پس پشت `cost.view` نیست. */
@@ -70,6 +71,7 @@ export const LOW_STOCK_COLUMNS: Columns = [
   ["onHand", "موجودی فیزیکی"],
   ["reserved", "رزروشده"],
   ["available", "قابل‌فروش"],
+  ["availabilityReason", "وضعیت فروش و دلیل"],
 ];
 
 export const MOVEMENT_COLUMNS: Columns = [

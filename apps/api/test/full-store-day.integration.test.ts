@@ -71,7 +71,7 @@ const SYSTEM_USER = "00000000-0000-7000-8000-0000000000f1";
  *    (`ON_ERROR_STOP=1`) و متن، شاهدِ آن.
  */
 function reconcile(url: string): string {
-  const r = spawnSync("psql", ["-v", "ON_ERROR_STOP=1", "-d", url, "-f", RECONCILE], {
+  const r = spawnSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c", "SET client_min_messages=notice", "-f", RECONCILE], {
     env: { ...process.env, PGCLIENTENCODING: "UTF8" },
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
@@ -919,6 +919,15 @@ describe("یک روز کامل فروشگاه", { skip, timeout: 300_000 }, () =
       (unposted.json() as { rows: unknown[] }).rows.length > 0,
       `پیش از بستن، درآمد سایت باید ثبت‌نشده باشد: ${unposted.body}`,
     );
+
+    const pending = unposted.json().rows.find((r: { channel: string }) => r.channel === "web");
+    assert.ok(pending.firstDay && pending.lastDay);
+    const details = await call("GET", `/posting-batches/unposted?batch=${pending.batchId}`, admin);
+    assert.equal(details.statusCode, 200, details.body);
+    assert.equal(details.json().invoices.length, Math.min(50, pending.invoiceCount));
+    assert.equal(details.json().invoices[0].day, pending.firstDay);
+    assert.equal(typeof details.json().invoices[0].amount, "string");
+    assert.deepEqual(Object.keys(details.json().invoices[0]).sort(), ["amount", "day", "number"]);
 
     const date = await sql<{ d: string }>`
       SELECT platform.business_date()::text AS d`.execute(handle.db);

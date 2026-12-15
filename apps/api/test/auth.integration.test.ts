@@ -350,6 +350,42 @@ describe("احراز هویت روی دیتابیس واقعی", { skip }, () =>
     assert.equal(await auth.resolve(b.token), null);
   });
 
+  test("HTTP: خروج سراسری فقط نشست‌های خود صندوق‌دار را می‌بندد", async () => {
+    const colleague = `other_${suffix}`;
+    const other = await handle.db.insertInto("identity.app_user").values({
+      username: colleague, full_name: "همکار آزمایشی", password_hash: await hashSecret(PASSWORD),
+      is_active: true, mobile: null, pin_hash: null, totp_secret: null,
+    }).returning("id").executeTakeFirstOrThrow();
+    await handle.db.insertInto("identity.user_role").values({
+      user_id: other.id, role_code: "cashier", branch_id: null,
+    }).execute();
+    const login = async (name: string, device: string) => {
+      const r = await loginWithMfa(app, { method: "POST", url: "/auth/login", remoteAddress: "10.99.2.1",
+        payload: { username: name, password: PASSWORD, deviceFingerprint: `${fingerprint}-${device}` } });
+      assert.equal(r.statusCode, 200);
+      return Object.fromEntries(r.cookies.map(c => [c.name, c.value]));
+    };
+    const phone = await login(username, "phone");
+    const desk = await login(username, "desk");
+    const peer = await login(colleague, "peer");
+    const status = async (cookies: Record<string, string>) =>
+      (await app.inject({ method: "GET", url: "/auth/me", cookies })).statusCode;
+    const tablet = await login(username, "tablet");
+    const local = await app.inject({ method: "POST", url: "/auth/logout", cookies: tablet,
+      headers: { "x-csrf-token": tablet.labelmod_csrf! } });
+    assert.equal(local.statusCode, 200);
+    assert.deepEqual(await Promise.all([tablet, phone, desk, peer].map(status)), [401, 200, 200, 200]);
+    const request = { method: "POST" as const, url: "/auth/revoke-all", cookies: phone };
+    assert.equal((await app.inject(request)).statusCode, 403);
+    assert.deepEqual(await Promise.all([phone, desk, peer].map(status)), [200, 200, 200]);
+    const result = await app.inject({ ...request, headers: { "x-csrf-token": phone.labelmod_csrf! } });
+    assert.equal(result.statusCode, 200);
+    assert.ok(result.json().revoked >= 2);
+    assert.deepEqual(await Promise.all([phone, desk, peer].map(status)), [401, 401, 200]);
+    assert.deepEqual(result.cookies.filter(c => c.value === "" && c.expires && c.expires.getTime() < Date.now())
+      .map(c => c.name).sort(), ["labelmod_csrf", "labelmod_session"]);
+  });
+
   test("مجوز از permission_rule خوانده می‌شود، نه از کد", async () => {
     assert.equal((await can(handle.db, { userId, operation: "sale.create" })).verdict, "allow");
     assert.equal((await can(handle.db, { userId, operation: "refund.cash" })).verdict, "deny");

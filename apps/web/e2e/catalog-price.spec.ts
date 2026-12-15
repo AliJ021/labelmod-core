@@ -78,9 +78,9 @@ test("low-stock card on the catalog row comes from the dashboard's own count; an
   const { opsBody } = await import("./fixtures");
   api.defaults["GET /dashboard/operations"] = opsBody({ lowStock: { state: "ready", threshold: "2", total: 5, warehouses: [{ id: "w1", name: "قفسه فروشگاه", count: 5 }] } });
   await page.goto("/?page=catalog");
-  const low = page.getByRole("region", { name: "خلاصهٔ کالا و قیمت" }).getByRole("region", { name: "زیر آستانه" });
+  const low = page.getByRole("region", { name: "خلاصهٔ کالا و قیمت" }).getByRole("region", { name: "کمبود موجودی" });
   await expect(low).toContainText("۵");
-  await expect(low).toContainText("آستانه 2");
+  await expect(low).toContainText("موجودی قابل‌فروش برابر با 2 یا کمتر است");
   api.defaults["GET /dashboard/operations"] = opsBody({ lowStock: { state: "unknown", reason: "آستانهٔ موجودی کم هنوز تعیین نشده است." } });
   await page.reload();
   await expect(low).toContainText("آستانهٔ موجودی کم هنوز تعیین نشده است.");

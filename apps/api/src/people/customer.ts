@@ -81,6 +81,10 @@ export interface Customer {
   creditLimit: string;
   dueDays: number;
   receiptPreference?: boolean;
+  receiptInherited: boolean;
+  marketingInherited: boolean;
+  storeReceiptsEnabled: boolean;
+  storeOffersEnabled: boolean;
   marketingPreference?: boolean;
   consentSms: boolean;
   consentMarketing: boolean;
@@ -133,6 +137,8 @@ interface Row {
   receipt_preference: boolean | null;
   marketing_preference: boolean | null;
   receipt_enabled: boolean;
+  store_receipts_enabled: boolean;
+  store_offers_enabled: boolean;
   address: string | null;
   postal_code: string | null;
   city: string | null;
@@ -160,6 +166,10 @@ function toJson(r: Row): Customer {
     creditLimit: serializeMoney(parseMoney(r.credit_limit)),
     dueDays: Number(r.due_days),
     receiptPreference: r.receipt_preference ?? true,
+    receiptInherited: r.receipt_preference === null,
+    marketingInherited: r.marketing_preference === null,
+    storeReceiptsEnabled: r.store_receipts_enabled,
+    storeOffersEnabled: r.store_offers_enabled,
     marketingPreference: r.marketing_preference ?? true,
     consentSms: r.receipt_enabled,
     consentMarketing: r.offers_enabled,
@@ -205,7 +215,8 @@ const ledgerUnposted = (branches: CustomerBranchScope) => sql`
 const receiptPreference = sql<boolean>`(platform.setting_bool('notify.customer_receipts',true) AND coalesce(c.receipt_preference,true))`;
 const marketingPreference = sql<boolean>`(platform.setting_bool('notify.customer_offers',true) AND coalesce(c.marketing_preference,true))`;
 const selectCustomer = (branches: CustomerBranchScope) => sql`
-  SELECT c.*, ${receiptPreference} AS receipt_enabled, ${marketingPreference} AS offers_enabled, c.birth_date::text AS birth_iso,
+  SELECT c.*, platform.setting_bool('notify.customer_receipts',true) AS store_receipts_enabled,
+    platform.setting_bool('notify.customer_offers',true) AS store_offers_enabled, ${receiptPreference} AS receipt_enabled, ${marketingPreference} AS offers_enabled, c.birth_date::text AS birth_iso,
          ${ledgerUnposted(branches)}::text AS ledger_unposted,
          greatest(${ledgerNet(branches)}, 0)::text AS ledger_owed,
          greatest(-${ledgerNet(branches)}, 0)::text AS ledger_credit,
@@ -512,7 +523,7 @@ export class CustomerService {
 
       await sql`
         SELECT platform.audit('customer.create', 'customer', ${c.id}::text,
-          ${JSON.stringify({ mobile })}::jsonb, ${input.actorId}::uuid)
+          ${JSON.stringify({ mobile, consentSms:input.consentSms ?? null, consentMarketing:input.consentMarketing ?? null })}::jsonb, ${input.actorId}::uuid)
       `.execute(trx);
 
       return { id: c.id, created: true };
@@ -538,11 +549,12 @@ export class CustomerService {
     province?: string | null | undefined;
     actorId: string;
   }): Promise<void> {
-    const before = await this.byId(input.id);
-    if (!before) throw new CustomerError("customer_not_found", "مشتری یافت نشد", 404);
-
     await this.#db.transaction().execute(async (trx) => {
       await setActor(trx, input.actorId);
+      const before = await trx.selectFrom("sales.customer")
+        .select(["credit_limit", "receipt_preference", "marketing_preference", "status"])
+        .where("id", "=", input.id).forUpdate().executeTakeFirst();
+      if (!before) throw new CustomerError("customer_not_found", "مشتری یافت نشد", 404);
       // ⚠️ کد پستی **پیش از درج** نرمال می‌شود و اگر ده رقم نبود رد
       // می‌شود — نه اینکه نصفه بنشیند. کد پستی نصفه یعنی برچسب پستی
       // غلط چاپ شود و بسته برنگردد؛ بدتر از خالی بودنش.
@@ -591,15 +603,15 @@ export class CustomerService {
           ${JSON.stringify({
             creditLimit:
               input.creditLimit === undefined ? null : serializeMoney(input.creditLimit),
-            consentSms: input.consentSms ?? null,
-            consentMarketing: input.consentMarketing ?? null,
+            consentSms: input.consentSms ?? before.receipt_preference,
+            consentMarketing: input.consentMarketing ?? before.marketing_preference,
             status: input.status ?? null,
           })}::jsonb,
           ${input.actorId}::uuid, NULL,
           ${JSON.stringify({
-            creditLimit: before.creditLimit,
-            consentSms: before.consentSms,
-            consentMarketing: before.consentMarketing,
+            creditLimit: before.credit_limit,
+            consentSms: before.receipt_preference,
+            consentMarketing: before.marketing_preference,
             status: before.status,
           })}::jsonb)
       `.execute(trx);
@@ -631,7 +643,7 @@ export class CustomerService {
              (CASE WHEN f.payable IS NULL THEN i.net_amount ELSE
                (SELECT sum(mi.net_amount-coalesce((SELECT sum(r.net_amount) FROM sales.sale_return r WHERE r.invoice_id=mi.id AND r.status='posted'),0))
                 FROM sales.receipt_members(i.id) m JOIN sales.invoice mi ON mi.id=m.id) END)::text AS net_amount,
-             coalesce(f.received,i.paid_amount)::text AS paid_amount, occurred_at
+             coalesce(f.received,i.paid_amount+sales.receipt_allocated(i.id))::text AS paid_amount, occurred_at
         FROM sales.invoice i LEFT JOIN LATERAL sales.exchanged_receipt_totals(i.id) f ON true
        WHERE sales.exchange_receipt_root(i.id)=i.id AND customer_id = ${id}::uuid AND status <> 'draft'
          ${branches === "all" ? sql`` : sql`AND branch_id = ANY(${branches}::uuid[])`}

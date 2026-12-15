@@ -286,6 +286,10 @@ export const session = {
     return api.post<{ locked: boolean }>("/auth/lock");
   },
 
+  logoutEverywhere(): Promise<{ revoked: number }> {
+    return api.post<{ revoked: number }>("/auth/revoke-all");
+  },
+
   logout(): Promise<{ ok: boolean }> {
     return api.post<{ ok: boolean }>("/auth/logout");
   },

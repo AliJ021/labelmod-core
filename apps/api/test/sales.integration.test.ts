@@ -500,10 +500,16 @@ describe("فروش و صندوق روی دیتابیس واقعی", { skip }, ()
     const next = await app.inject({method:"POST",url:"/shifts",...c,payload:{branchId:BRANCH,openingCash:"0",openingNote:"تست شیفت روز بعد"}});
     assert.equal(next.statusCode,201,next.body);
     const target = next.json().id;
+    await sql`UPDATE sales.invoice SET occurred_at=now()-interval '1 day' WHERE id=${draftId}::uuid`.execute(handle.db);
     for (let attempt = 0; attempt < 2; attempt++) {
       const resumed = await app.inject({method:"POST",url:`/invoices/${draftId}/resume-shift`,...c,payload:{shiftId:target}});
       assert.equal(resumed.statusCode,200,resumed.body);
       assert.equal(resumed.json().shiftId,target);
+      const day = await sql<{ current_day: boolean }>`
+        SELECT platform.business_date(occurred_at)=platform.business_date() AS current_day
+        FROM sales.invoice WHERE id=${draftId}::uuid
+      `.execute(handle.db);
+      assert.equal(day.rows[0]?.current_day, true);
     }
     await sql`UPDATE sales.cash_shift SET sale_cutoff_at=now()-interval '1 second' WHERE id=${target}::uuid`.execute(handle.db);
     const closeDue = () => sql<{n:number}>`SELECT sales.auto_close_due_shifts(${supervisorId}::uuid) AS n`.execute(handle.db);
@@ -515,6 +521,78 @@ describe("فروش و صندوق روی دیتابیس واقعی", { skip }, ()
     assert.equal(ended.status,"closed");
     assert.equal((await handle.db.selectFrom("sales.invoice").select("status").where("id","=",draftId).executeTakeFirstOrThrow()).status,"draft");
 
+  });
+
+  test("ادامهٔ سبد بیعانه‌دار در شیفت جدید، تاریخ دریافت را حفظ می‌کند و فروش امروز ثبت می‌شود", async () => {
+    const c = await loginAs(cashier);
+    const open = async () => {
+      const result = await app.inject({ method: "POST", url: "/shifts", ...c,
+        payload: { branchId: BRANCH, openingCash: "0", openingNote: "آزمون سبد بیعانه‌دار" } });
+      assert.equal(result.statusCode, 201, result.body);
+      return result.json().id as string;
+    };
+    const previous = await open();
+    const sale = await app.inject({ method: "POST", url: "/invoices", ...c,
+      payload: { branchId: BRANCH, warehouseId: STORE_WH, channel: "pos" } });
+    assert.equal(sale.statusCode, 201, sale.body);
+    const id = sale.json().id as string;
+    const post = (action: string, payload: Record<string, string>) => app.inject({
+      method: "POST", url: `/invoices/${id}/${action}`, ...c, payload,
+    });
+    const line = await post("lines", { variationId, qty: "1" });
+    assert.equal(line.statusCode, 201, line.body);
+    const first = await post("payments", { methodCode: "card", amount: "100000", refNo: "FIRST" });
+    assert.equal(first.statusCode, 201, first.body);
+    await sql`UPDATE sales.invoice SET occurred_at=now()-interval '1 day' WHERE id=${id}::uuid`.execute(handle.db);
+    await sql`UPDATE treasury.payment SET occurred_at=now()-interval '1 day' WHERE invoice_id=${id}::uuid`.execute(handle.db);
+    await sql`UPDATE sales.cash_shift SET opened_at=now()-interval '1 day', sale_cutoff_at=now()-interval '1 second'
+      WHERE id=${previous}::uuid`.execute(handle.db);
+    const close = () => sql`SELECT sales.auto_close_due_shifts(${supervisorId}::uuid)`.execute(handle.db);
+    await close();
+    const target = await open();
+    const resumed = await post("resume-shift", { shiftId: target });
+    assert.equal(resumed.statusCode, 200, resumed.body);
+    const last = await post("payments", { methodCode: "card", amount: (BigInt(line.json().lines[0].unitPrice) - 100000n).toString(), refNo: "LAST" });
+    assert.equal(last.statusCode, 201, last.body);
+    const final = await post("finalize", {});
+    assert.equal(final.statusCode, 200, final.body);
+    await sql`UPDATE sales.cash_shift SET sale_cutoff_at=now()-interval '1 second' WHERE id=${target}::uuid`.execute(handle.db);
+    await close();
+    const evidence = await sql`
+      SELECT (SELECT count(*)::int FROM treasury.payment WHERE invoice_id=i.id) AS receipts,
+        EXISTS(SELECT FROM treasury.payment p WHERE p.invoice_id=i.id AND p.shift_id=${previous}::uuid
+          AND platform.business_date(p.occurred_at)=platform.business_date()-1 AND p.amount=100000) AS preserved,
+        (SELECT count(*)::int FROM ledger.journal_entry e WHERE e.ref_type='posting_batch' AND e.ref_id=i.posting_batch_id
+          AND e.kind IN ('sale_shift','shift_cogs') AND e.entry_date=platform.business_date()) AS entries
+      FROM sales.invoice i WHERE i.id=${id}::uuid`.execute(handle.db);
+    assert.deepEqual(evidence.rows[0], { receipts: 2, preserved: true, entries: 2 });
+  });
+
+  test("دریافت نقدی با حساب کارت‌خوان پیش از ثبت رد می‌شود", async () => {
+    const s = await loginAs(supervisor);
+    const inv = await app.inject({
+      method: "POST",
+      url: "/invoices",
+      ...s,
+      payload: { branchId: BRANCH, warehouseId: STORE_WH, channel: "web" },
+    });
+    const id = inv.json().id as string;
+    await app.inject({
+      method: "POST",
+      url: `/invoices/${id}/lines`,
+      ...s,
+      payload: { variationId, qty: "1" },
+    });
+    const invalid = await app.inject({
+      method: "POST",
+      url: `/invoices/${id}/payments`,
+      ...s,
+      payload: { methodCode: "cash", amount: "1200000", accountId: "00000000-0000-7000-8000-000000000203" },
+    });
+    assert.equal(invalid.statusCode, 422, invalid.body);
+    assert.equal(invalid.json().error.code, "payment_account_mismatch");
+    const rows = await handle.db.selectFrom("treasury.payment").select("id").where("invoice_id", "=", id).execute();
+    assert.equal(rows.length, 0);
   });
 
   test("سبدی که پول رویش نشسته، بی‌سروصدا رها نمی‌شود", async () => {
@@ -748,5 +826,87 @@ describe("فروش و صندوق روی دیتابیس واقعی", { skip }, ()
     });
     assert.equal(r.statusCode, 200, r.body);
     assert.equal(r.json().gift, null, "فاکتور معمولی سطر هدیه ندارد");
+  });
+
+  async function lastUnit(tag: string) {
+    const s = await loginAs(cashier);
+    const sku = tag + suffix;
+    const product = await sql<{id:string}>`INSERT INTO catalog.product(code,name_internal)
+      VALUES (${sku},'تک‌سایز') RETURNING id`.execute(handle.db);
+    const v = await sql<{id:string}>`INSERT INTO catalog.variation(product_id,sku,barcode,color,size)
+      VALUES (${product.rows[0]!.id}::uuid,${sku},${sku},'مشکی','36') RETURNING id`.execute(handle.db);
+    const variationId = v.rows[0]!.id;
+    await sql`INSERT INTO catalog.price(variation_id,price_list,amount) VALUES (${variationId}::uuid,'default',100000)`.execute(handle.db);
+    await sql`SELECT inventory.apply_movement(${variationId}::uuid,${STORE_WH}::uuid,1,
+      'purchase_receipt','test_receipt',${variationId}::uuid,${supervisorId}::uuid,40000)`.execute(handle.db);
+    const cart = async () => {
+      const id = await openInvoice(s);
+      const r = await app.inject({ method:"POST", url:`/invoices/${id}/scan`, ...s, payload:{ variationId } });
+      assert.equal(r.statusCode, 200, r.body);
+      return id;
+    };
+    const post = (id:string, path:string, payload:Record<string,unknown> = {}) =>
+      app.inject({ method:"POST", url:`/invoices/${id}/${path}`, ...s, payload });
+    const pay = (id:string, amount = "100000") => post(id, "payments", { methodCode:"cash", amount });
+    const balance = async () => (await sql`SELECT on_hand::int, reserved::int FROM inventory.stock_balance
+      WHERE variation_id=${variationId}::uuid AND warehouse_id=${STORE_WH}::uuid`.execute(handle.db)).rows[0];
+    return { first:await cart(), second:await cart(), post, pay, balance, variationId };
+  }
+
+  test("توقف فروش پیش از نخستین پرداخت حتی با رزرو موقت اعمال می‌شود", async () => {
+    const {first, variationId, post, pay, balance} = await lastUnit("pause");
+    assert.equal((await post(first, "checkout-hold")).statusCode, 200);
+    await handle.db.transaction().execute(async trx => {
+      await sql`SELECT platform.set_actor(${supervisorId}::uuid)`.execute(trx);
+      await sql`SELECT catalog.set_variation_status(${variationId}::uuid,'paused')`.execute(trx);
+    });
+    const payment = await pay(first);
+    assert.equal(payment.statusCode, 409, payment.body);
+    assert.match(payment.json().error.message, /متوقف/);
+    assert.equal((await sql`SELECT FROM treasury.payment WHERE invoice_id=${first}::uuid`.execute(handle.db)).rows.length,0);
+    assert.deepEqual(await balance(), { on_hand:1, reserved:1 });
+  });
+
+  test("رقابت دو صندوق برای آخرین عدد فقط یک دریافت و یک خروج دارد", async () => {
+    const { first, second, pay, post, balance } = await lastUnit("race");
+    const result = await Promise.all([pay(first), pay(second)]);
+    assert.deepEqual(result.map(r => r.statusCode).sort(), [201,409], result.map(r => r.body).join(" "));
+    assert.deepEqual(await balance(), { on_hand:1, reserved:1 });
+    const winner = result[0].statusCode === 201 ? first : second;
+    const sale = await post(winner, "finalize");
+    assert.equal(sale.statusCode, 200, sale.body);
+    assert.deepEqual(await balance(), { on_hand:0, reserved:0 });
+    const money = await sql<{amount:number}>`SELECT sum(amount)::int AS amount FROM treasury.payment
+      WHERE invoice_id IN (${first}::uuid,${second}::uuid)`.execute(handle.db);
+    assert.equal(money.rows[0]?.amount, 100000);
+  });
+
+  test("انقضای سبد بی‌پرداخت و حفظ بیعانه پس از سررسید و توقف فروش", async () => {
+    const { first, second, pay, post, balance, variationId } = await lastUnit("hold");
+    const hold = await post(first, "checkout-hold");
+    assert.equal(hold.statusCode, 200, hold.body);
+    assert.ok(hold.json().stockHold.expiresAt);
+    assert.equal((await post(first, "checkout-hold")).statusCode, 200);
+    assert.equal((await pay(second)).statusCode, 409);
+    await sql`UPDATE sales.checkout_hold SET expires_at=now()-interval '1 minute' WHERE invoice_id=${first}::uuid`.execute(handle.db);
+    await sql`SELECT sales.expire_checkout_holds()`.execute(handle.db);
+    assert.deepEqual(await balance(), { on_hand:1, reserved:0 });
+    assert.equal((await pay(second,"60000")).statusCode, 201);
+    const timed = await post(second, "checkout-hold", { minutes:30 });
+    assert.ok(timed.json().stockHold.reviewAt);
+    assert.equal(timed.json().stockHold.expiresAt, null);
+    await sql`UPDATE sales.checkout_hold SET review_at=now()-interval '1 minute' WHERE invoice_id=${second}::uuid`.execute(handle.db);
+    await sql`SELECT sales.expire_checkout_holds()`.execute(handle.db);
+    assert.deepEqual(await balance(), { on_hand:1, reserved:1 });
+    assert.equal((await pay(first)).statusCode, 409);
+    const manual = await post(second, "checkout-hold", { minutes:null });
+    assert.deepEqual(manual.json().stockHold, { expiresAt:null, reviewAt:null });
+    await handle.db.transaction().execute(async trx => {
+      await sql`SELECT platform.set_actor(${supervisorId}::uuid)`.execute(trx);
+      await sql`SELECT catalog.set_variation_status(${variationId}::uuid,'paused')`.execute(trx);
+    });
+    assert.equal((await pay(second,"40000")).statusCode, 201);
+    assert.equal((await post(second,"finalize")).statusCode, 200);
+    assert.deepEqual(await balance(), { on_hand:0, reserved:0 });
   });
 });

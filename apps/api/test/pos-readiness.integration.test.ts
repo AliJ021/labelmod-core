@@ -466,7 +466,10 @@ describe("آمادگی API صندوق", { skip }, () => {
     const list = await app.inject({method:"GET",url:`/pos/products/${v.product_id}/variations?warehouseId=${STORE_WH}`,...s});
     assert.equal(list.statusCode,200,list.body);
     const rows = list.json().variations;
-    assert.equal(rows.find((r:{id:string})=>r.id===variationId).available,"100.000");
+    // An earlier proforma test can leave a partly paid draft. Compare with physical units minus live claims.
+    const expected = await sql<{qty:string}>`SELECT (on_hand-reserved)::numeric(18,3)::text AS qty
+      FROM inventory.stock_balance WHERE variation_id=${variationId}::uuid AND warehouse_id=${STORE_WH}::uuid`.execute(handle.db);
+    assert.equal(rows.find((r:{id:string})=>r.id===variationId).available,expected.rows[0]!.qty);
     assert.equal(rows.find((r:{id:string})=>r.id===variationId).price,"1000001");
     assert.equal(rows.find((r:{id:string})=>r.id===extra.rows[0]!.id).price,null);
     assert.ok(rows.every((r:Record<string,unknown>)=>!("cost" in r) && !("cost_price" in r)));
@@ -2760,6 +2763,100 @@ describe("آمادگی API صندوق", { skip }, () => {
       assert.equal((await finalize(unpaid.invoiceId)).statusCode, 200);
     } finally { await setRequired(false); }
   });
+  test("تعلیق مدیر فقط با تصمیم مجاز روی همان درخواست رفع می‌شود و پرداخت و رزرو می‌ماند", async () => {
+    const { s, invoiceId } = await newCart();
+    const name = `review_admin_${suffix}`;
+    const manager = await handle.db.insertInto("identity.app_user").values({
+      username:name, full_name:"مدیر رسیدگی", password_hash:await hashSecret(PASSWORD),
+      is_active:true, mobile:null, pin_hash:null, totp_secret:null,
+    }).returning("id").executeTakeFirstOrThrow();
+    await handle.db.insertInto("identity.user_role").values({user_id:manager.id,role_code:"admin",branch_id:null}).execute();
+    const admin = await loginAs(name);
+    const review = (actor: typeof s, payload: Record<string,unknown>) =>
+      app.inject({method:"PATCH",url:`/invoices/${invoiceId}/review`,...actor,payload});
+    const dashboard = async (actor: typeof s, branch = BRANCH) =>
+      (await app.inject({method:"GET",url:`/dashboard/operations?branchId=${branch}`,...actor})).json();
+    const pay = (amount: string) => app.inject({method:"POST",url:`/invoices/${invoiceId}/payments`,...s,
+      payload:{methodCode:"cash",amount}});
+    const paid = await pay("600000");
+    assert.equal(paid.statusCode,201,paid.body);
+    const hold = {hold:true, mode:"manager", reason:"بررسی مانده"};
+    const resume = {hold:false,reason:"ادامهٔ فروش"};
+    const request = await review(s,hold);
+    assert.equal(request.statusCode,200,request.body);
+    assert.equal((await review(s,resume)).statusCode,403);
+    assert.equal((await review(s,{hold:true,reason:"تعلیق موقت"})).statusCode,409);
+    assert.equal((await review(await loginAs(outsider),resume)).statusCode,403);
+    assert.equal((await review(admin,resume)).statusCode,409);
+    assert.ok((await pay("400001")).statusCode>=400);
+    assert.ok((await app.inject({method:"POST",url:`/invoices/${invoiceId}/cancel`,...s,payload:{}})).statusCode>=400);
+    assert.equal((await dashboard(s)).managerReviews,undefined);
+    assert.equal((await dashboard(admin,otherBranchId)).managerReviews.count,0);
+    assert.deepEqual((await dashboard(admin)).managerReviews,{count:1,firstId:invoiceId});
+    const overview = await app.inject({method:"GET",url:`/invoices/${invoiceId}/overview`,...admin});
+    assert.equal(overview.statusCode,200,overview.body);
+    const requestId = overview.json().invoice.managerRequestId as string;
+    assert.ok(requestId);
+    assert.equal((await review(s,{...resume,requestId})).statusCode,403);
+    const assertProtected = async () => {
+      const row = await sql<{paid:string; reserved:string}>`
+        SELECT (SELECT sum(amount)::text FROM treasury.payment WHERE invoice_id=${invoiceId}::uuid AND status='succeeded') paid,
+          (SELECT sum(qty)::text FROM inventory.stock_reservation WHERE source='pos_checkout' AND source_ref=${invoiceId}
+            AND released_at IS NULL AND expires_at='infinity') reserved`.execute(handle.db);
+      assert.equal(row.rows[0]!.paid,"600000");
+      assert.equal(Number(row.rows[0]!.reserved),1);
+    };
+    await assertProtected();
+    const decisions = await Promise.all([review(admin,{...resume,requestId}),review(admin,{...resume,requestId})]);
+    assert.deepEqual(decisions.map(d=>d.statusCode).sort(),[200,409]);
+    await assertProtected();
+    assert.equal((await dashboard(admin)).managerReviews.count,0);
+    assert.equal((await review(s,hold)).statusCode,200);
+    assert.equal((await review(admin,{...resume,requestId})).statusCode,409);
+    const log = await sql<{n:number}>`SELECT count(*)::int n FROM platform.audit_log
+      WHERE entity_id=${invoiceId} AND action='invoice.manager_resume'`.execute(handle.db);
+    assert.equal(log.rows[0]?.n,1);
+    const latest = (await app.inject({method:"GET",url:`/invoices/${invoiceId}/overview`,...admin})).json();
+    assert.equal(latest.canDecide,true);
+    assert.deepEqual(latest.reviewHistory.map((e:{action:string})=>e.action),
+      ["invoice.manager_hold","invoice.manager_resume","invoice.manager_hold"]);
+    assert.equal(latest.reviewHistory[1].reason,resume.reason);
+    assert.equal(latest.reviewHistory[1].actor,"مدیر رسیدگی");
+    const decision = {requestId:latest.invoice.managerRequestId,reason:"بازگرداندن وجه"};
+    const reject = await app.inject({method:"POST",url:`/invoices/${invoiceId}/cancel`,...admin,payload:decision});
+    assert.equal(reject.statusCode,409,reject.body);
+    assert.equal((await dashboard(admin)).managerReviews.count,1);
+    await assertProtected();
+    const refund = () => app.inject({method:"POST",url:`/invoices/${invoiceId}/refund-draft`,...admin,
+      headers:{...admin.headers,"idempotency-key":`refund-review-${invoiceId}`},
+      payload:{...decision,confirmed:true,paymentIds:latest.payments.map((p:{id:string})=>p.id)}});
+    const result = await refund();
+    assert.equal(result.statusCode,200,result.body);
+    assert.equal(result.json().invoice.status,"cancelled");
+    assert.equal((await refund()).json().replayed,true);
+    assert.equal((await dashboard(admin)).managerReviews.count,0);
+    const empty = await newCart();
+    const url = `/invoices/${empty.invoiceId}`;
+    const holdUnpaid = () => app.inject({method:"PATCH",url:url+"/review",...s,payload:hold});
+    const expires = async () => (await sql<{timed:boolean}>`SELECT expires_at IS NOT NULL timed
+      FROM sales.checkout_hold WHERE invoice_id=${empty.invoiceId}::uuid AND state='active'`.execute(handle.db)).rows[0]?.timed;
+    assert.equal((await app.inject({method:"POST",url:url+"/checkout-hold",...s,payload:{}})).statusCode,200);
+    assert.equal(await expires(),true);
+    assert.equal((await holdUnpaid()).statusCode,200);
+    assert.equal(await expires(),false);
+    const first = (await app.inject({method:"GET",url:url+"/overview",...admin})).json();
+    assert.equal((await app.inject({method:"PATCH",url:url+"/review",...admin,
+      payload:{...resume,requestId:first.invoice.managerRequestId}})).statusCode,200);
+    assert.equal(await expires(),true);
+    assert.equal((await holdUnpaid()).statusCode,200);
+    const unpaid = (await app.inject({method:"GET",url:url+"/overview",...admin})).json();
+    const cancel = await app.inject({method:"POST",url:url+"/cancel",...admin,
+      payload:{requestId:unpaid.invoice.managerRequestId,reason:"انصراف از خرید"}});
+    assert.equal(cancel.statusCode,200,cancel.body);
+    assert.equal(cancel.json().status,"cancelled");
+    assert.equal(await expires(),undefined);
+  });
+
   test("فروش منتسب، تعلیق پیش‌نویس و نام تاریخی رسید در صندوق مشترک", async () => {
     const {s,invoiceId}=await newCart();
     const users=await app.inject({method:"GET",url:`/pos/sellers?branchId=${BRANCH}`,...s});
