@@ -219,6 +219,7 @@ describe("رجیستری تنظیمات — شخصی جدا از مدیریتی 
    */
   const SERVER: Record<string, readonly [file: string, route: string]> = {
     keys: ["settings-routes.ts", "/settings"],
+    sms: ["melipayamak-routes.ts", "/settings/melipayamak-credential"],
     health: ["health-routes.ts", "/health/alerts"],
     woocommerce: ["woocommerce-diagnostics-routes.ts", "/settings/woocommerce"],
     backups: ["backup-routes.ts", "/backups"],
@@ -281,7 +282,7 @@ describe("رجیستری تنظیمات — شخصی جدا از مدیریتی 
   test("مجوز مدیریتی جزئی: فقط بخش‌های همان مجوز", () => {
     const verdicts = new Map([...all("deny"), ["settings.view", "allow"]] as [string, Verdict][]);
     const view = settingsView(null, { state: "ready", verdicts });
-    assert.deepEqual(keys(view.visible), ["appearance", "pin", "twofactor", "keys", "health", "woocommerce", "accounts", "mapping", "snappay", "digipay", "terminals", "opening"]);
+    assert.deepEqual(keys(view.visible), ["appearance", "pin", "twofactor", "keys", "sms", "health", "woocommerce", "accounts", "mapping", "snappay", "digipay", "terminals", "opening"]);
     assert.equal(view.selected, "keys");
     for (const denied of ["backups", "staff", "permissions", "devices"] as const) assert.equal(settingsView(denied, { state: "ready", verdicts }).blocked, "denied", denied);
   });

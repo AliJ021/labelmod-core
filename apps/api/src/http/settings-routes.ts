@@ -17,6 +17,7 @@
  * داده نوشته شده. جابه‌جا کردنش یک UPDATE است، نه یک Deploy.
  */
 import type { FastifyInstance } from "fastify";
+import { smsDigits, toLocalMobile } from "../worker/sms.ts";
 import { z } from "zod";
 import { AuthError, type ResolvedSession } from "../auth/service.ts";
 import { requireHumanSession } from "../auth/human-session.ts";
@@ -117,6 +118,19 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: SettingsRoute
     const s = session(req);
     const key = settingKey.parse((req.params as { key: string }).key);
     const body = patchBody.parse(req.body);
+    if (typeof body.value === "string" && (key === "notify.sms_sender" || key === "notify.manager_mobile")) {
+      const raw = smsDigits(body.value);
+      if (key === "notify.manager_mobile" && raw) {
+        const mobile = toLocalMobile(raw);
+        if (!mobile || !/^09[0-9]{9}$/.test(mobile) || !/^\+?[0-9 ()-]+$/.test(raw))
+          throw new SettingError("bad_manager_mobile","شمارهٔ موبایل مدیر را کامل وارد کنید.",422);
+        body.value = mobile;
+      } else {
+        if (key === "notify.sms_sender" && !/^[0-9]*$/.test(raw))
+          throw new SettingError("bad_sender","خط فرستنده فقط باید رقم داشته باشد.",422);
+        body.value = raw;
+      }
+    }
     if (key === "payment.digipay_account_id") throw new SettingError("dedicated_setting", "حساب دیجی‌پی را از بخش اختصاصی دیجی‌پی تنظیم کنید.", 422);
     if (key === "payment.snappay_account_id") throw new SettingError("dedicated_setting", "حساب اسنپ‌پی را از بخش اختصاصی اسنپ‌پی تنظیم کنید.", 422);
 

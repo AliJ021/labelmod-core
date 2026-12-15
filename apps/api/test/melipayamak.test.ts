@@ -112,3 +112,83 @@ test("manager alerts use the selected shared patterns without a sender line", as
     [31,["دریافتی","500,000","امروز سررسید است"]],[32,["بکاپ دیر شده","1"]]
   ]);
 });
+
+test("HTTP success requires per-recipient evidence from each SMS provider",async()=>{
+  const original=globalThis.fetch;
+  try {
+    for(const provider of ["smsir","kavenegar"]) {
+      const sender=makeSender({provider,sender:"1000",apiKey:"fake"});
+      const send=()=>sender.send("09120000000","test");
+      globalThis.fetch=async()=>Response.json({status:400,return:{status:400}});
+      await assert.rejects(send,/نپذیرفت/);
+      globalThis.fetch=async()=>Response.json({});
+      await assert.rejects(send,/تأیید معتبر/);
+      globalThis.fetch=async()=>Response.json(provider==="smsir"
+        ? {status:1,data:{messageIds:[123456]}} : {return:{status:200},entries:[{messageid:123456}]});
+      assert.equal(await send(),"123456");
+    }
+  }finally{globalThis.fetch=original;}
+});
+
+for (const transport of ["panel", "console"] as const) {
+  const panel = transport === "panel";
+  const connection = { ...config, transport, accountName: "shop", invoicePattern: 52 };
+  const id = "3741437414";
+  const ack = (reference: unknown, status: unknown = panel ? 1 : "") =>
+    panel ? { RetStatus: status, Value: reference } : { status, recId: reference };
+  const credit = (amount: unknown, status: unknown = panel ? 1 : null) =>
+    panel ? { RetStatus: status, Value: amount } : { status, amount };
+
+  test(`Meli ${transport}: preserve exact reference strings and safe numeric acknowledgments`, async t => {
+    const sender = makeSender(connection);
+    const long = "9007199254740993";
+    const mock = t.mock.method(globalThis, "fetch", async () => Response.json(ack(long)));
+    assert.equal(await sender.send(to, message), long);
+    mock.mock.mockImplementation(async () => Response.json(ack(Number(id), panel ? "1" : null)));
+    assert.equal(await sender.send(to, message, { purpose: "invoice", args: ["1548", "50000"] }), id);
+  });
+
+  for (const [name, payload] of [
+    ["missing status and ID", {}],
+    ["missing ID", ack(undefined)],
+    ["non-scalar ID", ack([id])],
+    ["unsafe numeric ID", ack(Number.MAX_SAFE_INTEGER + 1)],
+    ["non-scalar status", ack(id, [1])],
+    ["inconsistent acknowledgment", ack(id, panel ? 0 : "private-marker")],
+    ["malformed ID", ack("001234567")],
+  ] as const) {
+    test(`Meli ${transport}: ${name} is uncertain and cannot trigger an automatic resend`, async t => {
+      const mock = t.mock.method(globalThis, "fetch", async () => Response.json(payload));
+      await assert.rejects(makeSender(connection).send(to, message), (error: unknown) => {
+        assert.ok(error instanceof SmsError);
+        assert.equal(error.uncertain, true);
+        assert.doesNotMatch(error.message, /private-marker|not-real|09120000000/);
+        return true;
+      });
+      assert.equal(mock.mock.callCount(), 1);
+    });
+  }
+
+  test(`Meli ${transport}: explicit rejection is final`, async t => {
+    t.mock.method(globalThis, "fetch", async () => Response.json(ack(0, panel ? 0 : "private-marker")));
+    await assert.rejects(makeSender(connection).send(to, message), { permanent: true, uncertain: false });
+  });
+
+  test(`Meli ${transport}: zero credit is valid, malformed status or amount is not`, async t => {
+    let payload = credit("0");
+    t.mock.method(globalThis, "fetch", async () => Response.json(payload));
+    assert.equal(await meliCredit(connection), 0);
+    payload = credit(42.5);
+    assert.equal(await meliCredit(connection), 42.5);
+    for (const invalid of [credit(1, [1]), credit(1, false), credit(1, 0), credit([1]), credit(-1), credit(undefined)]) {
+      payload = invalid;
+      await assert.rejects(meliCredit(connection), SmsError);
+    }
+  });
+}
+
+test("Meli panel: short numeric return codes cannot be used as message references", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ RetStatus: 1, Value: "11" }));
+  const sender = makeSender({ ...config, transport: "panel", accountName: "shop" });
+  await assert.rejects(sender.send(to, message), { permanent: true, uncertain: false });
+});

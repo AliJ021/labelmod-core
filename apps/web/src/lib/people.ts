@@ -50,6 +50,10 @@ export interface Customer {
   creditLimit: string;
   dueDays: number;
   receiptPreference?: boolean;
+  receiptInherited?: boolean;
+  marketingInherited?: boolean;
+  storeReceiptsEnabled?: boolean;
+  storeOffersEnabled?: boolean;
   marketingPreference?: boolean;
   consentSms: boolean;
   consentMarketing: boolean;

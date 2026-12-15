@@ -129,6 +129,7 @@ export const MESSAGE_BUDGET_SECONDS = 60;
 export interface TickResult {
   claimed: number;
   sent: number;
+  skipped: number;
   failed: number;
   dead: number;
   /** پیامی که اجاره‌اش به Worker دیگری رسید؛ این Worker هیچ وضعیتی از آن را عوض نکرد. */
@@ -154,7 +155,12 @@ export interface TickResult {
  *    اصلاً کاری ندارد». برای موضوعی که کانال دیگری هم دارد (Webhook،
  *    Push سایت) این **غلط** است و پیام را بی‌صدا می‌بلعد.
  */
-const SMS_ONLY_TOPICS = new Set(["invoice.finalized", "cheque.due", "manager.digest"]);
+async function closeDigest(db: LoopOptions["db"], msg: {payload:Record<string,unknown>}, state:"failed"|"skipped") {
+  await sql`UPDATE platform.manager_digest SET state=${state}, updated_at=now()
+    WHERE report_date::text=${String(msg.payload["date"] ?? "")} AND state='queued'`.execute(db);
+}
+
+const SMS_ONLY_TOPICS = new Set(["cheque.due", "manager.digest"]);
 
 /**
  * تولیدکننده‌ها: هشدار چک، زنگ سلامت و انقضای رزرو اینستاگرام. هر سه روزانه یا
@@ -220,6 +226,7 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
   const out: TickResult = {
     claimed: 0,
     sent: 0,
+    skipped: 0,
     failed: 0,
     dead: 0,
     lost: 0,
@@ -254,34 +261,37 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
   out.claimed = claimed.rows.length;
   if (claimed.rows.length === 0) return out;
 
-  // خطای تنظیم پیامک فقط هنگام ارسال همان پیام اثر دارد؛ Push سایت مستقل است.
-  const sender = {
-    async send(to: string, text: string, pattern?: import("./sms.ts").SmsPattern) {
-      const connection = settings.provider === "melipayamak"
-        ? await readMeliConnection(opts.db, opts.smsCredentialKey) : { apiKey: opts.smsApiKey };
-      return makeSender({ provider: settings.provider, sender: settings.sender, ...connection }).send(to, text, pattern);
-    },
+  const context = (settings: Awaited<ReturnType<typeof readNotifySettings>>) => {
+    // خطای تنظیم پیامک فقط هنگام ارسال همان پیام اثر دارد؛ Push سایت مستقل است.
+    const sender = {
+      async send(to: string, text: string, pattern?: import("./sms.ts").SmsPattern) {
+        const connection = settings.provider === "melipayamak"
+          ? await readMeliConnection(opts.db, opts.smsCredentialKey) : { apiKey: opts.smsApiKey };
+        return makeSender({ provider: settings.provider, sender: settings.sender, ...connection }).send(to, text, pattern);
+      },
+    };
+
+    /*
+     * ⚠️ فرستندهٔ Webhook هم مثل فرستندهٔ پیامک **بعد از** برداشتن پیام‌ها
+     *    ساخته می‌شود. خاموش‌بودنش خطا نیست — `makeWebhookSender` خودش
+     *    بی‌صدا برمی‌گردد — پس اینجا `try` لازم ندارد.
+     */
+    const webhook = makeWebhookSender({
+      enabled: settings.webhookEnabled,
+      url: settings.webhookUrl,
+      token: opts.webhookToken,
+    });
+
+    const webPush = {
+      async send(message: Parameters<ReturnType<typeof makeWebPushSender>["send"]>[0]) {
+        const secret = settings.webPushEnabled ? await wooSigningKey(opts.webPushSecret) : undefined;
+        return makeWebPushSender({ enabled: settings.webPushEnabled, baseUrl: settings.webSiteUrl, secret }, opts.webPushDeps).send(message);
+      },
+    };
+
+    return { db: opts.db, settings, sms: sender, smsCredentialKey: opts.smsCredentialKey, webhook, webPush };
   };
-
-  /*
-   * ⚠️ فرستندهٔ Webhook هم مثل فرستندهٔ پیامک **بعد از** برداشتن پیام‌ها
-   *    ساخته می‌شود. خاموش‌بودنش خطا نیست — `makeWebhookSender` خودش
-   *    بی‌صدا برمی‌گردد — پس اینجا `try` لازم ندارد.
-   */
-  const webhook = makeWebhookSender({
-    enabled: settings.webhookEnabled,
-    url: settings.webhookUrl,
-    token: opts.webhookToken,
-  });
-
-  const webPush = {
-    async send(message: Parameters<ReturnType<typeof makeWebPushSender>["send"]>[0]) {
-      const secret = settings.webPushEnabled ? await wooSigningKey(opts.webPushSecret) : undefined;
-      return makeWebPushSender({ enabled: settings.webPushEnabled, baseUrl: settings.webSiteUrl, secret }, opts.webPushDeps).send(message);
-    },
-  };
-
-  const ctx = { db: opts.db, settings, sms: sender, smsCredentialKey: opts.smsCredentialKey, webhook, webPush };
+  const batchContext = context(settings);
 
   for (const row of claimed.rows) {
     const msg: OutboxMessage = {
@@ -336,17 +346,22 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
      *    هیچ کاری نمی‌کند. Push سایت هم از همین‌جا رد می‌شد — پیام
      *    `sent` علامت می‌خورد بی‌آنکه هرگز فرستاده شود.
      */
-    if (!settings.smsEnabled && SMS_ONLY_TOPICS.has(msg.topic)) {
-      if (await complete(opts, lease)) out.sent++;
-      else out.lost++;
-      continue;
-    }
-
     let result: Awaited<ReturnType<typeof handler>>;
     try {
-      result = await handler(ctx, msg);
+      // A cashier may disable receipts while an earlier network call is still pending.
+      const current = msg.topic.startsWith("web.") ? batchContext : context(await readNotifySettings(opts.db));
+      const dryRun = current.settings.provider === "log" || msg.payload["sms_test_mode"] === true;
+      if (dryRun && msg.topic === "health.alert") current.settings.smsEnabled = false;
+      if ((SMS_ONLY_TOPICS.has(msg.topic) || msg.topic === "auth.sms_otp" || msg.topic === "customer.receipt_otp")
+          && (!current.settings.smsEnabled || dryRun)) {
+        if (msg.topic === "manager.digest") await closeDigest(opts.db, msg, "skipped");
+        if (await complete(opts, lease)) out.skipped++;
+        else out.lost++;
+        continue;
+      }
+      result = await handler(current, msg);
     } catch (err) {
-      const permanent = err instanceof SmsError && err.permanent;
+      const permanent = err instanceof SmsError && (err.permanent || err.uncertain);
       const retryAfter = err instanceof SmsError ? err.retryAfterSeconds : null;
       const message = err instanceof Error ? err.message : String(err);
       const status = await failMessage(
@@ -362,6 +377,12 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
         opts.log(`↷ ${msg.topic} #${msg.id} — شکست خورد ولی اجاره دیگر مال این Worker نبود؛ ثبت نشد`);
         continue;
       }
+      if (status === "dead" && msg.topic === "manager.digest") await closeDigest(opts.db, msg, "failed");
+      if (status === "dead" && msg.topic === "invoice.finalized") {
+        await sql`UPDATE platform.invoice_sms_dispatch
+          SET state='failed', reason=coalesce(reason,'ارسال رسید ناموفق بود. تنظیمات پیامک و نشانی عمومی را بررسی کنید.'),updated_at=now()
+          WHERE invoice_id::text=${String(msg.payload["invoice_id"] ?? "")} AND state='pending'`.execute(opts.db);
+      }
       if (status === "dead") out.dead++;
       else out.failed++;
       opts.log(`✗ ${msg.topic} #${msg.id} — ${message}${status === "dead" ? " (مرده)" : ""}`);
@@ -374,7 +395,8 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
      *    و Handlerها Idempotent‌اند. این «فرستاده» شمرده نمی‌شود.
      */
     if (await complete(opts, lease)) {
-      out.sent++;
+      if (result.skipped) out.skipped++;
+      else out.sent++;
       opts.log(`✓ ${msg.topic} #${msg.id} — ${result.note}`);
     } else {
       out.lost++;
@@ -523,7 +545,7 @@ export function runLoop(
         // تولیدکننده‌ها در حلقهٔ خودشان لاگ می‌خورند.
         if (r.claimed > 0) {
           opts.log(
-            `دور: ${r.claimed} برداشته، ${r.sent} فرستاده، ${r.failed} ناموفق، ` +
+            `دور: ${r.claimed} برداشته، ${r.sent} فرستاده، ${r.skipped} بدون ارسال، ${r.failed} ناموفق، ` +
               `${r.dead} مرده، ${r.lost} اجارهٔ ازدست‌رفته`,
           );
         }

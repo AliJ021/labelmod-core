@@ -894,9 +894,9 @@ export class InvoiceService {
         throw new InvoiceError("bad_mobile", "شماره موبایل معتبر نیست", 400);
       }
       if (r.rows[0]?.created) {
-        if (input.consentSms || input.consentMarketing) {
+        if (input.consentSms !== undefined || input.consentMarketing !== undefined) {
           await sql`SELECT platform.audit('customer.sms_consent','customer',${customerId}::text,
-            jsonb_build_object('receipt',${input.consentSms ?? false}::boolean,'marketing',${input.consentMarketing ?? false}::boolean,'source','pos'),${input.actorId}::uuid)`.execute(trx);
+            jsonb_build_object('receipt',${input.consentSms ?? null}::boolean,'marketing',${input.consentMarketing ?? null}::boolean,'source','pos'),${input.actorId}::uuid)`.execute(trx);
         }
         await sql`INSERT INTO sales.customer_branch (customer_id, branch_id)
           SELECT ${customerId}::uuid, branch_id FROM sales.invoice

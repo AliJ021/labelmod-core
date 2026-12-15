@@ -13,7 +13,7 @@ import { buildApp } from "../src/http/app.ts";
 import { loadConfig } from "../src/lib/config.ts";
 import { loginWithMfa } from "./helpers/login-with-mfa.ts";
 import { InvoiceService } from "../src/sales/invoice.ts";
-import { handleInvoiceFinalized } from "../src/worker/handlers.ts";
+import { handleInvoiceFinalized, handleInvoiceWebhook } from "../src/worker/handlers.ts";
 import { readNotifySettings } from "../src/worker/settings.ts";
 import { drainDbOnClose } from "./helpers/drained-db.ts";
 
@@ -134,24 +134,41 @@ describe("شمارهٔ عددی فاکتور: مهاجرت، هم‌زمانی �
       const historical=legacy[1]!;
       const number=(await new InvoiceService(app.db).byId(historical.id))!.number!;
       const messages:string[]=[]; const links:string[]=[];
-      await handleInvoiceFinalized({db:app.db,settings:{...await readNotifySettings(app.db),invoiceSms:true,publicUrl:'https://example.test'},
-        sms:{send:async (_to,text)=>{messages.push(text);}},
-        webhook:{send:async payload=>{assert.equal(payload.kind,'invoice');if(payload.kind==='invoice'){assert.equal(payload.invoiceNumber,number);links.push(payload.link);}}},
-        webPush:{send:async ()=>{throw new Error('unexpected web push');}},
-      },{id:'1',topic:'invoice.finalized',payload:{invoice_id:historical.id,number:historical.number},attempts:0});
-      assert.equal(messages.length,1);assert.ok(messages[0]!.includes(`فاکتور ${number} ثبت شد`));
-      assert.ok(!messages[0]!.includes(historical.number));assert.equal(links.length,1);
-      let outbound = 0, hooks = 0;
-      const notify = { db:app.db, settings:{...await readNotifySettings(app.db),provider:"melipayamak",invoiceSms:true,publicUrl:"https://example.test"},
-        sms:{send:async () => {outbound++; return "40500123";}},
-        webhook:{send:async () => { if (++hooks === 1) throw new Error("offline"); }},
-        webPush:{send:async () => {}},
+      // Synthetic, explicitly eligible historical receipt. Unknown legacy events must never replay.
+      for (const key of ["notify.sms_enabled","notify.invoice_sms"]) {
+        await sql`SELECT platform.set_setting(${key},'true'::jsonb,'تست',${ACTOR}::uuid)`.execute(owner.db);
+      }
+      await sql`INSERT INTO platform.invoice_sms_dispatch(invoice_id,state) VALUES (${historical.id}::uuid,'pending')`.execute(owner.db);
+      const notify = { db:app.db, settings:{...await readNotifySettings(app.db),provider:"melipayamak",publicUrl:"https://example.test"},
+        sms:{send:async (_to:string,text:string) => {messages.push(text);return "40500123";}},
+        webhook:{send:async (payload:import("../src/worker/webhook.ts").WebhookPayload)=>{
+          assert.equal(payload.kind,"invoice");
+          if(payload.kind==="invoice"){assert.equal(payload.invoiceNumber,number);links.push(payload.link);}
+          if(links.length===1) throw new Error("offline");
+        }},
+        webPush:{send:async () => {throw new Error("unexpected web push");}},
       };
-      const event = {id:"test",topic:"invoice.finalized",payload:{invoice_id:historical.id},attempts:0};
-      await assert.rejects(handleInvoiceFinalized(notify,event),/offline/);
+      const event = {id:"test",topic:"invoice.finalized",payload:{invoice_id:historical.id,number:historical.number},attempts:0};
+      for (const [k,v] of [["notify.webhook_enabled",true],["notify.webhook_url","https://example.test/hook"]] as const)
+        await sql`SELECT platform.set_setting(${k},${JSON.stringify(v)}::jsonb,'تست',${ACTOR}::uuid)`.execute(owner.db);
+      await sql`UPDATE platform.invoice_sms_dispatch SET webhook_pending=true WHERE invoice_id=${historical.id}::uuid`.execute(owner.db);
+      notify.settings.webhookEnabled=true;
+      notify.settings.webhookUrl="https://example.test/hook";
       await handleInvoiceFinalized(notify,event);
-      assert.equal(outbound,1);
-      assert.equal(hooks,2);
+      await assert.rejects(handleInvoiceWebhook(notify,event),/offline/);
+      await handleInvoiceWebhook(notify,event);
+      await handleInvoiceFinalized(notify,event);
+      assert.equal(messages.length,1);assert.ok(messages[0]!.includes(`فاکتور ${number} ثبت شد`));
+      assert.ok(!messages[0]!.includes(historical.number));
+      assert.equal(links.length,2);
+      assert.equal(links[0],links[1]);
+      const withoutSnapshot = await handleInvoiceFinalized(notify, {
+        ...event, payload: { invoice_id: legacy[0]!.id },
+      });
+      assert.equal(withoutSnapshot.skipped, true);
+      assert.match(withoutSnapshot.note, /زمان خرید مشخص نیست/);
+      assert.equal(messages.length, 1);
+      assert.equal(links.length, 2);
       const publicPage=await http.inject({method:'GET',url:new URL(links[0]!).pathname});
       assert.equal(publicPage.statusCode,200);assert.match(publicPage.body,new RegExp('class="docno">'+number+'<'));
       const other=(await new InvoiceService(app.db).byId(legacy.at(-1)!.id))!.number!;
