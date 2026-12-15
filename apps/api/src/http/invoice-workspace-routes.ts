@@ -9,6 +9,7 @@ import { assertBranch, branchesOf } from "../sales/scope.ts";
 import { requireInvoiceRead, requireInvoiceReadOf } from "../sales/invoice-access.ts";
 import { InvoiceError, InvoiceService, invoiceToJson } from "../sales/invoice.ts";
 import { invoicePage, INVOICE_PAGE_CSP, receiptFooterFromSettings, latinDigits } from "../sales/invoice-page.ts";
+import { visibleDraftRefundMode } from "../sales/draft-refund-access.ts";
 import { reviewBody, changeReview } from "../sales/invoice-review.ts";
 import { parseMoney } from "../lib/money.ts";
 import { STORE_BRAND } from "../lib/store-brand.ts";
@@ -267,7 +268,9 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const dispatch = (await sql<{ state:string; reference:string | null; rendered:string|null; pattern:number|null }>`SELECT state,provider_ref AS reference,rendered,pattern_id AS pattern
       FROM platform.invoice_sms_dispatch WHERE invoice_id=${id}::uuid`.execute(db)).rows[0] ?? null;
     const family = await readExchangeReceipt(db,id);
-    return { invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments: await invoices.draftPayments(id,db,family?.root), exchanges: family ? [] : exchanges.rows,
+    const payments = await invoices.draftPayments(id,db,family?.root);
+    const refundMode = await visibleDraftRefundMode(db,s,inv,payments);
+    return { invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments, refundMode, exchanges: family ? [] : exchanges.rows,
       remaining: family?.remaining ?? accounting.remaining, exchangesOnly: family ? family.lines.length > 0 : accounting.exchanged, canManage, canEditLines, canDecide, reviewHistory };
 
   });

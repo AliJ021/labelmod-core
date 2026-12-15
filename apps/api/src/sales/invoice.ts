@@ -1256,11 +1256,12 @@ export class InvoiceService {
   /** پیش‌نویس هنوز سند فروش ندارد؛ برگشت، وضعیت پرداخت و رزرو اعتبار را با رد حسابرسی می‌بندد. */
   async refundDraftIn(trx: Transaction<Database>, input: {
     invoiceId: string; actorId: string; reason: string; paymentIds: string[]; refundReference?: string; payoutMethod?: string | undefined;
-    authorize: (amount: bigint) => Promise<void>;
+    authorize: (invoice: Invoice, payments: Awaited<ReturnType<InvoiceService["draftPayments"]>>) => Promise<void>;
   }): Promise<string> {
     const { invoiceId, actorId } = input;
     await trx.selectFrom("sales.invoice").select("id").where("id", "=", invoiceId).forUpdate().execute();
     const inv = await this.requireDraft(invoiceId, trx);
+    if (inv.reviewReason) throw new InvoiceError("draft_on_hold","ابتدا تعلیق پیش‌نویس باید رفع شود.");
     const row = await trx.selectFrom("sales.invoice").select("posting_batch_id")
       .where("id", "=", invoiceId).executeTakeFirstOrThrow();
     if (row.posting_batch_id !== null) {
@@ -1276,7 +1277,7 @@ export class InvoiceService {
       .orderBy("id").forUpdate().execute();
     const payments = (await this.draftPayments(invoiceId, trx)).filter((p) => !["failed", "reversed"].includes(p.status));
     if (!payments.length || JSON.stringify(payments.map((p) => p.id).sort()) !== JSON.stringify([...input.paymentIds].sort())) {
-      throw new InvoiceError("payments_changed", "فهرست پرداخت‌ها تغییر کرده؛ دوباره بررسی و تأیید کنید.");
+      throw new InvoiceError("payments_changed", "فهرست پرداخت‌ها تغییر کرده است. پیش‌نویس را دوباره باز کنید.");
     }
     const payout = input.payoutMethod;
     const linkedPayout = (p: typeof payments[number]) =>
@@ -1289,7 +1290,7 @@ export class InvoiceService {
       : p.status !== "succeeded" || p.settlement_id !== null || p.settled_at !== null || parseMoney(p.fee_amount) !== 0n))) {
       throw new InvoiceError("payment_review_required", "پرداخت نامشخص یا تسویه‌شده از این مسیر برگشت نمی‌خورد؛ بررسی حسابدار لازم است.");
     }
-    await input.authorize(payments.reduce((sum, p) => sum + parseMoney(p.amount), 0n));
+    await input.authorize(inv,payments);
     const external = payments.some((p) => ["card_reader", "gateway", "transfer"].includes(p.kind));
     if ((payout === "transfer" || !payout && external) && !input.refundReference?.trim()) {
       throw new InvoiceError("refund_reference_required", "ابتدا وجه را از مسیر بانکی برگردانید و شماره پیگیری برگشت را ثبت کنید.");
