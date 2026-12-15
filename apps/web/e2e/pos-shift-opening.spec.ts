@@ -154,7 +154,9 @@ test.describe("touch checkout", () => {
     const cart = page.getByRole("region", {name:"سبد خرید",exact:true});
     await expect(cart).toBeVisible();
     current = null;
+    const refreshed = page.waitForResponse(r => new URL(r.url()).pathname === "/api/shifts/current");
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(await (await refreshed).json()).toBeNull();
     const open = page.getByRole("button", {name:"باز کردن شیفت",exact:true});
     await expect(open).toBeEnabled();
     await open.tap();

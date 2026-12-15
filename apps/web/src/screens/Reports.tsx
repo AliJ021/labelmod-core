@@ -33,7 +33,7 @@ import { valuationTotals } from "../lib/valuation-totals.ts";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { parseExportCsv } from "../lib/sheet-export.ts";
 import { ManagerOverview } from "../components/ManagerOverview.tsx";
-import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useState, type FormEvent, type ReactNode } from "react";
 import { SnappayReport } from "../components/SnappayReport.tsx";
 import { StaffSales } from "../components/StaffSales.tsx";
 import { TabList, TabPanels, useTabsId } from "../components/Tabs.tsx";
@@ -843,7 +843,8 @@ function Kardex({ period, variationId, warehouseId, title }: {
 function LedgerReport({ period, filters }: { period: Period; filters: PeriodFilters }) {
   const [applied, setApplied] = useUrlState("reports.account");
   const [code, setCode] = useState(applied);
-  useEffect(() => setCode(applied), [applied]);
+  // Synchronize navigation before paint, never overwrite the first edit after the form appears.
+  useLayoutEffect(() => setCode(applied), [applied]);
   const query = useReport<LedgerRow>([period.from, period.to, period.branchId, applied],
     async signal => (await reports.accountLedger(period, applied, { signal })).rows, applied !== "");
   const columns: Column<LedgerRow & { index: number }>[] = [

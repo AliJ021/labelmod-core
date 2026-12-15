@@ -230,7 +230,10 @@ test.describe("گزارش‌ها", () => {
     await page.goto("/?page=reports&reports.tab=ledger");
     await expect(page.getByText("کد حساب را وارد کنید تا گردش آن در این بازه نمایش داده شود.")).toBeVisible();
     expect(reportCalls(api, "/reports/account-ledger"), "no code, no query").toHaveLength(0);
-    await page.getByLabel("کد حساب", { exact: true }).fill("۱۳۰۱");
+    const code = page.getByLabel("کد حساب", { exact: true });
+    await code.fill("۱۳۰۱");
+    await expect(code).toHaveValue("1301");
+    await expect(page.getByRole("button", { name: "نمایش", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "نمایش", exact: true }).click();
     await expect(page).toHaveURL(/reports\.account=1301/);
     await expect(page.getByText("این حساب در این بازه گردشی نداشته است.")).toBeVisible();

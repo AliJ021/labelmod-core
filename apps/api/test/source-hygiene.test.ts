@@ -105,21 +105,15 @@ test("گیت هیچ فایل منبعی را باینری نمی‌بیند", ()
   // پیدا شود و با -I نه، یعنی گیت باینری‌اش می‌داند. این تست مکمل تست
   // بالاست، نه تکرارش — گیت معیار خودش را دارد (بایت NUL در ۸ کیلوبایت
   // اول) و ممکن است روزی عوض شود.
-  const files = trackedSources();
-  const opaque = files.filter((f) => {
-    const seen = (flag: string) => {
-      try {
-        execFileSync("git", ["grep", "-q", flag, "-e", "", "--", f], {
-          cwd: ROOT,
-          stdio: "ignore",
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    return seen("-a") && !seen("-I");
-  });
+  // Two repository-wide queries avoid thousands of process starts on Windows.
+  // A git error must fail the test instead of being mistaken for no binary files.
+  const seen = (flag: "-a" | "-I") => new Set(
+    execFileSync("git", ["grep", "-l", "-z", flag, "-e", "", "--", ...SOURCE_GLOBS], {
+      cwd: ROOT, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+    }).split("\\0").filter(Boolean),
+  );
+  const text = seen("-I");
+  const opaque = [...seen("-a")].filter(f => !text.has(f));
 
   assert.deepEqual(
     opaque,
@@ -582,7 +576,7 @@ test("سرجمع معیارهای پذیرش با خودِ جدول می‌خو�
  *    و `payload-test.php` را قرمز کرد — چون آن **قانوناً** خودش
  *    `set_settings` را تعریف می‌کند. حدس، جای اجرا را نمی‌گیرد.
  *
- * ⚠️ کد خروج ۲ مجاز است: `stock-integration.php` بی وردپرس واقعی
+ * کد خروج ۲ فقط برای آزمون وابسته به وردپرس مجاز است: `stock-integration.php` بی وردپرس واقعی
  *    عمداً رد می‌شود و «پاس» وانمود نمی‌کند. آنچه مجاز **نیست** یک
  *    Fatal است.
  */
@@ -603,14 +597,16 @@ test("هر تست PHP افزونه مستقل اجرا می‌شود", () => {
       });
     } catch (err) {
       const e = err as { status?: number; stdout?: string; stderr?: string };
-      code = e.status ?? -1;
+      if (e.status == null) throw err;
+      code = e.status;
       out = `${e.stdout ?? ""}${e.stderr ?? ""}`;
     }
     assert.ok(
       !/Fatal error/i.test(out),
       `${f} با PHP Fatal می‌شکند — اگر کمکی است جایش test/helpers/ است:\n${out.slice(0, 300)}`,
     );
-    assert.notEqual(code, 255, `${f} کد خروج ۲۵۵ داد (Fatal)`);
+    assert.ok(code === 0 || (f === "stock-integration.php" && code === 2 && out.includes("A disposable WordPress directory is required.")),
+      `${f}: PHP exit ${code}: ${out.slice(0, 300)}`);
   }
 });
 

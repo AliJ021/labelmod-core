@@ -34,7 +34,7 @@ import { readPendingScan, retainClosedShiftScans, appendScans, bindScanCart, cle
  * **هر عمل کاربر یک کلید Idempotency دارد** که روی Retry ثابت می‌ماند
  * و برای عمل بعدی تازه می‌شود — `lib/action-key.ts`.
  */
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CameraScan } from "../components/CameraScan.tsx";
 import { PosProductPicker } from "../components/PosProductPicker.tsx";
 import { PaymentBreakdown } from "../components/PaymentBreakdown.tsx";
@@ -531,8 +531,8 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     return () => { active = false; };
   }, [branchId, instagram, actorId, shiftReadVersion]);
 
-  // Another device can close the drawer while this page is in the background.
-  useEffect(() => {
+  // Subscribe before the first visible frame so a resume cannot miss the shift recheck.
+  useLayoutEffect(() => {
     if (instagram || shiftRead?.branchId !== branchId || shiftRead.failed || working || proformaPrinting ||
         scanStorageError || paymentStoreError || payPhase.kind !== "idle" || completed) return;
     const deadline = shift?.saleCutoffAt ? Date.parse(shift.saleCutoffAt) : NaN;

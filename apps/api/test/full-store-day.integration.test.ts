@@ -71,7 +71,7 @@ const SYSTEM_USER = "00000000-0000-7000-8000-0000000000f1";
  *    (`ON_ERROR_STOP=1`) و متن، شاهدِ آن.
  */
 function reconcile(url: string): string {
-  const r = spawnSync("psql", ["-v", "ON_ERROR_STOP=1", "-d", url, "-f", RECONCILE], {
+  const r = spawnSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-d", url, "-c", "SET client_min_messages=notice", "-f", RECONCILE], {
     env: { ...process.env, PGCLIENTENCODING: "UTF8" },
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
