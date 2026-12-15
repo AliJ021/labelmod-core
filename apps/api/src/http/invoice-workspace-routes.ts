@@ -272,7 +272,9 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
         coalesce(bool_and(r.kind='exchange') FILTER (WHERE r.id IS NOT NULL),false) AS exchanged
       FROM sales.invoice i LEFT JOIN sales.sale_return r ON r.invoice_id=i.id AND r.status='posted'
       WHERE i.id=${id}::uuid GROUP BY i.id`.execute(db)).rows[0]!;
-    const dispatch = (await sql<{ state:string; reference:string | null; rendered:string|null; pattern:number|null }>`SELECT state,provider_ref AS reference,rendered,pattern_id AS pattern
+    const dispatch = (await sql<{ state:string; reference:string | null; rendered:string|null; pattern:number|null; provider:string|null; reason:string|null }>`
+      SELECT CASE WHEN state='sending' AND updated_at < now()-interval '2 minutes' THEN 'unknown' ELSE state END AS state,
+        provider,reason,provider_ref AS reference,rendered,pattern_id AS pattern
       FROM platform.invoice_sms_dispatch WHERE invoice_id=${id}::uuid`.execute(db)).rows[0] ?? null;
     const family = await readExchangeReceipt(db,id);
     return { invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments: await invoices.draftPayments(id,db,family?.root), exchanges: family ? [] : exchanges.rows,

@@ -133,7 +133,7 @@ export function SettingKeys({ onOpenTerminals }: { onOpenTerminals: () => void }
         const pending = rows.filter(s => dirty.has(s.key)).length;
         return <SettingsGroup key={g.key} id={g.key} title={g.title} subtitle={g.subtitle} count={rows.length} pending={pending}
           open={openGroup === g.key} onToggle={() => setOpenGroup(k => (k === g.key ? null : g.key))}>
-          {g.key === "notify" ? <div className="set-embedded"><MeliPayamakSettings /></div> : null}
+          {g.key === "notify" ? <div className="set-embedded"><MeliPayamakSettings saved={groups.flatMap(group => group.settings)} /></div> : null}
           {rows.map(s => <Row key={s.key} setting={s} onSaved={replace} onDirty={markDirty} />)}
         </SettingsGroup>;
       })}

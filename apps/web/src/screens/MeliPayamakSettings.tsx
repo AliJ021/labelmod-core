@@ -26,7 +26,25 @@ function providerCopy(template: string) {
   return template.replace(/\{(حضوری|سایت|اینستاگرام|جمع)\}/g,()=>`{${index++}}`);
 }
 
-export function MeliPayamakSettings() {
+type SavedSetting = { key: string; value: unknown };
+
+function receiptStatus(value: Credential, saved: SavedSetting[]) {
+  const route = value.routing;
+  if (!route) return "وضعیت ارسال در دسترس نیست";
+  const setting = (key:string, fallback:unknown) => saved.find(s => s.key === key)?.value ?? fallback;
+  if (!setting("notify.sms_enabled",route.enabled)) return "ارسال پیامک فروشگاه خاموش است";
+  if (!setting("notify.customer_receipts",route.customerReceiptsEnabled)) return "دریافت رسید برای همه خاموش است";
+  if (!setting("notify.invoice_sms",route.invoiceEnabled)) return "ارسال پیامک فاکتور خاموش است";
+  const provider = setting("notify.sms_provider",route.provider);
+  if (provider === "log") return "حالت آزمایشی است و پیامکی ارسال نمی‌شود";
+  if (provider !== "melipayamak") return "سرویس دیگری برای ارسال انتخاب شده است";
+  if (!value.storageReady || !value.hasKey) return "کلید ملی‌پیامک آماده نیست";
+  if (!value.invoicePattern && !String(setting("notify.sms_sender",route.sender)).trim()) return "الگوی رسید یا خط فرستنده لازم است";
+  if (!String(setting("platform.public_url",route.hasPublicUrl ? "set" : "")).trim()) return "نشانی عمومی فاکتور لازم است";
+  return "برای خریدهای تسویه‌شده طبق تنظیم پروندهٔ هر مشتری فعال است";
+}
+
+export function MeliPayamakSettings({ saved = [] }: { saved?: SavedSetting[] }) {
   const [value, setValue] = useState<Credential | null>(null);
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
@@ -139,8 +157,8 @@ export function MeliPayamakSettings() {
           {" · "}{({accepted:"پذیرفته‌شده توسط سرویس",unknown:"نتیجه نامشخص",queued:"در صف",sending:"در حال ارسال"}[row.state] ?? row.state)}
           {row.rendered && <p style={{whiteSpace:"pre-line"}}>{row.rendered}</p>}</article>)}</details> : null}
       {value.routing && <section className="solid pad stack"><h3>وضعیت مسیر ارسال</h3>
-        <span>ارسال واقعی ملی‌پیامک · {value.routing.enabled && value.routing.provider === "melipayamak" ? "انتخاب و فعال شده" : "غیرفعال؛ سرویس و کلید ارسال را در گروه اعلان‌ها بررسی کنید"}</span>
-        <span>رسید خرید · {value.routing.invoiceEnabled ? "فعال" : "خاموش"} · {value.routing.customerReceiptsEnabled ? "طبق تنظیم پروندهٔ هر مشتری" : "دریافت رسید برای همه خاموش است"} · {value.routing.hasPublicUrl ? "نشانی رسید تنظیم شده" : "نشانی عمومی فاکتور لازم است"}</span>
+        <p role="status">رسید خرید · {receiptStatus(value, saved)}</p>
+        <small>وضعیت بر اساس تنظیمات ذخیره‌شده است. نتیجهٔ ارسال هر رسید را در همان فاکتور ببینید.</small>
         <details><summary>هشدارهای مدیر و قالب خدماتی</summary>
           <fieldset disabled={disabled} className="stack"><legend>چک و سلامت سامانه</legend>
             <label>شناسهٔ پترن هشدار چک · {value.routing.chequeEnabled?"فعال":"خاموش"}<input value={chequePattern} inputMode="numeric" pattern="[0-9]+" onChange={e=>setChequePattern(e.target.value.replace(/[۰-۹]/g,d=>String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))))}/></label>

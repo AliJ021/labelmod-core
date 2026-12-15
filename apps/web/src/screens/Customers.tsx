@@ -28,7 +28,7 @@ import { useUrlState } from "../lib/use-url-state.ts";
  * پیامک می‌خواهد، لزوماً تبلیغات نمی‌خواهد. یکی‌کردنشان یک تخلف
  * است، نه یک ساده‌سازی.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Solid } from "../components/Glass.tsx";
 import { SearchField } from "../components/SearchField.tsx";
 import { Icon } from "../components/Icon.tsx";
@@ -116,6 +116,9 @@ export function Customers() {
   const [fullName, setFullName] = useState("");
 
   const [audience, setAudience] = useState("all");
+  const [smsFailure, setSmsFailure] = useState<{
+    id: string; input: Pick<Parameters<typeof people.updateCustomer>[1], "consentSms" | "consentMarketing">; text: string;
+  } | null>(null);
   const [title, setTitle] = useState("all");
   const load = useCallback((signal: AbortSignal) => people.customers(submitted, { signal }, title, audience), [submitted, title, audience]);
   const query = useLatestQuery({ key: JSON.stringify([submitted, title, audience]), version: revision, load });
@@ -167,14 +170,22 @@ export function Customers() {
   const openFile = (id: string) =>
     guarded(async () => {
       setNote(null);
+      setSmsFailure(null);
       setOpen(await people.customer(id));
     });
 
   const patch = (id: string, input: Parameters<typeof people.updateCustomer>[1]) =>
     guarded(async () => {
-      await people.updateCustomer(id, input);
-      setOpen(await people.customer(id));
-      reload(q);
+      const isSms = input.consentSms !== undefined || input.consentMarketing !== undefined;
+      if (isSms) setSmsFailure(null);
+      try {
+        const updated = await people.updateCustomer(id, input);
+        setOpen(current => current?.customer.id === id ? { ...current, customer: updated } : current);
+        reload(submitted);
+      } catch (err) {
+        if (!isSms) throw err;
+        setSmsFailure({ id, input, text: message(err) });
+      }
     });
 
   return (
@@ -263,7 +274,12 @@ export function Customers() {
           actions={<button type="button" className={creating ? "btn" : "btn btn--primary"} onClick={() => setCreating((v) => !v)}>
             <Icon name={creating ? "close" : "plus"} size="sm" />{creating ? "انصراف" : "مشتری تازه"}</button>} />
         {query.loading ? <ResultState kind="loading" title="در حال بارگذاری مشتریان…" /> : query.error ? <ResultState kind="error" title={message(query.error)} actionLabel="تلاش دوباره" onAction={() => reload(submitted)} /> : rows.length === 0 ? (
-          <ResultState title={submitted ? "برای این جست‌وجو مشتری‌ای پیدا نشد." : "فهرست مشتریان خالی است."} actionLabel={submitted ? "پاک‌کردن جست‌وجو" : "افزودن مشتری"} onAction={() => { if (submitted) { setQ(""); reload(""); } else setCreating(true); }} />
+          audience !== "all" || title !== "all" ? (
+            <ResultState title="مشتری‌ای با این فیلترها پیدا نشد." actionLabel="پاک کردن فیلترها"
+              onAction={() => { setAudience("all"); setTitle("all"); }} />
+          ) : <ResultState title={submitted ? "برای این جست‌وجو مشتری‌ای پیدا نشد." : "فهرست مشتریان خالی است."}
+            actionLabel={submitted ? "پاک‌کردن جست‌وجو" : "افزودن مشتری"}
+            onAction={() => { if (submitted) { setQ(""); reload(""); } else setCreating(true); }} />
         ) : (
           <div className="customer-table"><DataTable<Customer> expandedRow={inline.expandedRow}
             caption="فهرست مشتریان؛ مبلغ‌ها به تومان"
@@ -287,6 +303,7 @@ export function Customers() {
       {inline.render(open ? (
         <CustomerFile
           data={open}
+          smsFailure={smsFailure?.id === open.customer.id ? smsFailure : null}
           busy={busy}
           onPatch={(input) => patch(open.customer.id, input)}
           onClose={() => setOpen(null)}
@@ -539,16 +556,22 @@ function Fitting({ customerId }: { customerId: string }) {
 
 function CustomerFile({
   data,
+  smsFailure,
   busy,
   onPatch,
   onClose,
 }: {
   data: { customer: Customer; invoices: CustomerInvoice[] };
+  smsFailure: { text:string; input:Parameters<typeof people.updateCustomer>[1] } | null;
   busy: boolean;
   onPatch: (input: Parameters<typeof people.updateCustomer>[1]) => void;
   onClose: () => void;
 }) {
   const c = data.customer;
+  const smsAlert = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (smsFailure) smsAlert.current?.scrollIntoView({ block:"center", behavior:"instant" });
+  }, [smsFailure]);
   const [limit, setLimit] = useState(
     c.creditLimit === "0" ? "" : toman(parseRial(c.creditLimit)).replace(/٬/g, ""),
   );
@@ -676,24 +699,33 @@ function CustomerFile({
         <Fitting customerId={c.id} />
 
         <div className="stack" style={{ gap: "var(--s-2)" }}>
-          <label className="row" style={{ gap: "var(--s-2)" }}>
-            <input
-              type="checkbox"
-              checked={c.receiptPreference ?? c.consentSms}
-              disabled={busy}
-              onChange={(e) => onPatch({ consentSms: e.target.checked })}
-            />
-            <span>پیامک فاکتور و اطلاع‌رسانی خرید</span>
-          </label>
-          <label className="row" style={{ gap: "var(--s-2)" }}>
-            <input
-              type="checkbox"
-              checked={c.marketingPreference ?? c.consentMarketing}
-              disabled={busy}
-              onChange={(e) => onPatch({ consentMarketing: e.target.checked })}
-            />
-            <span>پیامک تبلیغاتی و کمپین</span>
-          </label>
+          <fieldset className="solid pad stack" style={{ minInlineSize:0 }}>
+            <legend>پیامک‌های مشتری</legend>
+            {([
+              { key:"consentSms", label:"پیامک فاکتور و اطلاع‌رسانی خرید", inherited:c.receiptInherited,
+                checked:c.receiptPreference ?? c.consentSms, enabled:c.storeReceiptsEnabled ?? !(c.receiptPreference && !c.consentSms) },
+              { key:"consentMarketing", label:"پیامک تبلیغاتی و کمپین", inherited:c.marketingInherited,
+                checked:c.marketingPreference ?? c.consentMarketing, enabled:c.storeOffersEnabled ?? !(c.marketingPreference && !c.consentMarketing) },
+            ] as const).map(item => {
+              const hint = "sms-" + item.key + "-" + c.id;
+              const failed = smsFailure && smsFailure.input[item.key] !== undefined;
+              return <div key={item.key}>
+                <label className="row" style={{ gap:"var(--s-2)", minHeight:44, flexWrap:"nowrap" }}>
+                  <input type="checkbox" checked={item.checked} disabled={busy} aria-describedby={hint}
+                    onChange={e => onPatch({ [item.key]:e.target.checked })} />
+                  <span>{item.label}</span>
+                </label>
+                <small className="muted" id={hint}>
+                  {item.inherited ? "پیش‌فرض روشن است. انتخاب جداگانه‌ای ثبت نشده است." : item.checked ? "برای این مشتری روشن است." : "برای این مشتری خاموش است."}
+                  {!item.enabled && " این گزینه در تنظیمات فروشگاه برای همه خاموش است."}
+                </small>
+                {failed && <div ref={smsAlert} role="alert" className="pos-alert">
+                  <p>ذخیرهٔ تغییر تأیید نشد. {smsFailure.text}</p>
+                  <button type="button" className="btn" disabled={busy} onClick={() => onPatch(smsFailure.input)}>تلاش دوباره</button>
+                </div>}
+              </div>;
+            })}
+          </fieldset>
           <label className="row" style={{ gap: "var(--s-2)" }}>
             <input
               type="checkbox"

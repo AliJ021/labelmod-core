@@ -35,7 +35,7 @@ import { tick, type LoopOptions } from "../src/worker/loop.ts";
 import {handleInvoiceFinalized} from "../src/worker/handlers.ts";
 import {sendManagerDigest} from "../src/worker/digest.ts";
 import {readNotifySettings} from "../src/worker/settings.ts";
-import { toLocalMobile } from "../src/worker/sms.ts";
+import { SmsError, toLocalMobile } from "../src/worker/sms.ts";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const skip = DATABASE_URL ? false : "DATABASE_URL تنظیم نشده — تست یکپارچه رد شد";
@@ -118,7 +118,7 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
               VALUES (${variationId}, 'default', 1500000)`.execute(handle.db);
     await sql`SELECT platform.set_actor(${SYSTEM_USER}::uuid)`.execute(handle.db);
     await sql`SELECT inventory.apply_movement(
-                ${variationId}::uuid, ${STORE_WH}::uuid, 50, 'purchase_receipt',
+                ${variationId}::uuid, ${STORE_WH}::uuid, 100, 'purchase_receipt',
                 'test_receipt', '00000000-0000-7000-8000-00000000fa11'::uuid, ${SYSTEM_USER}::uuid, 600000)`.execute(handle.db);
 
     const c = await sql<{ id: string }>`
@@ -184,6 +184,58 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
     assert.equal(r.claimed, 0);
   });
 
+  async function dispatch(id:string) {
+    return (await sql<{state:string;reason:string|null;provider:string|null}>`
+      SELECT state,reason,provider FROM platform.invoice_sms_dispatch WHERE invoice_id=${id}::uuid
+    `.execute(handle.db)).rows[0]!;
+  }
+
+  test("the second queued receipt observes each live stop switch, including customer opt-out", async () => {
+    const {encryptMeliKey} = await import("../src/platform/melipayamak-credential.ts");
+    const master = "ab".repeat(32);
+    const original = globalThis.fetch;
+    const run = () => tick({...opts(),smsCredentialKey:master,skipProducers:true});
+    const personal = (on:boolean) => sql`UPDATE sales.customer SET receipt_preference=${on} WHERE id=${customerId}::uuid`.execute(handle.db);
+    try {
+      await sql`UPDATE platform.melipayamak_credential SET
+        encrypted_key=${JSON.stringify(encryptMeliKey("test-only",master))}::jsonb,
+        invoice_pattern=20, invoice_copy='رسید {0} مبلغ {1}' WHERE singleton`.execute(handle.db);
+      await set("notify.sms_provider","melipayamak");
+      for (const key of ["notify.sms_enabled","notify.invoice_sms","notify.customer_receipts","notify.accounting_web_receipt","personal"]) {
+        const toggle = (on:boolean) => key==="personal" ? personal(on) : set(key,on);
+        let calls = 0;
+        globalThis.fetch = async () => {
+          if (++calls===1) await toggle(false);
+          return Response.json({recId:1234567});
+        };
+        const ids = [await finalizedInvoice(true),await finalizedInvoice(true)];
+        const result = await run();
+        assert.equal(calls,1,key);
+        assert.equal(result.sent,1);
+        assert.equal(result.skipped,1);
+        assert.deepEqual((await Promise.all(ids.map(dispatch))).map(row=>row.state).sort(),["accepted","skipped"]);
+        const duringPause = await finalizedInvoice(true);
+        await toggle(true);
+        assert.equal((await run()).skipped,1);
+        assert.equal((await dispatch(duringPause)).state,"skipped");
+        assert.ok((await dispatch(duringPause)).reason);
+        assert.equal(calls,1,"reactivation must not release earlier receipts");
+        const beforePause = await finalizedInvoice(true);
+        await toggle(false);
+        await toggle(true);
+        assert.equal((await dispatch(beforePause)).state,"skipped");
+        assert.equal((await run()).skipped,1);
+        assert.equal(calls,1,"a short pause cancels unclaimed receipts too");
+      }
+    } finally {
+      globalThis.fetch = original;
+      await personal(true);
+      for(const key of ["notify.sms_enabled","notify.invoice_sms","notify.customer_receipts","notify.accounting_web_receipt"]) await set(key,true);
+      await set("notify.sms_provider","log");
+      await sql`UPDATE platform.melipayamak_credential SET encrypted_key=NULL,invoice_pattern=NULL,invoice_copy='' WHERE singleton`.execute(handle.db);
+    }
+  });
+
   test("فاکتور بی‌مشتری موفق بسته می‌شود، نه ناموفق", async () => {
     await finalizedInvoice(false);
     const r = await tick(opts());
@@ -191,7 +243,8 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
     // ⚠️ «کاری نبود» یک شکست نیست. اگر ناموفق بسته می‌شد، نامه مرده
     //    پر می‌شد از فروش‌های ناشناس — که بیشتر فروش صندوق است — و
     //    خطای واقعی همان‌جا گم می‌شد.
-    assert.equal(r.sent, 1);
+    assert.equal(r.sent, 0);
+    assert.equal(r.skipped, 1);
     assert.equal(r.failed, 0);
   });
 
@@ -200,7 +253,8 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
       .execute(handle.db);
     await finalizedInvoice(true);
     const r = await tick(opts());
-    assert.equal(r.sent, 1);
+    assert.equal(r.sent, 0);
+    assert.equal(r.skipped, 1);
     assert.equal(r.failed, 0);
     await sql`UPDATE sales.customer SET receipt_preference = true WHERE id = ${customerId}::uuid`
       .execute(handle.db);
@@ -526,6 +580,69 @@ describe("Worker — صف پیام، پیامک و هشدار چک", { skip }, (
     assert.deepEqual(new Set(codes.slice(0, 60)), new Set([404]), "تا سقف، پاسخ عادی");
     assert.equal(codes[60], 429, "درخواست شصت‌ویکم در همان دقیقه رد می‌شود");
     assert.equal((await hit("10.77.0.2")).statusCode, 404, "IP دیگر محدود نشده است");
+  });
+
+  const event = (id:string) => ({id:"1",topic:"invoice.finalized",payload:{invoice_id:id},attempts:1});
+  async function context(provider:string, send:()=>Promise<string>) {
+    return { db:handle.db, settings:{...await readNotifySettings(handle.db),provider},
+      sms:{send}, webhook:{send:async()=>{}}, webPush:{send:async()=>{}} };
+  }
+
+  test("receipt / marketing matrix: independent store gates, defaults, personal choices and replay",async()=>{
+    try {
+      for (const store of [false,true]) for (const offers of [false,true]) {
+        await set("notify.customer_receipts",store);
+        await set("notify.customer_offers",offers);
+        for (const r of [null,false,true]) for (const m of [null,false,true]) {
+          await sql`UPDATE sales.customer SET receipt_preference=${r},marketing_preference=${m} WHERE id=${customerId}::uuid`.execute(handle.db);
+          let calls=0;
+          const ctx=await context("melipayamak",async()=>{calls++;return "1234567";});
+          const id=await finalizedInvoice(true);
+          if (!store || r===false) ctx.settings.publicUrl="";
+          await handleInvoiceFinalized(ctx,event(id));
+          await handleInvoiceFinalized(ctx,event(id));
+          assert.equal(calls,Number(store && r!==false));
+          assert.equal((await dispatch(id)).state,calls ? "accepted":"skipped");
+        }
+      }
+    } finally {
+      await set("notify.customer_receipts",true);
+      await set("notify.customer_offers",true);
+      await sql`UPDATE sales.customer SET receipt_preference=true,marketing_preference=null WHERE id=${customerId}::uuid`.execute(handle.db);
+    }
+  });
+
+  for (const provider of ["melipayamak","smsir","kavenegar"]) {
+    test(provider+" deduplicates replay after webhook failure and suppresses unpaid receipts",async()=>{
+      await sql`UPDATE sales.customer SET credit_limit=50000000 WHERE id=${customerId}::uuid`.execute(handle.db);
+      const paid=await finalizedInvoice(true), unpaid=await finalizedInvoice(true,false);
+      let calls=0, hooks=0;
+      const ctx=await context(provider,async()=>{calls++;return "1234567";});
+      ctx.webhook.send=async()=>{if(++hooks===1)throw new Error("offline");};
+      await assert.rejects(handleInvoiceFinalized(ctx,event(paid)),/offline/);
+      await handleInvoiceFinalized(ctx,event(paid));
+      await handleInvoiceFinalized(ctx,event(unpaid));
+      assert.equal(calls,1);
+      assert.equal(hooks,2);
+      assert.equal((await dispatch(paid)).provider,provider);
+      assert.equal((await dispatch(unpaid)).state,"skipped");
+    });
+  }
+
+  test("unknown network result blocks replay, known rejection permits retry, parallel sends claim once",async()=>{
+    let calls=0;
+    const ctx=await context("smsir",async()=>{calls++;return "1234567";});
+    const uncertain=await finalizedInvoice(true);
+    await assert.rejects(handleInvoiceFinalized({...ctx,sms:{send:async()=>{throw new Error("timeout");}}},event(uncertain)), SmsError);
+    assert.equal((await dispatch(uncertain)).state,"unknown");
+    await assert.rejects(handleInvoiceFinalized(ctx,event(uncertain)),SmsError);
+    assert.equal(calls,0);
+    const retry=await finalizedInvoice(true);
+    await assert.rejects(handleInvoiceFinalized({...ctx,sms:{send:async()=>{throw new SmsError("retry");}}},event(retry)),SmsError);
+    assert.equal((await dispatch(retry)).state,"pending");
+    await Promise.allSettled([1,2,3].map(()=>handleInvoiceFinalized(ctx,event(retry))));
+    assert.equal(calls,1);
+    assert.equal((await dispatch(retry)).state,"accepted");
   });
 });
 

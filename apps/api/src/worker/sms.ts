@@ -140,6 +140,7 @@ async function check(res: Response, provider: string): Promise<void> {
     `${provider} پاسخ ${res.status} داد`,
     permanent,
     retryAfterFor(res.status, res.headers.get("retry-after"), Date.now()),
+    res.status >= 500 || res.status === 408,
   );
 }
 

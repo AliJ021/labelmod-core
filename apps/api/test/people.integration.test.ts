@@ -775,6 +775,12 @@ describe("پرسنل و مشتری", { skip }, () => {
       assert.equal(paused.consentSms,true);
       const edit=await app.inject({method:"PATCH",url:"/customers/"+person.id,...staff,payload:{consentMarketing:false}});
       assert.equal(edit.statusCode,200,edit.body);
+      const log = await sql`SELECT a.before->'consentMarketing' AS previous, a.after->'consentMarketing' AS current
+          FROM platform.audit_log a WHERE a.entity_id=${person.id} AND a.action='customer.update'
+          ORDER BY id DESC LIMIT 1`.execute(handle.db);
+      assert.deepEqual(log.rows[0],{previous:true,current:false});
+      assert.equal(paused.storeOffersEnabled,false);
+      assert.equal(paused.storeReceiptsEnabled,true);
     } finally {
       assert.equal((await setting(true)).statusCode,200);
     }

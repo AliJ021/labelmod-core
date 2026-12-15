@@ -294,8 +294,33 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
   </section>;
 }
 
+type InvoiceSms = {
+  state:string; provider?:string|null; reason?:string|null; reference:string|null;
+  rendered?:string|null; pattern?:number|null;
+};
+
+function ReceiptStatus({ receipt }: { receipt: InvoiceSms }) {
+  const providers: Record<string,string> = { melipayamak:"ملی‌پیامک", kavenegar:"کاوه‌نگار", smsir:"SMS.ir" };
+  const labels: Record<string,string> = {
+    pending:"در انتظار ارسال", sending:"در حال ارسال", skipped:"ارسال نشد",
+    failed:"ارسال ناموفق بود", submitted:"درخواست ارسال شد و پذیرش تأیید نشده است",
+    accepted:"پذیرفته‌شده توسط سرویس", unknown:"نتیجه نامعلوم است. گزارش سرویس را بررسی کنید.",
+  };
+  return <section className="solid pad stack" aria-label="وضعیت پیامک رسید">
+    <strong>پیامک رسید · {labels[receipt.state] ?? "وضعیت مشخص نیست"}</strong>
+    {receipt.reason && <span>{receipt.reason}</span>}
+    {receipt.provider && providers[receipt.provider] && <span>{providers[receipt.provider]}</span>}
+    {receipt.reference && <span>شمارهٔ پیگیری <bdi dir="ltr">{receipt.reference}</bdi></span>}
+    {receipt.state === "accepted" && <small>تحویل به گوشی هنوز تأیید نشده است.</small>}
+    {receipt.rendered && <details><summary>متن ثبت‌شدهٔ رسید پیامکی</summary>
+      <p style={{whiteSpace:"pre-line",overflowWrap:"anywhere"}}>{receipt.rendered}</p>
+      {receipt.pattern && <small>رونوشت پترن {receipt.pattern.toLocaleString("fa-IR")} هنگام ارسال</small>}
+    </details>}
+  </section>;
+}
+
 function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBack: () => void; onResume: (row:Pick<Row,"id"|"branchId">)=>Promise<void>; resumeError:string }) {
-  const load = useCallback((signal: AbortSignal) => api.get<{ invoice: Invoice; smsReceipt?: {state:string;reference:string|null;rendered?:string|null;pattern?:number|null}|null; payments: DraftPayment[]; exchanges?: {id:string; number:string; source:boolean; transfer:string}[]; canManage?:boolean; canEditLines?:boolean; canVoidTogether?:boolean; exchangeHistory?: {id:string; at:string; removed:string; added:string; collect:string; refund:string}[]; exchangesOnly?:boolean; remaining?:string }>(`/invoices/${encodeURIComponent(id)}/overview`, { signal }), [id]);
+  const load = useCallback((signal: AbortSignal) => api.get<{ invoice: Invoice; smsReceipt?: InvoiceSms|null; payments: DraftPayment[]; exchanges?: {id:string; number:string; source:boolean; transfer:string}[]; canManage?:boolean; canEditLines?:boolean; canVoidTogether?:boolean; exchangeHistory?: {id:string; at:string; removed:string; added:string; collect:string; refund:string}[]; exchangesOnly?:boolean; remaining?:string }>(`/invoices/${encodeURIComponent(id)}/overview`, { signal }), [id]);
   const [revision,setRevision] = useState(0);
   const [reason,setReason] = useState("");
   const [pending,setPending] = useState(false);
@@ -402,12 +427,7 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
       </div>}
       </section><section className="solid pad stack">
       {resumeError && <p role="alert">{resumeError}</p>}
-      {q.data?.smsReceipt && <p>پیامک رسید · {q.data.smsReceipt.state === "accepted"
-        ? `پذیرفته‌شده توسط ملی‌پیامک · شمارهٔ پیگیری ${q.data.smsReceipt.reference ?? "—"}`
-        : "نتیجه در انتظار تطبیق با ملی‌پیامک"}</p>}
-      {q.data?.smsReceipt?.rendered && <details><summary>متن ثبت‌شدهٔ رسید پیامکی</summary>
-        <p style={{whiteSpace:"pre-line"}}>{q.data.smsReceipt.rendered}</p>
-        {q.data.smsReceipt.pattern && <small>رونوشت پترن {q.data.smsReceipt.pattern.toLocaleString("fa-IR")} هنگام ارسال</small>}</details>}
+      {q.data?.smsReceipt && <ReceiptStatus receipt={q.data.smsReceipt} />}
       <h2>گردش پرداخت</h2>
       <p className="muted">کاربر صادرکننده · {inv.createdByName ?? "نامشخص"}</p>{q.data?.payments.length ? q.data.payments.map(p => <p key={p.id}>{p.name} · {toman(BigInt(p.amount))} تومان · {p.direction === "in" ? "دریافت" : "برگشت"} · {({succeeded:"موفق",settled:"تسویه‌شده",reconciled:"تطبیق‌شده",reversed:"برگشت‌خورده",failed:"ناموفق",pending:"در انتظار",unknown:"نامشخص"} as Record<string,string>)[p.status] ?? p.status}</p>) : <p>پرداختی ثبت نشده است.</p>}
       {["finalized", "paid", "partially_returned", "returned"].includes(inv.status) && <>{isMobileRegister() && <MobileReceiptButton id={inv.id}/>}<a className="btn" href={`/api/invoices/${inv.id}/print`} target="_blank" rel="noopener">چاپ فاکتور / ذخیره PDF</a></>}</section>

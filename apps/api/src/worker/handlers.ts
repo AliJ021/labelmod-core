@@ -1,24 +1,4 @@
-/**
- * مصرف‌کننده‌های Outbox.
- *
- * ── قاعده‌ای که هر Handler اینجا رعایت می‌کند ───────────────────────
- *
- * **تحویل «حداقل یک بار» است.** Workerی که پس از ارسال پیامک و پیش از
- * `complete_outbox` بمیرد، همان پیام را دوباره برمی‌دارد. این را
- * نمی‌شود در دیتابیس حل کرد؛ پس Handler یا باید بی‌ضرر تکرارشدنی باشد،
- * یا خودش جلوی اثر دوم را بگیرد.
- *
- * پیامک بی‌ضرر تکرارشدنی است: مشتری یک پیام تکراری می‌گیرد، نه یک
- * فاکتور دوم. برای همین اینجا از قفل تازه‌ای استفاده نشده — قفلی که
- * لازم نیست، فقط یک راه گیرکردن تازه است.
- *
- * ── و قاعده دوم: خاموش‌بودن یک شکست نیست ────────────────────────────
- *
- * اگر `notify.sms_enabled` خاموش باشد یا مشتری شماره نداشته باشد،
- * پیام **موفق** بسته می‌شود، نه ناموفق. چیزی که قرار نبود برود، نرفتن
- * را به‌عنوان خطا گزارش نمی‌کند — وگرنه نامه مرده پر می‌شد از
- * پیام‌هایی که هیچ‌کس قرار نبود بگیرد، و همان‌جا خطای واقعی گم می‌شد.
- */
+/** صف ممکن است یک رویداد را چند بار تحویل دهد. وضعیت رسید را جدا از پایان کار صف نگه می‌داریم. */
 import { sql } from "kysely";
 import { deliverSmsChallenge } from "../auth/sms-factor.ts";
 import { z } from "zod";
@@ -60,6 +40,7 @@ export interface OutboxMessage {
 export interface HandlerResult {
   done: true;
   note: string;
+  skipped?: boolean;
 }
 
 /**
@@ -77,119 +58,114 @@ export async function handleInvoiceFinalized(
   const invoiceId = String(msg.payload["invoice_id"] ?? "");
   if (!invoiceId) throw new SmsError("پیام بدون شناسه فاکتور", true);
 
-  if (!ctx.settings.invoiceSms || !ctx.settings.customerReceiptsEnabled) {
-    return { done: true, note: "پیامک فاکتور خاموش است" };
-  }
-  if (!ctx.settings.publicUrl) {
-    // بدون نشانی عمومی، لینکی نیست و پیامکِ بی‌لینک بی‌فایده است.
-    // ⚠️ این خطا **دائمی نیست**: مالک می‌تواند تنظیم را پر کند و
-    //    پیام‌های در صف بعداً برود. دائمی‌کردنش یعنی فاکتورهای امروز
-    //    برای همیشه بی‌پیامک بمانند.
-    throw new SmsError("نشانی عمومی (platform.public_url) تنظیم نشده است");
-  }
-
-  const r = await sql<{
-    number: string | null;
-    payable_amount: string;
-    mobile: string | null;
-    consent: boolean | null;
-    channel: string;
-    web_receipt: boolean;
-    fully_paid: boolean;
-    internal_exchange: boolean;
-    shop_name: string | null;
+  const { db, settings } = ctx;
+  const provider = settings.provider;
+  const receipt = (await sql<{
+    number: string | null; payable_amount: string; mobile: string | null; shop_name: string;
+    state: string | null; reason: string | null; blocked: string | null; internal: boolean;
   }>`
     SELECT sales.invoice_display_number(i.id) AS number, i.payable_amount::text,
-           sales.exchange_receipt_root(i.id)<>i.id AS internal_exchange,
-           i.status IN ('paid','finalized') AND i.payable_amount <=
-             coalesce((SELECT sum(CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END)
-               FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
-               WHERE p.invoice_id=i.id AND m.kind<>'credit' AND p.status IN ('succeeded','settled','reconciled')),0)
-               +sales.exchange_in(i.id) AS fully_paid,
-           i.channel, coalesce((SELECT value='true'::jsonb FROM platform.setting WHERE key='notify.accounting_web_receipt'),false) AS web_receipt,
-           c.mobile_normalized AS mobile,
-           platform.setting_bool('notify.customer_receipts',true) AND coalesce(c.receipt_preference,true) AS consent,
-           (SELECT b.name FROM platform.branch b WHERE b.id = i.branch_id) AS shop_name
-      FROM sales.invoice i
-      LEFT JOIN sales.customer c ON c.id = i.customer_id
-     WHERE i.id = ${invoiceId}::uuid
-  `.execute(ctx.db);
+           c.mobile_normalized AS mobile, b.name AS shop_name,
+           d.state, d.reason, platform.receipt_sms_block(i) AS blocked,
+           sales.exchange_receipt_root(i.id) <> i.id AS internal
+    FROM sales.invoice i
+    JOIN platform.branch b ON b.id=i.branch_id
+    LEFT JOIN sales.customer c ON c.id=i.customer_id
+    LEFT JOIN platform.invoice_sms_dispatch d ON d.invoice_id=i.id
+    WHERE i.id=${invoiceId}::uuid
+  `.execute(db)).rows[0];
+  if (!receipt) throw new SmsError("فاکتور یافت نشد", true);
 
-  const row = r.rows[0];
-  if (!row) {
-    // فاکتور رفته ولی پیامش مانده. تلاش دوباره چیزی را برنمی‌گرداند.
-    throw new SmsError("فاکتور یافت نشد", true);
+  const skip = async (reason: string): Promise<HandlerResult> => {
+    await sql`UPDATE platform.invoice_sms_dispatch SET state='skipped', reason=${reason}, updated_at=now()
+      WHERE invoice_id=${invoiceId}::uuid AND state='pending'`.execute(db);
+    return { done: true, skipped: true, note: reason };
+  };
+  if (!receipt.state) {
+    // Pre-upgrade events carry no purchase-time decision. Never infer permission retrospectively.
+    const reason = "وضعیت دریافت رسید در زمان خرید مشخص نیست";
+    await sql`INSERT INTO platform.invoice_sms_dispatch(invoice_id,state,reason)
+      VALUES (${invoiceId}::uuid,'skipped',${reason}) ON CONFLICT DO NOTHING`.execute(db);
+    return { done:true, skipped:true, note:reason };
   }
-  if (row.internal_exchange) return { done: true, note: "تعویض روی رسید اصلی ثبت شده است" };
-  const meliReceipt = ctx.settings.provider === "melipayamak";
-  const sendSms = (row.channel !== "web" || row.web_receipt) && (!meliReceipt || row.fully_paid);
-  if (!row.number) return { done: true, note: "فاکتور شماره ندارد" };
+  if (receipt.state === "skipped" || receipt.state === "failed") {
+    return { done:true, skipped:true, note:receipt.reason ?? "پیامک ارسال نشد" };
+  }
+  if (receipt.state === "sending" || receipt.state === "unknown") {
+    throw new SmsError("نتیجهٔ تلاش قبلی مشخص نیست. پیش از ارسال مجدد گزارش سرویس را بررسی کنید.", true);
+  }
+  if (receipt.internal) return skip("تعویض روی رسید اصلی ثبت شده است");
+  if (receipt.blocked) return skip(receipt.blocked);
+  if (!receipt.number || !receipt.mobile) return skip("شماره فاکتور یا موبایل ثبت نشده است");
+  const to = toLocalMobile(receipt.mobile);
+  if (!to) return skip("شماره موبایل مشتری معتبر نیست");
+  if (!settings.publicUrl) throw new SmsError("نشانی عمومی فاکتور مشخص نیست");
 
-  // فروش ناشناس عادی است — بیشتر فروش صندوق همین است.
-  if (!row.mobile) return { done: true, note: "فاکتور بی‌مشتری" };
-
-  if (row.consent !== true) return { done:true, note:"دریافت رسید برای این مشتری یا فروشگاه خاموش است" };
-
-  const to = toLocalMobile(row.mobile);
-  if (!to) throw new SmsError("شماره موبایل مشتری معتبر نیست", true);
-
-  // توکن لینک Idempotent است: ارسال دوباره همان لینک را می‌فرستد، نه
-  // یک لینک تازه — پس مشتری با هر دو پیامک به یک صفحه می‌رسد.
-  const t = await sql<{ token: string }>`
-    SELECT sales.ensure_public_token(${invoiceId}::uuid) AS token
-  `.execute(ctx.db);
-  const token = t.rows[0]?.token;
-  if (!token) throw new SmsError("ساخت نشانی فاکتور ناموفق بود");
-
-  const shop = row.shop_name ?? "فروشگاه";
-  const amount = toToman(parseMoney(row.payable_amount));
-  const link = `${ctx.settings.publicUrl}/i/${token}`;
-
-  const fixedLink = ctx.settings.webSiteUrl ? ctx.settings.webSiteUrl + "/?labelmod_receipts=1" : ctx.settings.publicUrl + "/customer-receipts";
-  const text = invoiceText(shop, row.number, String(amount), meliReceipt ? fixedLink : link);
-  const sendReceipt = (bodyId?:number|null) => ctx.sms.send(to, text,
-    { purpose: "invoice", args: [String(row.number), String(amount)], ...(bodyId===undefined?{}:{bodyId}) });
-
-  if (sendSms && ctx.settings.provider === "melipayamak") {
-    const pattern = (await sql<{id:number|null;copy:string}>`SELECT invoice_pattern AS id,invoice_copy AS copy
-      FROM platform.melipayamak_credential WHERE singleton`.execute(ctx.db)).rows[0];
+  const number = receipt.number;
+  const amount = String(toToman(parseMoney(receipt.payable_amount)));
+  const meli = provider === "melipayamak";
+  // A bearer link is for the original channel only. Do not retain it in SMS history.
+  const linkForInvoice = async () => {
+    const token = (await sql<{ token:string }>`SELECT sales.ensure_public_token(${invoiceId}::uuid) AS token`.execute(db)).rows[0]?.token;
+    if (!token) throw new SmsError("ساخت نشانی فاکتور ناموفق بود");
+    return settings.publicUrl + "/i/" + token;
+  };
+  const fixed = settings.webSiteUrl ? settings.webSiteUrl + "/?labelmod_receipts=1" : settings.publicUrl + "/customer-receipts";
+  const link = await linkForInvoice();
+  if (receipt.state === "pending") {
+    const pattern = meli ? (await sql<{id:number|null;copy:string}>`
+      SELECT invoice_pattern AS id, invoice_copy AS copy FROM platform.melipayamak_credential WHERE singleton
+    `.execute(db)).rows[0] : undefined;
     if (pattern?.id && /\{(?![01]\})/.test(pattern.copy)) {
-      throw new SmsError("پترن قدیمی رسید را با دو متغیر شماره و مبلغ و نشانی ثابت فروشگاه جایگزین کنید",true);
+      throw new SmsError("الگوی رسید باید فقط شماره و مبلغ فاکتور را داشته باشد", true);
     }
-    const rendered = pattern?.id ? (pattern.copy ? pattern.copy.replace(/\{([01])\}/g, (_, n:string) => n==="0" ? row.number! : String(amount)) : null) : text;
-    const claim = await sql`INSERT INTO platform.invoice_sms_dispatch(invoice_id,state,rendered,pattern_id)
-      VALUES(${invoiceId}::uuid,'sending',${rendered},${pattern?.id ?? null}) ON CONFLICT DO NOTHING RETURNING invoice_id`.execute(ctx.db);
-    if (claim.rows.length) {
-      let reference;
-      try { reference = await sendReceipt(pattern?.id ?? null); }
-      catch (error) {
-        if (error instanceof SmsError && error.uncertain) {
-          await sql`UPDATE platform.invoice_sms_dispatch SET state='unknown',updated_at=now() WHERE invoice_id=${invoiceId}::uuid`.execute(ctx.db);
-          throw new SmsError("نتیجهٔ پیامک رسید نامعلوم است؛ پیش از ارسال مجدد گزارش پنل ملی‌پیامک را تطبیق دهید", true);
-        }
-        await sql`DELETE FROM platform.invoice_sms_dispatch WHERE invoice_id=${invoiceId}::uuid AND state='sending'`.execute(ctx.db);
-        throw error;
-      }
-      await sql`UPDATE platform.invoice_sms_dispatch SET state='accepted',provider_ref=${reference ?? null},updated_at=now()
-        WHERE invoice_id=${invoiceId}::uuid`.execute(ctx.db);
-    } else {
-      const prior = await sql<{state:string}>`SELECT state FROM platform.invoice_sms_dispatch WHERE invoice_id=${invoiceId}::uuid`.execute(ctx.db);
-      if (prior.rows[0]?.state !== "accepted") throw new SmsError("نتیجهٔ تلاش قبلی پیامک مشخص نیست؛ گزارش ملی‌پیامک را بررسی کنید", true);
+    const text = invoiceText(receipt.shop_name, number, amount, meli ? fixed : link);
+    const rendered = !meli ? null : pattern?.id
+      ? pattern.copy.replace(/\{([01])\}/g, (_, n:string) => n==="0" ? number : amount) || null
+      : text;
+
+    // Claim once across providers, workers and retries, rechecking live policy in this statement.
+    const claimed = (await sql<{state:string;reason:string|null}>`
+      WITH decision AS MATERIALIZED (
+        SELECT CASE WHEN c.mobile_normalized IS DISTINCT FROM ${receipt.mobile} THEN 'شماره مشتری تغییر کرده است'
+                    ELSE platform.receipt_sms_block(i) END AS reason
+        FROM sales.invoice i LEFT JOIN sales.customer c ON c.id=i.customer_id WHERE i.id=${invoiceId}::uuid
+      )
+      UPDATE platform.invoice_sms_dispatch d
+      SET state=CASE WHEN x.reason IS NULL THEN 'sending' ELSE 'skipped' END,
+          reason=x.reason, provider=${provider}, updated_at=now(),
+          rendered=CASE WHEN x.reason IS NULL THEN ${rendered}::text END, pattern_id=${pattern?.id ?? null}
+      FROM decision x WHERE d.invoice_id=${invoiceId}::uuid AND d.state='pending'
+      RETURNING d.state,d.reason
+    `.execute(db)).rows[0];
+    if (!claimed || claimed.state === "skipped") {
+      return { done:true, skipped:true, note:claimed?.reason ?? "رسید قبلاً پردازش شده است" };
     }
-  } else if (sendSms) {
-    await sendReceipt();
+    let reference;
+    try {
+      reference = await ctx.sms.send(to, text, {purpose:"invoice",args:[number,amount],bodyId:pattern?.id ?? null});
+    } catch (error) {
+      // Only a definitive rejection can safely return to the retry queue.
+      const uncertain = !(error instanceof SmsError) || error.uncertain;
+      const state = uncertain ? "unknown" : error.permanent ? "failed" : "pending";
+      const reason = uncertain ? "نتیجه نامعلوم است. گزارش سرویس پیامک را بررسی کنید." : error.message;
+      await sql`UPDATE platform.invoice_sms_dispatch SET state=${state},reason=${reason},updated_at=now()
+        WHERE invoice_id=${invoiceId}::uuid AND state='sending'`.execute(db);
+      if (uncertain) throw new SmsError(reason, true, null, true);
+      throw error;
+    }
+    const state = provider === "log" ? "skipped" : reference ? "accepted" : "submitted";
+    await sql`UPDATE platform.invoice_sms_dispatch SET state=${state}, provider_ref=${reference ?? null},
+      reason=${provider === "log" ? "حالت آزمایشی فعال است" : null},updated_at=now()
+      WHERE invoice_id=${invoiceId}::uuid AND state='sending'`.execute(db);
   }
 
-  await ctx.webhook.send({
-    kind: "invoice",
-    invoiceNumber: row.number,
-    customerName: null,
-    mobile: to,
-    amountRial: row.payable_amount,
-    link,
-  });
-
-  return { done: true, note: "اطلاع‌رسانی فاکتور انجام شد" };
+  await ctx.webhook.send({kind:"invoice", invoiceNumber:number, customerName:null,
+    mobile:to, amountRial:receipt.payable_amount, link});
+  if (receipt.state !== "pending" || provider === "log") {
+    return {done:true, skipped:true, note:provider === "log" ? "حالت آزمایشی، پیامکی ارسال نشد" : "رسید قبلاً ارسال شده است"};
+  }
+  return {done:true, note:"درخواست رسید به سرویس پیامک ارسال شد"};
 }
 
 /**

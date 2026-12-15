@@ -4086,6 +4086,27 @@ COMMENT ON FUNCTION platform.business_hour(p_at timestamp with time zone) IS 'س
 
 
 --
+-- Name: capture_invoice_sms(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.capture_invoice_sms() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF pg_input_is_valid(NEW.payload->>'invoice_id','uuid') THEN
+    WITH decision AS MATERIALIZED (
+      SELECT i.id,platform.receipt_sms_block(i) AS blocked FROM sales.invoice i
+      WHERE i.id=(NEW.payload->>'invoice_id')::uuid
+    )
+    INSERT INTO platform.invoice_sms_dispatch(invoice_id,state,reason)
+    SELECT id,CASE WHEN blocked IS NULL THEN 'pending' ELSE 'skipped' END,blocked FROM decision
+    ON CONFLICT (invoice_id) DO NOTHING;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: claim_outbox(integer, text, integer, text[], text[]); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -4587,6 +4608,107 @@ END $$;
 --
 
 COMMENT ON FUNCTION platform.outbox_correlation() IS 'شناسهٔ پیگیری را از زمینهٔ درخواست روی پیام تازه می‌نشاند. بیرون از HTTP NULL می‌ماند.';
+
+
+--
+-- Name: uuid_v7(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.uuid_v7() RETURNS uuid
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  ts_ms bigint := (extract(epoch from clock_timestamp()) * 1000)::bigint;
+  b bytea := gen_random_bytes(10);
+BEGIN
+  RETURN encode(
+    set_byte(
+      set_byte(
+        substring(int8send(ts_ms) from 3 for 6) || b,
+        6, (get_byte(b, 0) & 15) | 112),        -- version 7
+      8, (get_byte(b, 2) & 63) | 128)           -- variant
+  , 'hex')::uuid;
+END $$;
+
+
+--
+-- Name: invoice; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.invoice (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    number text,
+    branch_id uuid NOT NULL,
+    warehouse_id uuid NOT NULL,
+    shift_id uuid,
+    customer_id uuid,
+    channel text DEFAULT 'pos'::text NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    gross_amount platform.money DEFAULT 0 NOT NULL,
+    discount_amount platform.money DEFAULT 0 NOT NULL,
+    net_amount platform.money DEFAULT 0 NOT NULL,
+    tax_amount platform.money DEFAULT 0 NOT NULL,
+    shipping_amount platform.money DEFAULT 0 NOT NULL,
+    payable_amount platform.money DEFAULT 0 NOT NULL,
+    paid_amount platform.money DEFAULT 0 NOT NULL,
+    cogs_amount platform.money DEFAULT 0 NOT NULL,
+    tax_invoice_uid text,
+    tax_memory_id text,
+    tax_pattern text,
+    tax_status text DEFAULT 'not_applicable'::text NOT NULL,
+    client_event_id text,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    finalized_at timestamp with time zone,
+    created_by uuid,
+    note text,
+    posting_batch_id uuid,
+    public_token text,
+    recipient_id uuid,
+    finalized_by uuid,
+    last_activity_at timestamp with time zone,
+    receipt_customer_name text,
+    seller_id uuid,
+    public_token_issued_at timestamp with time zone,
+    CONSTRAINT invoice_channel_check CHECK ((channel = ANY (ARRAY['pos'::text, 'web'::text, 'phone'::text, 'instagram'::text]))),
+    CONSTRAINT invoice_recipient_not_self CHECK (((recipient_id IS NULL) OR (recipient_id IS DISTINCT FROM customer_id))),
+    CONSTRAINT invoice_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'confirmed'::text, 'partially_paid'::text, 'paid'::text, 'finalized'::text, 'partially_returned'::text, 'returned'::text, 'cancelled'::text]))),
+    CONSTRAINT invoice_tax_status_check CHECK ((tax_status = ANY (ARRAY['not_applicable'::text, 'pending'::text, 'sent'::text, 'confirmed'::text, 'rejected'::text])))
+);
+
+
+--
+-- Name: COLUMN invoice.recipient_id; Type: COMMENT; Schema: sales; Owner: -
+--
+
+COMMENT ON COLUMN sales.invoice.recipient_id IS 'گیرنده، وقتی خرید برای دیگری است. NULL یعنی خریدار خودش گیرنده است.';
+
+
+--
+-- Name: receipt_sms_block(sales.invoice); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.receipt_sms_block(i sales.invoice) RETURNS text
+    LANGUAGE sql STABLE
+    AS $$
+  SELECT CASE
+    WHEN i.customer_id IS NULL THEN 'فاکتور بدون مشتری است'
+    WHEN i.status NOT IN ('paid','finalized') THEN 'وضعیت فاکتور تغییر کرده است'
+    WHEN NOT platform.setting_bool('notify.sms_enabled',false) THEN 'ارسال پیامک فروشگاه خاموش است'
+    WHEN NOT platform.setting_bool('notify.invoice_sms',false) THEN 'ارسال پیامک فاکتور خاموش است'
+    WHEN NOT platform.setting_bool('notify.customer_receipts',true) THEN 'دریافت رسید برای همه خاموش است'
+    WHEN NOT EXISTS (SELECT FROM sales.customer c WHERE c.id=i.customer_id
+                      AND c.mobile_normalized IS NOT NULL AND coalesce(c.receipt_preference,true))
+      THEN 'دریافت رسید مشتری خاموش است یا موبایل ندارد'
+    WHEN i.channel='web' AND NOT platform.setting_bool('notify.accounting_web_receipt',false)
+      THEN 'ارسال رسید خرید سایت از حسابداری خاموش است'
+    WHEN i.payable_amount > sales.exchange_in(i.id) + coalesce((
+      SELECT sum(CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END)
+        FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
+       WHERE p.invoice_id=i.id AND m.kind<>'credit'
+         AND p.status IN ('succeeded','settled','reconciled')),0)
+      THEN 'فاکتور کامل تسویه نشده است'
+  END
+$$;
 
 
 --
@@ -5195,6 +5317,31 @@ END $$;
 
 
 --
+-- Name: stop_pending_receipts(); Type: FUNCTION; Schema: platform; Owner: -
+--
+
+CREATE FUNCTION platform.stop_pending_receipts() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF TG_TABLE_SCHEMA='sales' THEN
+    UPDATE platform.invoice_sms_dispatch d
+    SET state='skipped',reason='دریافت رسید برای مشتری متوقف شد',updated_at=now()
+    FROM sales.invoice i
+    WHERE d.state='pending' AND d.invoice_id=i.id AND i.customer_id=NEW.id;
+  ELSE
+    UPDATE platform.invoice_sms_dispatch d
+    SET state='skipped',reason=CASE WHEN NEW.key='notify.accounting_web_receipt'
+        THEN 'ارسال رسید خرید سایت متوقف شد' ELSE 'ارسال رسید در تنظیمات فروشگاه متوقف شد' END,
+        updated_at=now()
+    WHERE d.state='pending' AND (NEW.key<>'notify.accounting_web_receipt'
+        OR EXISTS (SELECT FROM sales.invoice i WHERE i.id=d.invoice_id AND i.channel='web'));
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: upsert_device_driver(text, text, text, text, text, text, smallint, text, uuid); Type: FUNCTION; Schema: platform; Owner: -
 --
 
@@ -5285,27 +5432,6 @@ END $_$;
 --
 
 COMMENT ON FUNCTION platform.upsert_device_driver(p_code text, p_label text, p_kind text, p_vendor text, p_sdk_doc_url text, p_notes text, p_sort_order smallint, p_reason text, p_user uuid) IS 'افزودن یا ویرایش یک درایور و مستندات SDK آن. is_implemented از این مسیر عوض نمی‌شود.';
-
-
---
--- Name: uuid_v7(); Type: FUNCTION; Schema: platform; Owner: -
---
-
-CREATE FUNCTION platform.uuid_v7() RETURNS uuid
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-  ts_ms bigint := (extract(epoch from clock_timestamp()) * 1000)::bigint;
-  b bytea := gen_random_bytes(10);
-BEGIN
-  RETURN encode(
-    set_byte(
-      set_byte(
-        substring(int8send(ts_ms) from 3 for 6) || b,
-        6, (get_byte(b, 0) & 15) | 112),        -- version 7
-      8, (get_byte(b, 2) & 63) | 128)           -- variant
-  , 'hex')::uuid;
-END $$;
 
 
 --
@@ -12457,58 +12583,6 @@ CREATE TABLE ledger.posting_batch (
 
 
 --
--- Name: invoice; Type: TABLE; Schema: sales; Owner: -
---
-
-CREATE TABLE sales.invoice (
-    id uuid DEFAULT platform.uuid_v7() NOT NULL,
-    number text,
-    branch_id uuid NOT NULL,
-    warehouse_id uuid NOT NULL,
-    shift_id uuid,
-    customer_id uuid,
-    channel text DEFAULT 'pos'::text NOT NULL,
-    status text DEFAULT 'draft'::text NOT NULL,
-    gross_amount platform.money DEFAULT 0 NOT NULL,
-    discount_amount platform.money DEFAULT 0 NOT NULL,
-    net_amount platform.money DEFAULT 0 NOT NULL,
-    tax_amount platform.money DEFAULT 0 NOT NULL,
-    shipping_amount platform.money DEFAULT 0 NOT NULL,
-    payable_amount platform.money DEFAULT 0 NOT NULL,
-    paid_amount platform.money DEFAULT 0 NOT NULL,
-    cogs_amount platform.money DEFAULT 0 NOT NULL,
-    tax_invoice_uid text,
-    tax_memory_id text,
-    tax_pattern text,
-    tax_status text DEFAULT 'not_applicable'::text NOT NULL,
-    client_event_id text,
-    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
-    finalized_at timestamp with time zone,
-    created_by uuid,
-    note text,
-    posting_batch_id uuid,
-    public_token text,
-    recipient_id uuid,
-    finalized_by uuid,
-    last_activity_at timestamp with time zone,
-    receipt_customer_name text,
-    seller_id uuid,
-    public_token_issued_at timestamp with time zone,
-    CONSTRAINT invoice_channel_check CHECK ((channel = ANY (ARRAY['pos'::text, 'web'::text, 'phone'::text, 'instagram'::text]))),
-    CONSTRAINT invoice_recipient_not_self CHECK (((recipient_id IS NULL) OR (recipient_id IS DISTINCT FROM customer_id))),
-    CONSTRAINT invoice_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'confirmed'::text, 'partially_paid'::text, 'paid'::text, 'finalized'::text, 'partially_returned'::text, 'returned'::text, 'cancelled'::text]))),
-    CONSTRAINT invoice_tax_status_check CHECK ((tax_status = ANY (ARRAY['not_applicable'::text, 'pending'::text, 'sent'::text, 'confirmed'::text, 'rejected'::text])))
-);
-
-
---
--- Name: COLUMN invoice.recipient_id; Type: COMMENT; Schema: sales; Owner: -
---
-
-COMMENT ON COLUMN sales.invoice.recipient_id IS 'گیرنده، وقتی خرید برای دیگری است. NULL یعنی خریدار خودش گیرنده است.';
-
-
---
 -- Name: ledger_check; Type: VIEW; Schema: inventory; Owner: -
 --
 
@@ -13389,7 +13463,9 @@ CREATE TABLE platform.invoice_sms_dispatch (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     rendered text,
     pattern_id integer,
-    CONSTRAINT invoice_sms_dispatch_state_check CHECK ((state = ANY (ARRAY['sending'::text, 'accepted'::text, 'unknown'::text])))
+    provider text,
+    reason text,
+    CONSTRAINT invoice_sms_dispatch_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'sending'::text, 'accepted'::text, 'submitted'::text, 'unknown'::text, 'skipped'::text, 'failed'::text])))
 );
 
 
@@ -16460,6 +16536,13 @@ CREATE INDEX invoice_sms_dispatch_recent ON platform.invoice_sms_dispatch USING 
 
 
 --
+-- Name: invoice_sms_pending; Type: INDEX; Schema: platform; Owner: -
+--
+
+CREATE INDEX invoice_sms_pending ON platform.invoice_sms_dispatch USING btree (invoice_id) WHERE (state = 'pending'::text);
+
+
+--
 -- Name: outbox_due_idx; Type: INDEX; Schema: platform; Owner: -
 --
 
@@ -17167,6 +17250,13 @@ CREATE TRIGGER backup_event_no_update BEFORE DELETE OR UPDATE ON platform.backup
 
 
 --
+-- Name: outbox_message capture_invoice_sms; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER capture_invoice_sms AFTER INSERT ON platform.outbox_message FOR EACH ROW WHEN ((new.topic = 'invoice.finalized'::text)) EXECUTE FUNCTION platform.capture_invoice_sms();
+
+
+--
 -- Name: setting fifo_transition_guard; Type: TRIGGER; Schema: platform; Owner: -
 --
 
@@ -17192,6 +17282,13 @@ CREATE TRIGGER restore_drill_no_update BEFORE DELETE OR UPDATE ON platform.resto
 --
 
 CREATE TRIGGER setting_value_guard BEFORE UPDATE ON platform.setting FOR EACH ROW EXECUTE FUNCTION platform.setting_value_guard();
+
+
+--
+-- Name: setting stop_store_receipts; Type: TRIGGER; Schema: platform; Owner: -
+--
+
+CREATE TRIGGER stop_store_receipts AFTER UPDATE OF value ON platform.setting FOR EACH ROW WHEN (((new.key = ANY (ARRAY['notify.sms_enabled'::text, 'notify.invoice_sms'::text, 'notify.customer_receipts'::text, 'notify.accounting_web_receipt'::text])) AND (new.value = 'false'::jsonb) AND (old.value IS DISTINCT FROM new.value))) EXECUTE FUNCTION platform.stop_pending_receipts();
 
 
 --
@@ -17514,6 +17611,13 @@ CREATE TRIGGER snapshot_receipt_customer BEFORE UPDATE OF number ON sales.invoic
 --
 
 CREATE TRIGGER stamp_receipt_token BEFORE UPDATE OF public_token ON sales.invoice FOR EACH ROW EXECUTE FUNCTION sales.stamp_receipt_token();
+
+
+--
+-- Name: customer stop_customer_receipts; Type: TRIGGER; Schema: sales; Owner: -
+--
+
+CREATE TRIGGER stop_customer_receipts AFTER UPDATE OF receipt_preference ON sales.customer FOR EACH ROW WHEN (((new.receipt_preference IS FALSE) AND (old.receipt_preference IS NOT FALSE))) EXECUTE FUNCTION platform.stop_pending_receipts();
 
 
 --
