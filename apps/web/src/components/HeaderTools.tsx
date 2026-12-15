@@ -6,15 +6,16 @@ import { formatClock } from "../lib/dashboard-freshness.ts";
 import { Icon } from "./Icon.tsx";
 
 /**
- * حساب کاربر: دکمهٔ بازکنندهٔ برگهٔ «ارتقای نشست PIN / تغییر رمز من».
+ * منوی حساب برای ارتقای نشست، تغییر رمز و انتخاب دامنهٔ خروج.
  *
- * طرح ۱۰: در دسکتاپ پای نوار کناری (نام و نوع نشست کنار نشان)، در گوشی نماد در نوار بالا.
+ * طرح ۱۰: در دسکتاپ پای نوار کناری (نام و نوع نشست کنار نشان)، در گوشی پای منوی بخش‌ها.
  * نام دسترس‌پذیر در هر دو یکی است («حساب …») تا هر دو یک کنترل باشند، نه دو کنترل متفاوت.
  */
-export function AccountMenu({ me, onPassword, onReauth, variant, children }: {
+export function AccountMenu({ me, onPassword, onReauth, onLogout, variant, children }: {
   me: Me;
   onPassword: () => void;
   onReauth: () => void;
+  onLogout: (scope: "current" | "all") => void;
   variant: "icon" | "footer";
   /** محتوای دیداری دکمه در پای منو (نشان و نام). */
   children?: ReactNode;
@@ -31,6 +32,11 @@ export function AccountMenu({ me, onPassword, onReauth, variant, children }: {
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
   }, [open]);
+  function logout(scope: "current" | "all") {
+    trigger.current?.focus();
+    setOpen(false);
+    onLogout(scope);
+  }
   return <div className={`account-area account-area--${variant}`} ref={area} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
     <button ref={trigger} type="button" className={variant === "icon" ? "icon-button" : "account-trigger"} aria-label={`حساب ${me.fullName}`} title={`حساب ${me.fullName}`}
       aria-expanded={open} aria-controls={id} onClick={() => setOpen((v) => !v)}>
@@ -41,6 +47,8 @@ export function AccountMenu({ me, onPassword, onReauth, variant, children }: {
       <span className="muted small">حساب کاربری شما</span>
       {!me.elevated ? <button type="button" className="btn btn--quiet" onClick={() => { setOpen(false); onReauth(); }}><Icon name="lock" />ارتقای نشست PIN</button> : null}
       <button type="button" className="btn btn--quiet" onClick={() => { trigger.current?.focus(); setOpen(false); onPassword(); }}><Icon name="key" />تغییر رمز من</button>
+      <button type="button" className="btn btn--quiet" onClick={() => logout("current")}><Icon name="logout" />خروج از این دستگاه</button>
+      <button type="button" className="btn btn--quiet" onClick={() => logout("all")}><Icon name="logout" />خروج از همهٔ دستگاه‌ها</button>
     </div> : null}
   </div>;
 }

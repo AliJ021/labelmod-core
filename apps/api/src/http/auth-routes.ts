@@ -524,11 +524,16 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     return { ok: true };
   });
 
+  function clearSessionCookies(reply: FastifyReply) {
+    const scope = { path: "/", ...(config.COOKIE_DOMAIN ? { domain: config.COOKIE_DOMAIN } : {}) };
+    reply.clearCookie(config.COOKIE_NAME, scope);
+    reply.clearCookie(config.CSRF_COOKIE_NAME, scope);
+  }
+
   app.post("/auth/logout", async (req, reply) => {
     const token = req.cookies[config.COOKIE_NAME];
     if (token) await auth.logout(token);
-    reply.clearCookie(config.COOKIE_NAME, { path: "/" });
-    reply.clearCookie(config.CSRF_COOKIE_NAME, { path: "/" });
+    clearSessionCookies(reply);
     // کوکی دستگاه عمداً پاک **نمی‌شود**: خروج کاربر یعنی پایان نشست،
     // نه پایان اعتماد به دستگاه. تبلت صندوق بین شیفت‌ها همان تبلت
     // می‌ماند. ابطال اعتماد دستگاه کار مدیر است (identity.revoke_device).
@@ -585,9 +590,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
       if (!token || !req.session) throw new AuthError("no_session", "وارد نشده‌اید");
       const input = changePasswordBody.parse(req.body);
       await auth.changePassword(token, input.currentPassword, input.password);
-      const cookieScope = { path: "/", ...(config.COOKIE_DOMAIN ? { domain: config.COOKIE_DOMAIN } : {}) };
-      reply.clearCookie(config.COOKIE_NAME, cookieScope);
-      reply.clearCookie(config.CSRF_COOKIE_NAME, cookieScope);
+      clearSessionCookies(reply);
       return { ok: true };
     },
   });
@@ -636,10 +639,11 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
   });
 
   /** «گوشی‌ام گم شد» — همه نشست‌های خودِ کاربر. */
-  app.post("/auth/revoke-all", async (req) => {
+  app.post("/auth/revoke-all", async (req, reply) => {
     const session = req.session;
     if (!session) throw new AuthError("no_session", "وارد نشده‌اید");
     const count = await auth.revokeAll(session.userId, "user_requested", session.userId);
+    clearSessionCookies(reply);
     return { revoked: count };
   });
 
