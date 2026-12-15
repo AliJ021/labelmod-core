@@ -17,7 +17,7 @@ const PROTECTED = ["صندوق", "فاکتورها", "مرجوعی و تعویض
 const ALL_TABS = ["داشبورد", "صندوق", "فاکتورها", "مرجوعی و تعویض", "سفارش‌های سایت", "کالا و قیمت", "انبار و خرید",
   "خزانه و چک", "گزارش‌ها", "مشتریان", "برداشت و پاداش", "تنظیمات"];
 const PERSONAL = ["نمایش و عملکرد", "PIN من — ساخت و تغییر", "ورود دومرحله‌ای"];
-const ADMIN = ["تنظیمات", "سلامت سیستم", "اتصال ووکامرس", "پشتیبان‌گیری و بازیابی", "کدینگ حساب", "نگاشت حساب", "اسنپ‌پی", "دیجی‌پی", "پایانه‌ها", "افتتاحیه و تفصیلی", "پرسنل", "مجوزها", "دستگاه‌ها"];
+const ADMIN = ["تنظیمات", "پیامک و اعلان‌ها", "سلامت سیستم", "اتصال ووکامرس", "پشتیبان‌گیری و بازیابی", "کدینگ حساب", "نگاشت حساب", "اسنپ‌پی", "دیجی‌پی", "پایانه‌ها", "افتتاحیه و تفصیلی", "پرسنل", "مجوزها", "دستگاه‌ها"];
 
 /** پاسخ‌های مجوز تا `release()` نگه داشته می‌شوند؛ تصمیم هر عملیات قابل عوض‌کردن است. */
 function authorize(api: MockApi, decide: (operation: string) => Decision, held = false) {
@@ -259,7 +259,7 @@ test.describe("F-110-02 — personal settings apart from administrative settings
     const termsResponse = page.waitForResponse(response => response.url().endsWith("/api/settlement-terms"));
     await page.goto("/?page=settings");
     await expect(page.getByRole("heading", { name: "تنظیمات", level: 1 })).toBeVisible();
-    await expect.poll(() => settingsLabels(page)).toEqual([...PERSONAL, "تنظیمات", "سلامت سیستم", "اتصال ووکامرس", "کدینگ حساب", "نگاشت حساب", "اسنپ‌پی", "دیجی‌پی", "پایانه‌ها", "افتتاحیه و تفصیلی"]);
+    await expect.poll(() => settingsLabels(page)).toEqual([...PERSONAL, "تنظیمات", "پیامک و اعلان‌ها", "سلامت سیستم", "اتصال ووکامرس", "کدینگ حساب", "نگاشت حساب", "اسنپ‌پی", "دیجی‌پی", "پایانه‌ها", "افتتاحیه و تفصیلی"]);
     expect(await (await termsResponse).finished()).toBeNull();
     await page.goto("/?page=settings&settings.tab=devices");
     await expect(page.getByRole("heading", { name: "دسترسی ندارید" })).toBeVisible();
@@ -399,3 +399,20 @@ test.describe("F-110-04 — the More sheet is a real modal", () => {
     await expect(sheet).toBeHidden();
   });
 });
+
+for (const allowed of [false, true]) {
+  test(`دسترسی مستقیم به پیامک با settings.view = ${allowed}`, async ({ page, api }) => {
+    authorize(api, op => allowed && op === "settings.view" ? "allow" : "deny");
+    api.defaults["GET /settings/melipayamak-credential"] = {
+      accountName: "", hasKey: false, revision: 1, storageReady: true, canEdit: false, digestCopy: "مثال",
+    };
+    await page.goto("/?page=settings&settings.tab=sms");
+    if (allowed) {
+      await expect(page.getByRole("heading", { name: "پیامک و اعلان‌ها", exact: true }).first()).toBeVisible();
+    } else {
+      await expect(page.getByRole("heading", { name: "دسترسی ندارید" })).toBeVisible();
+      expect(api.calls.filter(c => c.startsWith("GET /settings"))).toEqual([]);
+    }
+    expect(api.calls.filter(c => /^(PUT|POST|DELETE|PATCH) .settings/.test(c))).toEqual([]);
+  });
+}
