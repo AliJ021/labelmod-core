@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict YPGWnUzS21u2oYVfj94ZSAg4G7JzVQWkRTo6aC9X2h2uS3GJCwLk6Jbq83CJITS
+\restrict fXNJzMBMOtKouEHV14kuaikMCozrIgAUMogfpAzJpjv22sBKDmaOSlhEu4w5O5D
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -7311,14 +7311,25 @@ BEGIN
  SELECT * INTO r FROM sales.sale_return WHERE id=NEW.return_id;
  SELECT * INTO i FROM sales.invoice WHERE id=NEW.replacement_invoice_id;
  SELECT * INTO o FROM sales.invoice WHERE id=NEW.original_invoice_id;
- IF r.status<>'posted' OR r.invoice_id<>NEW.original_invoice_id OR r.kind<>'exchange'
+ IF r.status<>'posted' OR r.invoice_id<>NEW.original_invoice_id
  OR i.status NOT IN ('finalized','paid','partially_returned','returned')
  OR i.payable_amount<>NEW.replacement_value OR r.net_amount+r.tax_amount<>NEW.returned_value
- OR r.refund_amount<>NEW.refund_amount OR r.receivable_applied<>NEW.debt_applied
- OR r.credit_applied<>0 OR i.paid_amount<>NEW.collect_amount
+ OR r.receivable_applied<>NEW.debt_applied
+ OR i.paid_amount<>NEW.collect_amount
  OR i.branch_id<>o.branch_id OR i.customer_id IS DISTINCT FROM o.customer_id
  OR EXISTS(SELECT 1 FROM inventory.warehouse WHERE id=i.warehouse_id AND kind IN ('defective','in_transit'))
  THEN RAISE EXCEPTION 'تعویض ناقص یا تسویه ناسازگار است'; END IF;
+ IF EXISTS (SELECT FROM sales.open_exchange c WHERE c.return_id=r.id) THEN
+   IF NOT EXISTS (SELECT FROM sales.open_exchange c
+     JOIN ledger.journal_entry j ON j.id=c.adjustment_id AND j.ref_id=c.id AND j.ref_type='exchange_close'
+     LEFT JOIN treasury.payment p ON p.id=c.refund_id AND p.return_id=r.id AND p.direction='out' AND p.status='succeeded'
+     WHERE c.return_id=r.id AND c.root_id=NEW.receipt_root_id AND c.closed_at IS NOT NULL
+       AND r.refund_amount=0 AND r.credit_applied=NEW.returned_value AND NEW.debt_applied=0
+       AND coalesce(p.amount,0)=NEW.refund_amount)
+   THEN RAISE EXCEPTION 'تسویهٔ تعویض باز ناقص است'; END IF;
+ ELSIF r.kind<>'exchange' OR r.credit_applied<>0 OR r.refund_amount<>NEW.refund_amount THEN
+   RAISE EXCEPTION 'تعویض ناقص یا تسویه ناسازگار است';
+ END IF;
  PERFORM platform.audit('exchange.post','exchange',NEW.id::text,to_jsonb(NEW),NEW.actor_id);
  RETURN NULL;
 END $$;
@@ -7411,7 +7422,7 @@ CREATE FUNCTION sales.exchanged_receipt_totals(p_root uuid) RETURNS TABLE(payabl
     sum(i.shipping_amount-r.shipping)
   FROM sales.receipt_members(p_root) member JOIN sales.invoice i ON i.id=member.id
   CROSS JOIN LATERAL (SELECT coalesce(sum(net_amount+tax_amount+shipping_amount),0) AS value,
-    coalesce(sum(receivable_applied),0) AS debt,coalesce(sum(refund_amount),0) AS refunds,
+    coalesce(sum(receivable_applied),0) AS debt,coalesce(sum(refund_amount+coalesce((SELECT p.amount FROM sales.open_exchange c JOIN treasury.payment p ON p.id=c.refund_id WHERE c.return_id=sales.sale_return.id),0)),0) AS refunds,
     coalesce(sum(shipping_amount),0) AS shipping FROM sales.sale_return WHERE invoice_id=i.id AND status='posted') r
   CROSS JOIN LATERAL (SELECT coalesce(sum(CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END),0) amount
     FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
@@ -8523,6 +8534,35 @@ END $$;
 
 
 --
+-- Name: move_exchange_loan(uuid, uuid, boolean); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.move_exchange_loan(p_id uuid, p_actor uuid, p_back boolean) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  item sales.exchange_loan%ROWTYPE;
+  c sales.open_exchange%ROWTYPE;
+  src uuid; dst uuid; moved inventory.movement_result;
+BEGIN
+  SELECT * INTO STRICT item FROM sales.exchange_loan WHERE id=p_id FOR UPDATE;
+  SELECT * INTO STRICT c FROM sales.open_exchange WHERE id=item.case_id FOR UPDATE;
+  IF c.closed_at IS NOT NULL OR item.returned_at IS NOT NULL OR
+    (NOT p_back AND EXISTS (SELECT FROM inventory.stock_movement WHERE ref_type='exchange_loan' AND ref_id=p_id))
+    THEN RAISE EXCEPTION 'این تحویل قبلاً تعیین تکلیف شده است'; END IF;
+  src:=CASE WHEN p_back THEN c.custody_id ELSE c.warehouse_id END;
+  dst:=CASE WHEN p_back THEN c.warehouse_id ELSE c.custody_id END;
+  PERFORM inventory.lock_stock(item.variation_id,src);
+  IF NOT EXISTS(SELECT FROM inventory.stock_balance WHERE variation_id=item.variation_id AND warehouse_id=src
+    AND on_hand-reserved>=1 FOR UPDATE) THEN RAISE EXCEPTION 'موجودی آزاد کافی نیست'; END IF;
+  moved:=inventory.apply_movement(item.variation_id,src,-1,'transfer_out','exchange_loan',p_id,p_actor);
+  PERFORM inventory.apply_movement(item.variation_id,dst,1,'transfer_in','exchange_loan',p_id,p_actor,
+    p_unit_cost=>moved.unit_cost,p_value_delta=>-moved.value_delta);
+  IF p_back THEN UPDATE sales.exchange_loan SET returned_at=now() WHERE id=p_id; END IF;
+END $$;
+
+
+--
 -- Name: normalize_mobile(text); Type: FUNCTION; Schema: sales; Owner: -
 --
 
@@ -9321,6 +9361,7 @@ CREATE FUNCTION sales.receipt_members(p_root uuid) RETURNS TABLE(id uuid)
     SET search_path TO 'pg_catalog'
     AS $$
   SELECT p_root WHERE EXISTS (SELECT FROM sales.exchange WHERE receipt_root_id=p_root)
+    OR EXISTS (SELECT FROM sales.open_exchange WHERE root_id=p_root AND closed_at IS NOT NULL)
   UNION ALL SELECT replacement_invoice_id FROM sales.exchange WHERE receipt_root_id=p_root
 $$;
 
@@ -14794,6 +14835,22 @@ COMMENT ON TABLE sales.customer_measure IS 'اندازه بدن مشتری. اخ
 
 
 --
+-- Name: exchange_loan; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.exchange_loan (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    case_id uuid NOT NULL,
+    variation_id uuid NOT NULL,
+    price platform.money NOT NULL,
+    actor_id uuid NOT NULL,
+    delivered_at timestamp with time zone DEFAULT now() NOT NULL,
+    returned_at timestamp with time zone,
+    CONSTRAINT exchange_loan_price_check CHECK (((price)::numeric > (0)::numeric))
+);
+
+
+--
 -- Name: exchange_retained_line; Type: TABLE; Schema: sales; Owner: -
 --
 
@@ -15016,6 +15073,26 @@ COMMENT ON TABLE sales.measure_key IS 'کلیدهای مجاز اندازه بد
 --
 
 COMMENT ON COLUMN sales.measure_key.tolerance_cm IS 'چند واحد اختلاف هنوز «می‌خورد». دو سانت روی سینه هیچ است، روی کفش یک سایز.';
+
+
+--
+-- Name: open_exchange; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.open_exchange (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    root_id uuid NOT NULL,
+    return_id uuid NOT NULL,
+    warehouse_id uuid NOT NULL,
+    custody_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    opened_at timestamp with time zone DEFAULT now() NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    closed_at timestamp with time zone,
+    adjustment_id uuid,
+    refund_id uuid,
+    CONSTRAINT open_exchange_check CHECK (((closed_at IS NULL) = (adjustment_id IS NULL)))
+);
 
 
 --
@@ -16484,6 +16561,14 @@ ALTER TABLE ONLY sales.customer
 
 
 --
+-- Name: exchange_loan exchange_loan_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.exchange_loan
+    ADD CONSTRAINT exchange_loan_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: exchange exchange_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -16697,6 +16782,46 @@ ALTER TABLE ONLY sales.lost_sale
 
 ALTER TABLE ONLY sales.measure_key
     ADD CONSTRAINT measure_key_pkey PRIMARY KEY (key);
+
+
+--
+-- Name: open_exchange open_exchange_adjustment_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_adjustment_id_key UNIQUE (adjustment_id);
+
+
+--
+-- Name: open_exchange open_exchange_custody_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_custody_id_key UNIQUE (custody_id);
+
+
+--
+-- Name: open_exchange open_exchange_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: open_exchange open_exchange_refund_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_refund_id_key UNIQUE (refund_id);
+
+
+--
+-- Name: open_exchange open_exchange_return_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_return_id_key UNIQUE (return_id);
 
 
 --
@@ -17413,6 +17538,13 @@ CREATE UNIQUE INDEX customer_tafsili_no_idx ON sales.customer USING btree (tafsi
 
 
 --
+-- Name: exchange_loan_case; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX exchange_loan_case ON sales.exchange_loan USING btree (case_id);
+
+
+--
 -- Name: exchange_original_invoice_id_idx; Type: INDEX; Schema: sales; Owner: -
 --
 
@@ -17518,10 +17650,24 @@ CREATE INDEX invoice_workspace_recent ON sales.invoice USING btree (branch_id, o
 
 
 --
+-- Name: one_open_exchange; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE UNIQUE INDEX one_open_exchange ON sales.open_exchange USING btree (root_id) WHERE (closed_at IS NULL);
+
+
+--
 -- Name: one_open_shift_per_user; Type: INDEX; Schema: sales; Owner: -
 --
 
 CREATE UNIQUE INDEX one_open_shift_per_user ON sales.cash_shift USING btree (branch_id, user_id) WHERE ((status = 'open'::text) AND (sale_ended_at IS NULL));
+
+
+--
+-- Name: open_exchange_history; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX open_exchange_history ON sales.open_exchange USING btree (root_id);
 
 
 --
@@ -19702,6 +19848,30 @@ ALTER TABLE ONLY sales.exchange
 
 
 --
+-- Name: exchange_loan exchange_loan_actor_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.exchange_loan
+    ADD CONSTRAINT exchange_loan_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: exchange_loan exchange_loan_case_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.exchange_loan
+    ADD CONSTRAINT exchange_loan_case_id_fkey FOREIGN KEY (case_id) REFERENCES sales.open_exchange(id);
+
+
+--
+-- Name: exchange_loan exchange_loan_variation_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.exchange_loan
+    ADD CONSTRAINT exchange_loan_variation_id_fkey FOREIGN KEY (variation_id) REFERENCES catalog.variation(id);
+
+
+--
 -- Name: exchange exchange_original_invoice_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -20027,6 +20197,62 @@ ALTER TABLE ONLY sales.lost_sale
 
 ALTER TABLE ONLY sales.lost_sale
     ADD CONSTRAINT lost_sale_variation_id_fkey FOREIGN KEY (variation_id) REFERENCES catalog.variation(id);
+
+
+--
+-- Name: open_exchange open_exchange_actor_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: open_exchange open_exchange_adjustment_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_adjustment_id_fkey FOREIGN KEY (adjustment_id) REFERENCES ledger.journal_entry(id);
+
+
+--
+-- Name: open_exchange open_exchange_custody_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_custody_id_fkey FOREIGN KEY (custody_id) REFERENCES inventory.warehouse(id);
+
+
+--
+-- Name: open_exchange open_exchange_refund_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_refund_id_fkey FOREIGN KEY (refund_id) REFERENCES treasury.payment(id);
+
+
+--
+-- Name: open_exchange open_exchange_return_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_return_id_fkey FOREIGN KEY (return_id) REFERENCES sales.sale_return(id);
+
+
+--
+-- Name: open_exchange open_exchange_root_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_root_id_fkey FOREIGN KEY (root_id) REFERENCES sales.invoice(id);
+
+
+--
+-- Name: open_exchange open_exchange_warehouse_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_warehouse_id_fkey FOREIGN KEY (warehouse_id) REFERENCES inventory.warehouse(id);
 
 
 --
@@ -20897,4 +21123,4 @@ REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict YPGWnUzS21u2oYVfj94ZSAg4G7JzVQWkRTo6aC9X2h2uS3GJCwLk6Jbq83CJITS
+\unrestrict fXNJzMBMOtKouEHV14kuaikMCozrIgAUMogfpAzJpjv22sBKDmaOSlhEu4w5O5D

@@ -67,6 +67,9 @@ export interface AuthRouteDeps {
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): void {
+  app.addHook("onRequest", async (req,reply) => {
+    if (req.routeOptions.url?.startsWith("/auth/")) reply.header("Cache-Control","private, no-store");
+  });
   const { auth, db, config, devices, twoFactor, webauthn, users } = deps;
   const smsFactor = new SmsFactorService(db, config);
   const human = (req: FastifyRequest) => {

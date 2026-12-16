@@ -1,7 +1,7 @@
 /**
  * «مرجوعی‌های امروز» (طرح ۱۰، تصمیم مالک ۲۰۲۶/۱۱/۰۹) — فهرست فقط‌خواندنی برگ‌های ثبت‌شدهٔ امروز.
  *
- * «امروز» تاریخ کاری سرور است و هر مبلغ همان ستونی است که `post_return` نوشته؛ این کامپوننت هیچ مبلغی
+ * «امروز» تاریخ کاری سرور است و بازپرداخت بعدی از پرداخت واقعی پرونده خوانده می‌شود؛ این کامپوننت هیچ مبلغی
  * حساب نمی‌کند. با هر ثبت تازه (`version`) دوباره از سرور خوانده می‌شود. خواندنِ ناموفق «خطا» است، نه فهرست خالی.
  */
 import { useEffect, useState } from "react";
@@ -45,7 +45,7 @@ function condition(r: TodayReturn): string {
 
 const COLUMNS: readonly Column<TodayReturn>[] = [
   { key: "number", header: "برگ", cell: (r) => <span className="cell-stack">
-    <span><Ltr>{r.number ?? "—"}</Ltr>{r.kind === "exchange" ? <span className="muted small"> · تعویض</span> : null}</span>
+    <span><Ltr>{r.number ?? "—"}</Ltr>{r.kind === "pending" ? <span className="muted small"> · تعویض باز</span> : r.kind === "exchange" ? <span className="muted small"> · تعویض</span> : null}</span>
     <small className="muted">{formatClock(r.occurredAt)}{r.createdByName ? ` · ${r.createdByName}` : ""}</small></span> },
   { key: "invoice", header: "فاکتور", cell: (r) => r.invoiceNumber ? <Ltr>{r.invoiceNumber}</Ltr> : <span className="muted">—</span> },
   { key: "item", header: "کالا", cell: (r) => r.firstItem ? `${r.firstItem}${r.lineCount > 1 ? ` و ${formatQty(String(r.lineCount - 1))} قلم دیگر` : ""}` : "—" },

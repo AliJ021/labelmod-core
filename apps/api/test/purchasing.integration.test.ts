@@ -931,6 +931,12 @@ describe("رسید خرید", { skip }, () => {
     })).json() as {
       lines: { receiptLineId: string; remainingQty: string; landedUnitCost: string }[];
     };
+    const sources = await app.inject({method:"GET",url:`/purchase-returns/sources?branchId=${BRANCH}&search=${encodeURIComponent("پیراهن تست خرید")}`,...s});
+    assert.equal(sources.statusCode,200,sources.body);
+    assert.ok(sources.json().rows.some((row:{id:string;remaining:string})=>row.id===draft.id && row.remaining==="10.000"));
+    const timeline = await app.inject({method:"GET",url:`/variations/${variationA}/movements`,...await loginAs(manager)});
+    assert.equal(timeline.statusCode,200,timeline.body);
+    assert.ok(timeline.json().rows.some((row:{kind:string;qty:string;document:string})=>row.kind==="purchase_receipt" && Number(row.qty)===10 && row.document));
     assert.equal(view.lines[0]?.remainingQty, "10.000");
     assert.equal(view.lines[0]?.landedUnitCost, "1200000", "بهای دفتری شامل حمل است");
 

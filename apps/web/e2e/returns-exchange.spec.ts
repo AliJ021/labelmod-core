@@ -334,3 +334,42 @@ for (const hasOriginal of [false,true]) test(`original receipt number opens repl
   expect((await quote).postDataJSON().lines[0]).toEqual({invoiceLineId:"l2",qty:"1"});
   await expect(page.getByRole("button",{name:"اضافه کردن پیراهن آزمایشی",exact:true})).toHaveCount(0);
 });
+
+test("pending exchange remains accessible after the original is returned",async({page,api})=>{
+  fixture(api);
+  let open=false;
+  api.handlers.set("GET /open-exchanges",async route=>{await route.fulfill({json:{cases:open?[{
+    id:"case1",version:1,number:invoice.number,invoiceId:"i1",original:"پالتو",warehouseId:"w1",
+    openedAt:invoice.occurredAt,customer:"مشتری تست",credit:"1000000",items:[]
+  }]:[]}});});
+  api.handlers.set("POST /open-exchanges",async route=>{
+    const body=route.request().postDataJSON();
+    expect(body).toMatchObject({action:"open",invoiceId:"i1",confirmed:true,lines:[{invoiceLineId:"l1",qty:"1"}]});
+    open=true;
+    await route.fulfill({json:{id:"case1"}});
+  });
+  await choose(page);
+  await page.getByRole("tab",{name:"تعویض",exact:true}).click();
+  await page.getByText("تعویض در چند نوبت",{exact:false}).click();
+  await page.getByRole("button",{name:"ثبت برگشت و باز نگه داشتن تعویض"}).click();
+  await page.getByRole("button",{name:"کالا را تحویل گرفتم؛ ثبت برگشت"}).click();
+  await expect(page.getByText("هنوز کالایی نزد مشتری نیست.")).toBeVisible();
+  const refund=page.getByRole("button",{name:"بازپرداخت کامل و بستن تعویض",exact:true});
+  await expect(refund).toBeVisible();
+  await expect(page.getByText("برگشت به فروشگاه",{exact:false})).toContainText("پالتو");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+  let closes=0;
+  api.handlers.set("POST /open-exchanges",async route=>{
+    const key=route.request().headers()["idempotency-key"];
+    expect(route.request().postDataJSON()).toMatchObject({action:"close",id:"case1",version:1,difference:"-1000000",method:"cash"});
+    closes++;
+    open=false;
+    api.defaults[`GET /open-exchanges/status/${key}`]={id:"case1"};
+    await route.fulfill({status:503,json:{error:{message:"نتیجه نامعلوم",code:"timeout"}}});
+  });
+  await refund.click();
+  await page.getByRole("button",{name:"مبلغ را پس دادم؛ ثبت تسویه"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:/بررسی وضعیت/}).click();
+  await expect(page.getByText(/تعویض فاکتور .* تسویه شد/)).toBeVisible();
+  expect(closes).toBe(1);
+});

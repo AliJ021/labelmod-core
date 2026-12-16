@@ -268,6 +268,125 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
       assert.equal((await post()).json().id,done.json().id);
     } finally{await change(false);}
   });
+  test("نمایش فاکتور همکار با مجوز مستقل و امکان لغو آن",async()=>{
+    const sale=await soldInvoice({who:supervisor,withCustomer:true,qty:"1",paid:"1000000"});
+    const auth=await loginAs(cashier);
+    async function visible(){
+      const listing=await app.inject({method:"GET",url:`/invoices?branchId=${BRANCH}`,...auth});
+      assert.equal(listing.statusCode,200,listing.body);
+      const overview=await app.inject({method:"GET",url:`/invoices/${sale.invoiceId}/overview`,...auth});
+      return [listing.json().rows.some((row:{id:string})=>row.id===sale.invoiceId),overview.statusCode];
+    }
+    const manager=await loginAs(admin);
+    const set=async (allowed:boolean)=>{
+      const result=await app.inject({method:"PUT",url:"/permission-rules/cashier/invoice.view_branch",...manager,
+        payload:{allowed,maxAmount:null,maxPercent:null,needsApprovalFrom:null,reason:"آزمون دسترسی فاکتور همکار"}});
+      assert.equal(result.statusCode,200,result.body);
+    };
+    assert.deepEqual(await visible(),[false,403]);
+    try {
+      await set(true);
+      assert.deepEqual(await visible(),[true,200]);
+    } finally {await set(false);}
+    assert.deepEqual(await visible(),[false,403]);
+  });
+
+  test("برگشت سایز قبلی، انتظار برای رسید سایز آخر، فروش با اختلاف کارت‌خوان",async()=>{
+    const auth=await loginAs(supervisor);
+    const sale=await soldInvoice({who:supervisor,withCustomer:true,previousDay:true,qty:"1",paid:"1000000"});
+    const replacement=(await sql<{id:string}>`INSERT INTO catalog.variation(product_id,color,size,sku)
+      SELECT product_id,color,'L',sku||'-L' FROM catalog.variation WHERE id=${variationId}::uuid RETURNING id`.execute(handle.db)).rows[0]!.id;
+    await sql`INSERT INTO catalog.price(variation_id,price_list,amount) VALUES (${replacement}::uuid,'default',1200000)`.execute(handle.db);
+    const request=(payload:Record<string,unknown>)=>app.inject({method:"POST",url:"/open-exchanges",...auth,
+      headers:{...auth.headers,"idempotency-key":randomUUID()},payload:{invoiceId:sale.invoiceId,confirmed:true,...payload}});
+    const start=await request({...exchangeBody(sale.invoiceId,sale.lineId),action:"open",reasonNote:"منتظر سایز L"});
+    assert.equal(start.statusCode,200,start.body);
+    const id=start.json().id;
+    const issue={id,version:1,action:"issue",variationId:replacement};
+    assert.equal((await request(issue)).statusCode,409);
+    await sql`SELECT inventory.apply_movement(${replacement}::uuid,${STORE_WH}::uuid,1,'purchase_receipt','test_receipt',
+      ${randomUUID()}::uuid,${ids["admin"]}::uuid,500000)`.execute(handle.db);
+    const delivery=await request(issue);
+    assert.equal(delivery.statusCode,200,delivery.body);
+    assert.equal((await request({...issue,version:2})).statusCode,409);
+    const close={id,version:2,action:"close",method:"card",difference:"200000"};
+    assert.equal((await request(close)).statusCode,409);
+    const posted=await request({...close,reference:"12345678"});
+    assert.equal(posted.statusCode,200,posted.body);
+    const result=await sql`SELECT e.receipt_root_id AS root,e.collect_amount::text AS received,
+      b.on_hand::int AS stock,e.replacement_value::text AS total,p.method_code AS method
+      FROM sales.open_exchange c JOIN sales.exchange e ON e.return_id=c.return_id
+      JOIN treasury.payment p ON p.invoice_id=e.replacement_invoice_id
+      JOIN inventory.stock_balance b ON b.warehouse_id=c.warehouse_id AND b.variation_id=${replacement}::uuid
+      WHERE c.id=${id}::uuid`.execute(handle.db);
+    assert.deepEqual(result.rows,[{root:sale.invoiceId,received:"200000",stock:0,total:"1200000",method:"card"}]);
+  });
+
+  test("تعویض باز با دو تحویل، بازپس‌گیری، تسویه و تکرار امن", async () => {
+    const auth=await loginAs(supervisor);
+    const stock=async()=>Number((await sql<{qty:string}>`SELECT on_hand::text qty FROM inventory.stock_balance
+      WHERE warehouse_id=${STORE_WH}::uuid AND variation_id=${variationId}::uuid`.execute(handle.db)).rows[0]!.qty);
+    const drawer=async()=>BigInt((await sql<{v:string}>`SELECT sales.shift_expected_cash(${supervisorShift}::uuid)::text v`.execute(handle.db)).rows[0]!.v);
+    for(const [count,original] of [[2,1],[1,1],[0,1],[1,2]] as const){
+      const sale=await soldInvoice({who:supervisor,withCustomer:true,qty:String(original),paid:String(original*1000000)});
+      const start=await stock();
+      const beforeCash=await drawer();
+      const request=(payload:Record<string,unknown>,key=randomUUID())=>app.inject({method:"POST",url:"/open-exchanges",...auth,
+        headers:{...auth.headers,"idempotency-key":key},payload:{invoiceId:sale.invoiceId,confirmed:true,...payload}});
+      const open={...exchangeBody(sale.invoiceId,sale.lineId,String(original)),action:"open",reasonNote:"تعویض باز"};
+      const created=await request(open);
+      assert.equal(created.statusCode,200,created.body);
+      const id=created.json().id as string;
+      assert.equal(await stock(),start+original);
+      const listing=await app.inject({method:"GET",url:`/invoices?branchId=${BRANCH}`,...auth});
+      assert.equal(listing.json().rows.find((r:{id:string})=>r.id===sale.invoiceId).pendingExchangeId,id);
+      const unauthorized=await app.inject({method:"GET",url:`/open-exchanges?branchId=${BRANCH}`,...await loginAs(cashier)});
+      assert.equal(unauthorized.statusCode,200,unauthorized.body);
+      assert.equal(unauthorized.json().cases.length,0);
+      const issue={id,action:"issue",version:1,variationId};
+      const deliveries=await Promise.all([request(issue),request(issue)]);
+      assert.deepEqual(deliveries.map(r=>r.statusCode).sort(),[200,409],deliveries.map(r=>r.body).join());
+      assert.equal(await stock(),start+original-1);
+      const list=await app.inject({method:"GET",url:`/open-exchanges?branchId=${BRANCH}`,...auth});
+      assert.equal(list.statusCode,200,list.body);
+      const item=list.json().cases.find((c:{id:string})=>c.id===id).items[0];
+      let version=2;
+      if(count!==1){
+        const change=await request(count===2?{...issue,version}:{id,action:"takeBack",loanId:item.id,version});
+        assert.equal(change.statusCode,200,change.body);
+        version++;
+      }
+      assert.equal(await drawer(),beforeCash);
+      const outstanding=await sql`SELECT e.id FROM sales.exchange e JOIN sales.open_exchange c ON c.return_id=e.return_id WHERE c.id=${id}::uuid`.execute(handle.db);
+      assert.equal(outstanding.rows.length,0);
+      const close={action:"close",id,version,method:"cash",difference:String((count-original)*1000000)};
+      assert.equal((await request({...close,difference:"1"})).statusCode,409);
+      const key=randomUUID();
+      const posted=await request(close,key);
+      assert.equal(posted.statusCode,200,posted.body);
+      const status=await app.inject({method:"GET",url:`/open-exchanges/status/${key}`,...auth});
+      assert.equal(status.json().id,id);
+      assert.equal((await request(close,key)).json().replayed,true);
+      assert.equal(await stock(),start+original-count);
+      assert.equal(await drawer(),beforeCash+BigInt(close.difference));
+      const receipt=await sql`SELECT payable::text,received::text,due::text FROM sales.exchanged_receipt_totals(${sale.invoiceId}::uuid)`.execute(handle.db);
+      assert.deepEqual(receipt.rows[0],{payable:String(count*1000000),received:String(count*1000000),due:"0"});
+      const today=await app.inject({method:"GET",url:"/returns/today",...auth});
+      assert.equal(today.statusCode,200,today.body);
+      const current=today.json().returns.find((r:{pendingCase:string})=>r.pendingCase===id);
+      assert.equal(current?.refundAmount,count>=original?"0":"1000000");
+      const credit=await sql`SELECT sum(jl.debit-jl.credit)::text AS balance FROM sales.open_exchange c
+        JOIN ledger.journal_entry j ON j.id=c.adjustment_id OR (j.ref_type='sale_return' AND j.ref_id=c.return_id)
+        JOIN ledger.journal_line jl ON jl.entry_id=j.id AND jl.party_type='customer' WHERE c.id=${id}::uuid`.execute(handle.db);
+      assert.deepEqual(credit.rows[0],{balance:"0"});
+      const evidence=await sql`SELECT c.closed_at IS NOT NULL AS closed,coalesce(p.amount,0)::text refund,
+        coalesce(e.collect_amount,0)::text collected,e.receipt_root_id AS root FROM sales.open_exchange c
+        LEFT JOIN treasury.payment p ON p.id=c.refund_id LEFT JOIN sales.exchange e ON e.return_id=c.return_id
+        WHERE c.id=${id}::uuid`.execute(handle.db);
+      assert.deepEqual(evidence.rows[0],{closed:true,refund:count>=original?"0":"1000000",collected:count===2?"1000000":"0",root:count?sale.invoiceId:null});
+    }
+  });
+
   test("تعویض با دلیل تخفیف مستقل روی قلم جایگزین", async () => {
     const sale = await soldInvoice({ who: supervisor, qty: "1", paid: "1000000" });
     const base = exchangeBody(sale.invoiceId, sale.lineId);

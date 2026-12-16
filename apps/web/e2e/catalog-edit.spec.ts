@@ -202,3 +202,20 @@ test("pause and resume one size without changing its siblings", async ({ page, a
   await expect(control("توقف فروش TR-M")).toBeVisible();
   expect(api.calls.filter(c => c.startsWith("PATCH /variations/"))).toHaveLength(2);
 });
+
+test("stock history shows the selected size, change and document inline",async({page,api})=>{
+  api.defaults[`GET /products/${product.id}`]={product,variations};
+  api.defaults["GET /variations/v1/movements"]={more:false,rows:[
+    {qty:"-1.000",kind:"sale",warehouse:"قفسه",occurredAt:"2026-09-16T08:00:00Z",document:"123",returnNumber:null},
+    {qty:"10.000",kind:"purchase_receipt",warehouse:"قفسه",occurredAt:"2026-09-15T08:00:00Z",document:"P-8",returnNumber:null}]};
+  await page.goto(`/?page=catalog&catalog.product=${product.id}&catalog.labels=1`);
+  await page.getByRole("tab",{name:"تنوع و قیمت"}).click();
+  const button=page.getByRole("button",{name:"گردش موجودی"}).first();
+  await button.click();
+  const history=page.getByRole("region",{name:"گردش موجودی"});
+  await expect(history).toContainText("مشکی، سایز S کم شد");
+  await expect(history).toContainText("فاکتور فروش 123");
+  await expect(history).toContainText("رسید خرید P-8");
+  await button.click();
+  await expect(history).toHaveCount(0);
+});

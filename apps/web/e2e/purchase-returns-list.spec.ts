@@ -106,3 +106,16 @@ test.describe("برگشت از خرید (طرح ۱۰)", () => {
     api.errors.length = 0;
   });
 });
+
+test("product name chooses a specific posted receipt",async({page,api})=>{
+  api.defaults["GET /return-reasons"]={reasons:[{code:"quality",label:"ایراد کیفی"}]};
+  api.defaults["GET /purchase-returns/sources"]={rows:[{id:"rc2",number:"P-2",supplier:"فروشنده تست",warehouse:"انبار",product:"کاپشن",sku:"JK-2",color:"مشکی",size:"L",remaining:"1.000",occurredAt:"2026-10-25T08:00:00Z"}],more:false};
+  api.defaults["GET /receipts/rc2/returnable"]={receiptId:"rc2",number:"P-2",supplierName:"فروشنده تست",warehouseId:"w1",warehouseName:"انبار",occurredAt:"2026-10-25T08:00:00Z",
+    lines:[{receiptLineId:"rl2",variationId:"v2",sku:"JK-2",productName:"کاپشن",color:"مشکی",size:"L",receivedQty:"2.000",returnedQty:"1.000",remainingQty:"1.000",unitPrice:"1000000",landedUnitCost:"1000000"}]};
+  await page.goto("/?page=purchasing&purchasing.tab=returns");
+  await page.getByRole("button",{name:"برگشت تازه"}).click();
+  await page.getByLabel("پیدا کردن رسید با نام یا کد کالا").fill("کاپشن");
+  await page.getByRole("button",{name:/کاپشن.*P-2/}).click();
+  await expect(page.getByLabel("شماره رسید خرید",{exact:true})).toHaveValue("P-2");
+  await expect(page.getByRole("button",{name:"اضافه کردن کاپشن"})).toBeVisible();
+});

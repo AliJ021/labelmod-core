@@ -6,7 +6,7 @@ import type { Db } from "../db/client.ts";
 import { AuthError, type ResolvedSession } from "../auth/service.ts";
 import { can, requireForSession } from "../auth/permission.ts";
 import { assertBranch, branchesOf } from "../sales/scope.ts";
-import { requireInvoiceRead, requireInvoiceReadOf } from "../sales/invoice-access.ts";
+import { canListBranch, requireInvoiceRead, requireInvoiceReadOf } from "../sales/invoice-access.ts";
 import { InvoiceError, InvoiceService, invoiceToJson } from "../sales/invoice.ts";
 import { invoicePage, INVOICE_PAGE_CSP, receiptFooterFromSettings, latinDigits } from "../sales/invoice-page.ts";
 import { visibleDraftRefundMode } from "../sales/draft-refund-access.ts";
@@ -26,7 +26,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     await requireInvoiceRead(db, s);
     const { branchId, date } = z.object({ branchId: z.uuid(), date: z.iso.date() }).parse(req.query);
     await assertBranch(db, s.userId, branchId);
-    const all = (await can(db, { userId: s.userId, operation: "report.view", viaPin: s.pinUnlocked })).verdict === "allow";
+    const all = await canListBranch(db,s);
     const result = await sql`
       WITH recent AS (
         SELECT i.* FROM sales.invoice i
@@ -77,7 +77,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const numberSearch = latinDigits(q.search);
     const scope = await branchesOf(db, s.userId);
     if (q.branchId) await assertBranch(db, s.userId, q.branchId);
-    const all = (await can(db, { userId: s.userId, operation: "report.view", viaPin: s.pinUnlocked })).verdict === "allow";
+    const all = await canListBranch(db,s);
     // یک تعریف برای ردیف، فیلتر، شمارش تراشه و جمع (طرح ۱۰). پایه بدون وضعیت است تا شمارش هر تراشه
     // بگوید «اگر مرا بزنی چند تا می‌بینی».
     //   دریافتی  ورود موفق (succeeded/settled/reconciled).
@@ -99,7 +99,8 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
              WHEN i.status IN ('finalized','paid') THEN CASE WHEN i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt-sales.receipt_allocated(i.id) > 0 THEN 'open' ELSE 'settled' END
              ELSE i.status END AS chip
       FROM sales.invoice i LEFT JOIN sales.customer c ON c.id=i.customer_id
-      LEFT JOIN (SELECT DISTINCT receipt_root_id FROM sales.exchange WHERE receipt_root_id IS NOT NULL) roots ON roots.receipt_root_id=i.id
+      LEFT JOIN (SELECT receipt_root_id FROM sales.exchange WHERE receipt_root_id IS NOT NULL
+        UNION SELECT root_id FROM sales.open_exchange WHERE closed_at IS NOT NULL) roots ON roots.receipt_root_id=i.id
       LEFT JOIN LATERAL sales.exchanged_receipt_totals(roots.receipt_root_id) family ON true
       LEFT JOIN sales.exchange ex ON ex.replacement_invoice_id=i.id
       LEFT JOIN LATERAL (SELECT coalesce(sum(r.receivable_applied),0) AS debt,
@@ -119,7 +120,8 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const filter = sql`(${q.status}='all' OR i.status=${q.status} OR i.chip=${q.status}
       OR (${q.status}='finalized' AND i.status IN ('paid','partially_returned')))`;
     const result = await sql`WITH i AS (${scoped})
-      SELECT i.id,sales.invoice_display_number(i.id) AS number,i.status,i.chip,i.channel,i.branch_id AS "branchId",b.name AS "branchName",
+      SELECT i.id,sales.invoice_display_number(i.id) AS number,i.status,i.chip,
+        (SELECT id FROM sales.open_exchange c WHERE c.root_id=i.id AND c.closed_at IS NULL) AS "pendingExchangeId",i.channel,i.branch_id AS "branchId",b.name AS "branchName",
       i.shift_id AS "shiftId",i.created_by AS "createdBy",creator.full_name AS "creatorName",
       i.finalized_by AS "finalizedBy",finisher.full_name AS "finalizerName",i.customer_name AS "customerName",
       i.customer_mobile_masked AS "customerMobile",
@@ -242,7 +244,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const inv = await invoices.byId(id);
     if (!inv) throw new InvoiceError("invoice_not_found", "فاکتور یافت نشد", 404);
     await assertBranch(db, s.userId, inv.branchId);
-    if (inv.createdBy !== s.userId && inv.sellerId !== s.userId) await requireForSession(db, s, "report.view");
+    if (inv.createdBy !== s.userId && inv.sellerId !== s.userId && !await canListBranch(db,s)) await requireForSession(db, s, "invoice.view_branch");
     const exchanges = await sql<{ id: string; number: string; source: boolean; transfer: string }>`
       SELECT other.id,sales.invoice_display_number(other.id) AS number,e.original_invoice_id=${id}::uuid AS source,
         e.transfer_amount::text AS transfer FROM sales.exchange e JOIN sales.invoice other ON

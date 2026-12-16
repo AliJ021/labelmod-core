@@ -1,3 +1,4 @@
+import { registerOpenExchanges } from "./open-exchanges.ts";
 import { wakeStockWorker } from "../worker/pos-wake.ts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -39,6 +40,7 @@ const postBody = quoteBody.extend({ splitRefund:splitRefundSchema.optional(), to
 });
 
 export function registerExchangeRoutes(app: FastifyInstance, deps: ReturnRouteDeps): void {
+  registerOpenExchanges(app,deps);
   const { db, returns, shifts } = deps;
   const exchanges = new ExchangeService(db);
   const session = (value: unknown): ResolvedSession => {
@@ -78,7 +80,7 @@ export function registerExchangeRoutes(app: FastifyInstance, deps: ReturnRouteDe
     await requireForSession(db, s, "sale.create");
     const { id } = z.object({ id: uuid }).parse(req.params);
     const row = await db.selectFrom("catalog.variation as v").innerJoin("catalog.product as p", "p.id", "v.product_id")
-      .select(["v.id", "v.sku", "p.name_internal as name"]).where("v.id", "=", id).executeTakeFirst();
+      .select(["v.id", "v.sku", "v.color", "v.size", "p.name_internal as name"]).where("v.id", "=", id).executeTakeFirst();
     if (!row) throw new ReturnError("variation_not_found", "کالا یافت نشد", 404);
     return row;
   });

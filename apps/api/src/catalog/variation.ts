@@ -303,6 +303,7 @@ export class VariationService {
         FROM catalog.variation v
         LEFT JOIN inventory.stock_balance sb
                ON sb.variation_id = v.id
+              AND NOT EXISTS (SELECT FROM sales.open_exchange c WHERE c.custody_id=sb.warehouse_id)
               AND (${allWarehouses}::boolean
                    OR sb.warehouse_id = ANY(${ids}::uuid[]))
        WHERE v.product_id = ${productId}::uuid
@@ -333,6 +334,7 @@ export class VariationService {
           FROM catalog.variation v
           LEFT JOIN inventory.stock_balance sb
                  ON sb.variation_id = v.id
+              AND NOT EXISTS (SELECT FROM sales.open_exchange c WHERE c.custody_id=sb.warehouse_id)
                 AND (${allWarehouses}::boolean
                      OR sb.warehouse_id = ANY(${ids}::uuid[]))
          WHERE v.product_id = ${productId}::uuid

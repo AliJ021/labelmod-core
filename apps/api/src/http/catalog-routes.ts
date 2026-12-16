@@ -269,6 +269,32 @@ export function registerCatalogRoutes(
    * می‌دهد، نه کل سیستم. مثل بقیه مسیرها، دامنه شعبه از
    * `identity.user_role` می‌آید.
    */
+  app.get("/variations/:id/movements", async (req) => {
+    const actor = session(req);
+    await requireForSession(db, actor, "catalog.manage");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const { offset } = z.object({ offset:z.coerce.number().int().min(0).max(1000000).default(0) }).parse(req.query);
+    const allowed = await visibleWarehouses(db, actor.userId, undefined);
+    const rows = await sql`
+      SELECT CASE WHEN c.id IS NULL THEN m.kind::text
+          WHEN m.qty<0 THEN 'loan_issue' WHEN l.returned_at=c.closed_at THEN 'loan_close'
+          ELSE 'loan_return' END kind,m.qty::text,m.occurred_at AS "occurredAt",w.name AS warehouse,
+        coalesce(sales.invoice_display_number(c.root_id),sales.invoice_display_number(sales.report_root(i.id)),r.number,pr.number,t.number,sc.number) AS document,
+        sr.number AS "returnNumber"
+      FROM inventory.stock_movement m JOIN inventory.warehouse w ON w.id=m.warehouse_id
+      LEFT JOIN sales.exchange_loan l ON m.ref_type='exchange_loan' AND m.ref_id=l.id
+      LEFT JOIN sales.open_exchange c ON c.id=l.case_id
+      LEFT JOIN sales.sale_return sr ON m.kind='sale_return' AND sr.id=m.ref_id AND sr.branch_id=w.branch_id
+      LEFT JOIN sales.invoice i ON i.id=coalesce(sr.invoice_id,m.ref_id) AND i.branch_id=w.branch_id AND m.kind IN ('sale','sale_return')
+      LEFT JOIN purchasing.receipt r ON m.kind='purchase_receipt' AND r.id=m.ref_id AND r.branch_id=w.branch_id
+      LEFT JOIN purchasing.purchase_return pr ON m.kind='purchase_return' AND pr.id=m.ref_id AND pr.branch_id=w.branch_id
+      LEFT JOIN inventory.stock_count sc ON m.kind='count_adjust' AND sc.id=m.ref_id AND sc.branch_id=w.branch_id
+      LEFT JOIN inventory.transfer t ON m.kind IN ('transfer_in','transfer_out') AND t.id=m.ref_id
+      WHERE m.variation_id=${id}::uuid AND w.id IS DISTINCT FROM c.custody_id AND (${allowed===null} OR w.id=ANY(${allowed ?? []}::uuid[]))
+      ORDER BY m.occurred_at DESC,m.id DESC LIMIT 21 OFFSET ${offset}`.execute(db);
+    return { rows: rows.rows.slice(0,20), more:rows.rows.length>20 };
+  });
+
   app.get("/products/:id/stock-matrix", async (req) => {
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);

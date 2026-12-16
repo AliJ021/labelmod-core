@@ -43,7 +43,7 @@ function AuthStage({ children }: { children: ReactNode }) {
       </div>
       {children}
     </div>
-    <p className="auth-foot"><Icon name="lock" size="sm" />نشست مات · کوکی HttpOnly</p>
+    <p className="auth-foot"><Icon name="lock" size="sm" />در رایانهٔ مشترک، پیش از ترک صندوق از حساب خارج شوید.</p>
   </div>;
 }
 
@@ -85,15 +85,13 @@ export function Login({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
+      setShowPassword(false);
+      setPassword("");
       const out = await session.login({
         username: username.trim(),
         password,
         deviceFingerprint: deviceFingerprint(),
       });
-      // رمز حتی یک لحظه بیشتر از لازم در حافظه نمی‌ماند — چه ورود
-      // تمام شده باشد چه به مرحله دوم رفته باشیم.
-      setPassword("");
-
       if ("needsSecondFactor" in out) {
         setSecond({ fullName: out.fullName, methods: out.methods });
         setUseSms(out.methods.includes("sms") && !out.methods.includes("totp") && !out.methods.includes("webauthn"));
@@ -301,13 +299,16 @@ export function Login({ onDone }: { onDone: () => void }) {
             <span className="auth-secret">
               <input
                 id="lm-pass"
+                disabled={busy}
+                autoCapitalize="off"
+                spellCheck={false}
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
                 required
               />
-              <button type="button" className="auth-reveal" aria-pressed={showPassword} aria-controls="lm-pass"
+              <button type="button" className="auth-reveal" aria-pressed={showPassword} aria-controls="lm-pass" disabled={busy}
                 aria-label={showPassword ? "پنهان‌کردن رمز" : "نمایش رمز"} onClick={() => setShowPassword(v => !v)}><Icon name="eye" size="sm" /></button>
             </span>
           </Solid>

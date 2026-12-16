@@ -45,7 +45,7 @@ export async function readExchangeReceipt(db: Executor, invoiceId: string) {
   }));
   const netAmount = lines.reduce((sum,l) => sum+l.netAmount,0n);
   const discountAmount = lines.reduce((sum,l) => sum+l.discountAmount,0n);
-  return { root: row.root, occurredAt: row.soldAt, showVariationSize: true, history: row.history, remaining: row.due, lines, netAmount, discountAmount,
+  return { root: row.root, occurredAt: row.soldAt, showVariationSize: true, history: row.history ?? [], remaining: row.due, lines, netAmount, discountAmount,
     grossAmount: netAmount+discountAmount, taxAmount: row.lines.reduce((sum,l) => sum+BigInt(l.taxAmount),0n),
     shippingAmount: BigInt(row.shipping), payableAmount: BigInt(row.payable), paidAmount: BigInt(row.received) };
 }

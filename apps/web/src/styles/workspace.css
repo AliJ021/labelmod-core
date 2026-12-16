@@ -526,3 +526,17 @@ a[role="tab"] { display: inline-flex; align-items: center; text-decoration: none
 .excel-export { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
 .excel-export [role="alert"] { color: var(--crit); }
 @media print { .excel-export { display: none; } }
+
+.stock-story, .btn.stock-source { white-space: normal; text-align: start; padding: 1rem; }
+.btn.stock-source { display:grid; gap:.3rem; height:auto; justify-content:stretch; }
+.stock-story { inline-size:min(100%, 64rem, 76vw); margin-inline-start:0; border-inline-start:3px solid var(--accent); }
+.stock-entry { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem 1rem; padding-block:.8rem; border-block-end:1px solid color-mix(in srgb,currentColor 14%,transparent); }
+.stock-entry > :first-child { font-weight:700; }
+.stock-entry time { margin-inline-start:auto; font-size:.875rem; }
+
+.loan-box { min-inline-size:0; padding:var(--s-4); overflow-wrap:anywhere; }
+.loan-box summary { cursor:pointer; padding-block:.7rem; font-weight:700; }
+.loan-card { border-block-start:1px solid var(--line); padding-block:.5rem; }
+.loan-summary { display:flex; flex-wrap:wrap; width:100%; align-items:center; justify-content:space-between; gap:.75rem; white-space:normal; text-align:start; }
+.loan-card fieldset { margin: .75rem 0 0; border:1px solid var(--line); border-radius:1rem; }
+.loan-box [role=alert] { color:var(--crit); }

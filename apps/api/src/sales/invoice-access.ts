@@ -39,3 +39,10 @@ export async function requireInvoiceReadOf(
     throw err;
   }
 }
+
+export async function canListBranch(db: Parameters<typeof can>[0], s: { userId: string; pinUnlocked: boolean }) {
+    for (const operation of ["report.view","invoice.view_branch"]) {
+      if ((await can(db, { userId: s.userId, operation, viaPin: s.pinUnlocked })).verdict === "allow") return true;
+    }
+    return false;
+  }

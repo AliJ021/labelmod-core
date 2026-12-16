@@ -962,6 +962,27 @@ export function registerPurchasingRoutes(
    * نقطه شروع هر برگشت. `remainingQty` و بهای دفتری هر دو از سرور
    * می‌آیند — کلاینت نه تفریق می‌کند و نه بها را حدس می‌زند.
    */
+  app.get("/purchase-returns/sources", async (req) => {
+    const s = session(req);
+    await requireForSession(db, s, "stock.receive");
+    const { branchId, search, offset } = z.object({
+      branchId: z.uuid(), search: z.string().trim().min(2).max(100),
+      offset: z.coerce.number().int().min(0).max(100000).default(0),
+    }).parse(req.query);
+    await assertBranch(db, s.userId, branchId);
+    const rows = await sql`
+      SELECT r.id,r.number,r.occurred_at AS "occurredAt",sup.name AS supplier,w.name AS warehouse,
+        p.name_internal AS product,v.sku,v.color,v.size,(l.qty-l.returned_qty)::text AS remaining
+      FROM purchasing.receipt r JOIN purchasing.receipt_line l ON l.receipt_id=r.id
+      JOIN catalog.variation v ON v.id=l.variation_id JOIN catalog.product p ON p.id=v.product_id
+      JOIN purchasing.supplier sup ON sup.id=r.supplier_id JOIN inventory.warehouse w ON w.id=r.warehouse_id
+      WHERE r.branch_id=${branchId}::uuid AND r.status='posted' AND l.qty>l.returned_qty
+        AND strpos(lower(translate(concat_ws(' ',p.name_internal,v.color,v.size,v.sku),'يك۰۱۲۳۴۵۶۷۸۹','یک0123456789')),
+          lower(translate(${search},'يك۰۱۲۳۴۵۶۷۸۹','یک0123456789')))>0
+      ORDER BY r.occurred_at DESC,r.id,l.id LIMIT 21 OFFSET ${offset}`.execute(db);
+    return { rows: rows.rows.slice(0,20), more: rows.rows.length>20 };
+  });
+
   app.get("/receipts/:id/returnable", async (req) => {
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);

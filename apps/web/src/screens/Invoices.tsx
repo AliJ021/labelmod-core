@@ -38,6 +38,7 @@ interface Row {
   channel?: string; remainingAmount?: string;
   /** تراشهٔ طرح ۱۰ از SQL: settled/open/returns برای فاکتور قطعی، وگرنه همان وضعیت. */
   chip?: string;
+  pendingExchangeId?: string|null;
   /** موبایل پوشیده (۴ رقم اول و آخر) از SQL؛ شمارهٔ کامل هرگز در فهرست نمی‌آید. */
   customerMobile?: string | null;
   waitingForManager?: boolean; canResume: boolean; needsReview: boolean | null;
@@ -269,7 +270,8 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
         <div className="scroll-x"><table className="grid invoice-table"><caption className="sr-only">فهرست فاکتورها؛ مبلغ‌ها به تومان</caption>
           <thead><tr><th>شمارهٔ فاکتور</th><th>مشتری</th><th>کانال</th><th>روش دریافت</th><th className="num">مبلغ (تومان)</th><th className="num">مانده</th><th>وضعیت</th><th>عملیات</th></tr></thead>
           <tbody>{query.data.rows.map(row => <tr key={row.id}>
-            <td data-label="شمارهٔ فاکتور"><span className="num invoice-no">{row.number ?? "بدون شماره"}</span><small>{date(row.occurredAt)} · {row.creatorName ?? "ثبت‌کنندهٔ نامعلوم"}</small></td>
+            <td data-label="شمارهٔ فاکتور"><span className="num invoice-no">{row.number ?? "بدون شماره"}</span><small>{date(row.occurredAt)} · {row.creatorName ?? "ثبت‌کنندهٔ نامعلوم"}</small>
+              {row.pendingExchangeId && <a className="btn" href={`/?page=returns&returns.tab=exchanges&returns.pending=${row.pendingExchangeId}&returns.branch=${row.branchId}`}>ادامهٔ تعویض باز</a>}</td>
             <td data-label="مشتری">{row.customerName ?? "مشتری عمومی"}{row.customerMobile ? <small><bdi dir="ltr" className="num">{row.customerMobile}</bdi></small> : null}</td>
             <td data-label="کانال">{row.channel ? channelLabel(row.channel) : "—"}<small>{row.branchName}</small></td>
             <td data-label="روش دریافت">{row.paymentMethods || "بدون دریافت"}</td>

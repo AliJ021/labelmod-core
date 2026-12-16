@@ -19,6 +19,7 @@ import { Note } from "../components/ui/Note.tsx";
 import { StatusBadge } from "../components/ui/Status.tsx";
 import { Ltr } from "../components/ui/Bidi.tsx";
 import { formatJalaliMoment, formatQty } from "../lib/format.ts";
+import { OpenExchanges, SuspendExchange } from "../components/OpenExchanges.tsx";
 import { ExchangePanel } from "../components/ExchangePanel.tsx";
 import { useRefundSplit, type RefundPlan } from "../components/RefundSplit.tsx";
 import { TodayReturns } from "../components/TodayReturns.tsx";
@@ -105,6 +106,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
+  const [activeCase,setActiveCase]=useState("");
   const [todayVersion, setTodayVersion] = useState(0);
   const operation = useReturnOperation((postedNumber) => {
     onPosted?.();
@@ -157,7 +159,10 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
         );
         const params = new URLSearchParams(window.location.search);
         const linked = linkedId ?? params.get("returns.invoice");
-        if (linked) {
+        const selectedBranch=b.branches.find(branch=>branch.id===params.get("returns.branch"));
+        if (!linked && selectedBranch && params.has("returns.pending")) {
+          setBranchId(selectedBranch.id);setActiveCase(params.get("returns.pending")??"");
+        } else if (linked) {
           const inv = await pos.invoice(linked);
           setNumber(inv.number ?? ""); setBranchId(inv.branchId);
           await loadInvoice(inv, linkedId ? action === "void" : params.get("returns.full") === "1");
@@ -265,6 +270,8 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
           </select>
         </label>}
         <FullReturnApprovals branchId={branchId}/><WebRefundRequests branchId={branchId} /></div> : <>
+      {mode==="exchanges" && branchId && !linkedId && <OpenExchanges key={branchId+activeCase} branchId={branchId} initialId={activeCase}
+        refresh={()=>{setTodayVersion(v=>v+1);setInvoice(null);setView(null);setSelection(new Map());}}/>}
       {error ? (
         <p className="solid pos-alert" role="alert">
           <span className="dot dot--crit" aria-hidden="true">●</span> {error}
@@ -532,6 +539,10 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
       </div>
       {view && invoice && mode === "exchanges" ? (
         <fieldset className="stack" disabled={!!operation.pending} style={{ border: 0, padding: 0, minWidth: 0 }}>
+          {!linkedId && !busy && <SuspendExchange key={invoice.id} invoiceId={invoice.id} number={invoice.number??""}
+            lines={selectedLines} warehouseId={destWh || invoice.warehouseId} reasonCode={reason} reasonNote={note}
+            onDone={id=>{setActiveCase(id);setInvoice(null);setView(null);setSelection(new Map());setRefund("");
+              setTodayVersion(v=>v+1);setDone("برگشت ثبت شد. ادامه از تعویض‌های باز بالای صفحه.");}}/>}
           <ExchangePanel key={invoice.id} invoice={invoice} lines={selectedLines} reasonCode={reason} reasonNote={note}
             returnWarehouseId={destWh || invoice.warehouseId} warehouses={branches.find(b => b.id === invoice.branchId)?.warehouses ?? []}
             methods={methods} locked={busy || !!operation.pending || !operation.ready}

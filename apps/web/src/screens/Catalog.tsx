@@ -31,7 +31,7 @@ import { navigate, useNavigationGuard, useUrlState, useUrlFlag } from "../lib/us
  * و ورودی عددی مرورگر آن را دور می‌اندازد. `rialFromTomanInput` رقم
  * فارسی و عربی و جداکننده هزارگان را می‌فهمد.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { TabList, TabPanels, useTabsId } from "../components/Tabs.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { SectionHeader } from "../components/ui/PageHeader.tsx";
@@ -51,7 +51,7 @@ import { rialFromTomanInput, toman } from "../lib/money.ts";
 import { pos } from "../lib/pos.ts";
 import { Money } from "../components/ui/Money.tsx";
 import { StatusBadge } from "../components/ui/Status.tsx";
-import { formatCount, formatQty } from "../lib/format.ts";
+import { formatCount, formatQty, formatJalaliMoment } from "../lib/format.ts";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import {
   catalog,
@@ -583,6 +583,7 @@ function ProductDetail({
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(initialNote);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [stockOf,setStockOf] = useState<string|null>(null);
   const [historyOf, setHistoryOf] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -713,7 +714,8 @@ function ProductDetail({
               </thead>
               <tbody>
                 {variations.map((v) => (
-                  <tr key={v.id}>
+                <Fragment key={v.id}>
+                  <tr>
                     <td>
                       <input
                         type="checkbox"
@@ -748,6 +750,8 @@ function ProductDetail({
                           onClick={() => void toggleSale(v)}>{v.status === "active" ? "توقف فروش" : "فعال‌کردن فروش"}</button>}
                     </td>
                     <td>
+                      {canManage && <button className="btn" type="button" aria-expanded={stockOf===v.id}
+                        onClick={()=>setStockOf(stockOf===v.id ? null : v.id)}>گردش موجودی</button>}
                       <button
                         type="button"
                         className="btn btn--quiet"
@@ -757,6 +761,8 @@ function ProductDetail({
                       </button>
                     </td>
                   </tr>
+                  {canManage && stockOf===v.id && <tr><td colSpan={8}><StockTimeline v={v}/></td></tr>}
+                </Fragment>
                 ))}
               </tbody>
             </table></div>
@@ -1202,4 +1208,38 @@ function PriceHistory({ variationId }: { variationId: string }) {
       )}
     </Solid>
   );
+}
+
+type Movement = {qty:string; kind:string; warehouse:string; occurredAt:string; document:string|null; returnNumber:string|null};
+const movementNames:Record<string,string> = {
+  loan_issue:"تحویل امانی برای فاکتور", loan_return:"پس گرفتن امانت فاکتور", loan_close:"خروج از امانت برای ثبت فروش فاکتور",
+  opening:"موجودی اول دوره", purchase_receipt:"رسید خرید", purchase_return:"برگشت از خرید", sale:"فاکتور فروش",
+  sale_return:"برگشت از فاکتور", transfer_in:"انتقال به انبار", transfer_out:"انتقال از انبار", count_adjust:"انبارگردانی",
+  defective:"کالای معیوب", lost:"کسری", correction:"اصلاح موجودی", revaluation:"اصلاح ارزش کالا"
+};
+function StockTimeline({v}:{v:Variation}) {
+  const [offset,setOffset]=useState(0);
+  const [version,retry]=useState(0);
+  const load=useCallback((signal:AbortSignal)=>api.get<{rows:Movement[];more:boolean}>(
+    `/variations/${v.id}/movements?offset=${offset}`,{signal}),[v.id,offset]);
+  const {data,error,loading}=useLatestQuery({key:`${v.id}:${offset}`,version,load});
+  return <section className="stock-story" aria-label="گردش موجودی">
+    <strong>گردش موجودی · <bdi>{v.sku}</bdi></strong>
+    {loading && <p role="status">در حال دریافت گردش…</p>}
+    {error ? <button className="btn" type="button" onClick={()=>retry(version+1)}>دریافت نشد · تلاش دوباره</button>:null}
+    {data && !data.rows.length && <p>هنوز تغییری ثبت نشده است.</p>}
+    {data?.rows.map((m,index)=>{
+      const amount=Number(m.qty);
+      return <div key={index} className="stock-entry">
+        <span style={{color:amount>0?"var(--good)":amount<0?"var(--crit)":"inherit"}}>
+          {amount ? <>{formatQty(m.qty.replace("-",""))} عدد {[v.color,v.size && `سایز ${v.size}`].filter(Boolean).join("، ")} {amount>0?"اضافه شد":"کم شد"}</>:"تعداد تغییر نکرد"}</span>
+        <span>{movementNames[m.kind] ?? "تغییر موجودی"} <bdi>{m.document}</bdi> {m.returnNumber && <>· برگ <bdi>{m.returnNumber}</bdi></>} · {m.warehouse}</span>
+        <time className="muted" dateTime={m.occurredAt}>{formatJalaliMoment(m.occurredAt)}</time>
+      </div>;
+    })}
+    {data && (offset>0 || data.more) ? <div>
+      <button type="button" className="btn" disabled={!offset} onClick={()=>setOffset(offset-20)}>جدیدتر</button>
+      <button type="button" className="btn" disabled={!data.more} onClick={()=>setOffset(offset+20)}>قدیمی‌تر</button>
+    </div>:null}
+  </section>;
 }
