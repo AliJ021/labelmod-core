@@ -1,4 +1,6 @@
-param([Parameter(Mandatory=$true)][string]$OutputDirectory)
+param([Parameter(Mandatory=$true)][string]$OutputDirectory,
+      [ValidateSet('anycpu','x86','x64')][string]$Platform='anycpu',
+      [switch]$TestBuild)
 $ErrorActionPreference='Stop'
 $destination=[IO.Path]::GetFullPath($OutputDirectory)
 [IO.Directory]::CreateDirectory($destination) | Out-Null
@@ -11,14 +13,40 @@ if ((Get-FileHash -LiteralPath $package).Hash -ne '1C0DACAC84B70109B3FD42F90C53A
     throw 'Unexpected SDK package digest'
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive=[IO.Compression.ZipFile]::OpenRead($package)
+$stage=Join-Path $env:TEMP ('LabelModBuild-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($stage)
+$files=@{
+    'Microsoft.Web.WebView2.Core.dll'='lib/net462/Microsoft.Web.WebView2.Core.dll'
+    'Microsoft.Web.WebView2.WinForms.dll'='lib/net462/Microsoft.Web.WebView2.WinForms.dll'
+    'x64'='runtimes/win-x64/native/WebView2Loader.dll'
+    'x86'='runtimes/win-x86/native/WebView2Loader.dll'
+    'license'='LICENSE.txt'
+}
 try {
-    foreach($file in @('lib/net462/Microsoft.Web.WebView2.Core.dll','lib/net462/Microsoft.Web.WebView2.WinForms.dll','runtimes/win-x64/native/WebView2Loader.dll','LICENSE.txt')) {
-        $entry=$archive.GetEntry($file)
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $destination $entry.Name),$true)
+    $archive=[IO.Compression.ZipFile]::OpenRead($package)
+    try {
+        $resources=foreach($name in $files.Keys) {
+            $entry=$archive.GetEntry($files[$name])
+            $file=Join-Path $stage $name
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$file)
+            "/resource:$file,$name"
+        }
+    } finally { $archive.Dispose() }
+    $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
+    $sources=@((Join-Path $PSScriptRoot 'Launcher.cs'),(Join-Path $PSScriptRoot 'ReceiptStation.cs'))
+    $target=@('/target:winexe',"/out:$destination/LabelModPrint.exe")
+    if ($TestBuild) {
+        $sources+=Join-Path $PSScriptRoot 'StationTests.cs'
+        $target=@('/target:exe','/main:StationTests','/define:STATION_TEST',"/out:$destination/StationTests.exe")
     }
-} finally { $archive.Dispose() }
-$compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-& $compiler /nologo /target:winexe /platform:x64 /codepage:65001 "/out:$destination/LabelModPrint.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Net.Http.dll /r:System.Web.Extensions.dll "/r:$destination/Microsoft.Web.WebView2.Core.dll" "/r:$destination/Microsoft.Web.WebView2.WinForms.dll" (Join-Path $PSScriptRoot 'ReceiptStation.cs')
-if ($LASTEXITCODE -ne 0) {throw 'Windows print station build failed'}
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $destination 'README.md')
+    & $compiler /nologo /optimize+ "/platform:$Platform" /codepage:65001 @target @resources `
+        /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Net.Http.dll /r:System.Web.Extensions.dll `
+        "/r:$stage/Microsoft.Web.WebView2.Core.dll" "/r:$stage/Microsoft.Web.WebView2.WinForms.dll" @sources
+    if ($LASTEXITCODE -ne 0) {throw 'Windows print station build failed'}
+} finally {
+    foreach ($name in $files.Keys) {
+        $file=Join-Path $stage $name
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+    }
+    [IO.Directory]::Delete($stage)
+}
