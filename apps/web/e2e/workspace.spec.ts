@@ -305,7 +305,7 @@ test("SnappPay configuration preserves a server rejection and its independent re
 });
 
 test("dashboard unposted-period notes wrap instead of widening the page",async({page,api})=>{
-  // بارگذاری تازهٔ صفحه در پنج عرض باریک؛ فقط زمان کار بیشتر است، ادعایی کم نشده.
+  // چیدمان کارت در موبایل و جدول در بالای مرز ۶۴۰ را جداگانه بررسی می‌کنیم.
   test.setTimeout(120_000);
   // هر سه نوع یادداشت دوره، به‌علاوهٔ یک دوره با دکمهٔ بستن. در عرض ۳۲۰ یادداشت شیفت صفحه را به ۳۴۹ می‌رساند.
   const row={branchId:"b1",invoiceCount:12,payableAmount:"12340000",cogsAmount:"9000000"};
@@ -348,7 +348,7 @@ test("dashboard unposted-period notes wrap instead of widening the page",async({
   }
 });
 
-test("manager report tables scroll inside their card instead of widening the page",async({page,api})=>{
+test("manager report tables keep all basket values readable without widening the page",async({page,api})=>{
   // بارگذاری تازهٔ صفحه در پنج عرض باریک؛ فقط زمان کار بیشتر است، ادعایی کم نشده.
   test.setTimeout(120_000);
   // بی داده جدولی ساخته نمی‌شود؛ سرریز فقط با سطر واقعی دیده می‌شد (scrollWidth ۴۳۵ در عرض ۳۷۵).
@@ -364,9 +364,8 @@ test("manager report tables scroll inside their card instead of widening the pag
   await fontsReady(page);
   const size=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));
   expect(size.scroll,"Manager report must not scroll the page horizontally").toBeLessThanOrEqual(size.client);
-  // در عرض‌های باریک، جدول «تحلیل سبد» (۸ ستون) از کارت پهن‌تر است: سند نباید بلغزد، ولی ظرف خود جدول باید
-  // واقعاً اسکرول شود و آخرین ستون («فروش خالص»، چپ‌ترین در RTL) با اسکرول در دسترس بماند — نه اینکه بریده شود.
-  for(const width of NARROW_WIDTHS){
+  const labels=["تاریخ","کانال","فاکتور","مشتری شناخته","بی‌شماره","قلم","میانگین قلم","فروش خالص"];
+  for(const width of [...NARROW_WIDTHS,640,641,768]){
     await page.setViewportSize({width,height:900});
     await page.goto("/?page=reports&reports.tab=manager");
     await expect(page.getByRole("heading",{name:"تحلیل سبد"})).toBeVisible();
@@ -384,8 +383,36 @@ test("manager report tables scroll inside their card instead of widening the pag
     const before=await box.evaluate(el=>{const css=getComputedStyle(el);return{overflowX:css.overflowX,direction:css.direction,scrollWidth:el.scrollWidth,clientWidth:el.clientWidth,scrollLeft:el.scrollLeft};});
     expect(before.overflowX,"table container must scroll, not clip").toMatch(/^(auto|scroll)$/);
     expect(before.direction).toBe("rtl");
-    expect(before.scrollWidth,`table wider than its card at ${width}px`).toBeGreaterThan(before.clientWidth);
     expect(before.scrollLeft).toBe(0);
+    const cells=row.getByRole("cell");
+    await expect(cells).toHaveCount(labels.length);
+    await expect(last).toContainText("200٬000");
+    if(width<=640){
+      expect(before.scrollWidth,`no horizontal swipe needed at ${width}px`).toBeLessThanOrEqual(before.clientWidth+1);
+      const fields=await cells.evaluateAll(nodes=>nodes.map(el=>{
+        const rect=el.getBoundingClientRect();
+        return {
+          label:el.getAttribute("data-label"), text:(el as HTMLElement).innerText.trim(),
+          top:rect.top, bottom:rect.bottom, clipped:el.scrollWidth>el.clientWidth+1,
+          caption:getComputedStyle(el,"::before").content,
+        };
+      }));
+      expect(fields.map(f=>f.label)).toEqual(labels);
+      for(const [i,field] of fields.entries()){
+        expect(field.text,labels[i]).not.toBe("");
+        expect(field.caption).toContain(labels[i]!);
+        expect(field.clipped,labels[i]).toBe(false);
+        if(i>0) expect(field.top).toBeGreaterThanOrEqual(fields[i-1]!.bottom-1);
+        expect(await horizontallyInside(cells.nth(i),box),labels[i]).toBe(true);
+      }
+      continue;
+    }
+    await expect(first).toHaveCSS("display","table-cell");
+    if(before.scrollWidth<=before.clientWidth){
+      expect(await horizontallyInside(first,box)).toBe(true);
+      expect(await horizontallyInside(last,box)).toBe(true);
+      continue;
+    }
     expect(await horizontallyInside(last,box),"far column is out of view before scrolling").toBe(false);
     expect(await horizontallyInside(first,box),"first column is in view before scrolling").toBe(true);
 
