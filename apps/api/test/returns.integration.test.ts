@@ -1,3 +1,4 @@
+import { hashApiKey, newApiKey } from "../src/auth/api-key.ts";
 import { loginWithMfa } from "./helpers/login-with-mfa.ts";
 /**
  * تست یکپارچه برگشت از فروش و دوره ثبت — روی پستگرس واقعی.
@@ -79,7 +80,7 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     who: string;
     qty: string;
     paid: string;
-    channel?: "pos" | "web";
+    channel?: "pos" | "web" | "instagram";
     withCustomer?: boolean;
     method?: string;
     refNo?: string;
@@ -199,6 +200,7 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
       VALUES (${`0913${suffix.slice(-7)}`}, 'مشتری مرجوعی', 900000000) RETURNING id`
       .execute(handle.db);
     customerId = c.rows[0]!.id;
+    await sql`INSERT INTO sales.customer_branch(customer_id,branch_id) VALUES(${customerId}::uuid,${BRANCH}::uuid)`.execute(handle.db);
 
     app = await buildApp({
       db: handle.db,
@@ -291,6 +293,86 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     assert.deepEqual(await visible(),[false,403]);
   });
 
+  test("اعتبار برگشت بدون بازپرداخت بین سایت و صندوق و اینستاگرام مشترک است",async()=>{
+    const seller=await loginAs(supervisor),manager=await loginAs(admin);
+    const available=async()=> BigInt((await sql<{v:string}>`SELECT sales.spendable_credit(${customerId}::uuid)::text v`.execute(handle.db)).rows[0]!.v);
+    const start=await available();
+    const receipts=async()=>BigInt((await sql<{sum:string}>`SELECT coalesce(sum(received),0)::text AS sum FROM
+      sales.dashboard_events(${BRANCH}::uuid,platform.business_date(),platform.business_date())`.execute(handle.db)).rows[0]!.sum);
+    const initial=await receipts();
+    const sale=await soldInvoice({who:supervisor,withCustomer:true,qty:"3",paid:"3000000"});
+    const ret=await app.inject({method:"POST",url:"/returns/commit",...seller,
+      headers:{...seller.headers,"idempotency-key":randomUUID()},payload:{invoiceId:sale.invoiceId,confirmed:true,
+        reasonCode:"changed_mind",refundAmount:"0",shiftId:supervisorShift,lines:[{invoiceLineId:sale.lineId,qty:"3"}]}});
+    assert.equal(ret.statusCode,200,ret.body);
+    assert.equal(await available(),start+3000000n);
+    const manage=(payload:Record<string,unknown>)=>app.inject({method:"POST",url:`/customers/${customerId}/web-credit`,...manager,payload});
+    const reserve={action:"reserve",externalId:"456789",amount:"750000",total:"1000000",transferRef:randomUUID(),branchId:BRANCH};
+    const provisional=await manage({...reserve,externalId:"456788"});
+    assert.equal(provisional.statusCode,200,provisional.body);
+    const cancel={action:"cancel",branchId:BRANCH,reservationId:provisional.json().holds[0].id};
+    assert.equal((await manage(cancel)).statusCode,200);
+    assert.equal((await manage(cancel)).statusCode,409);
+    assert.equal(await available(),start+3000000n);
+    const held=await manage(reserve);
+    assert.equal(held.statusCode,200,held.body);
+    assert.equal((await manage(reserve)).statusCode,409);
+    assert.equal((await manage({...reserve,externalId:"456790"})).statusCode,409);
+    assert.equal(await available(),start+2250000n);
+    const key=newApiKey();
+    const web=await handle.db.insertInto("identity.app_user").values({username:"api:credit:"+suffix,full_name:"سایت",
+      password_hash:null,pin_hash:null,mobile:null,totp_secret:null,is_active:false}).returning("id").executeTakeFirstOrThrow();
+    await handle.db.insertInto("identity.user_role").values({user_id:web.id,role_code:"web",branch_id:BRANCH}).execute();
+    await handle.db.insertInto("identity.api_client").values({user_id:web.id,name:"credit",key_hash:hashApiKey(key),
+      created_by:ids["admin"]!,note:null,last_used_at:null}).execute();
+    const order=(mobile:string)=>app.inject({method:"POST",url:"/web/credit-orders",headers:{authorization:`Bearer ${key}`},payload:{
+      externalId:reserve.externalId,customerMobile:mobile,branchId:BRANCH,warehouseId:STORE_WH,
+      lines:[{sku:`SKU-${suffix}`,qty:"1",unitPrice:"1000000"}],paymentMethod:"store_credit",shippingAmount:"0",
+      paidAmount:"1000000",siteTotals:{tax:"0",total:"1000000"}}});
+    const denied=await order("09120002222");
+    assert.equal(denied.statusCode,409,denied.body);
+    for(const status of [201,200]){
+      const done=await order(`0913${suffix.slice(-7)}`);
+      assert.equal(done.statusCode,status,done.body);
+      assert.equal(await available(),start+2250000n);
+    }
+    assert.equal((await manage({...reserve,externalId:"456791"})).statusCode,409);
+    const proof=await sql`SELECT p.method_code,p.amount::text FROM treasury.payment p JOIN sales.web_credit_use a ON a.invoice_id=p.invoice_id
+      WHERE a.customer_id=${customerId}::uuid ORDER BY p.amount`.execute(handle.db);
+    assert.deepEqual(proof.rows,[{method_code:"transfer",amount:"250000"},{method_code:"points",amount:"750000"}]);
+    await soldInvoice({who:supervisor,withCustomer:true,method:"points",qty:"1",paid:"1000000"});
+    await soldInvoice({who:admin,channel:"instagram",withCustomer:true,method:"points",qty:"1",paid:"1000000"});
+    assert.equal(await available(),start+250000n);
+    assert.equal(await receipts(),initial+3250000n);
+    const reconciliation=await sql<{split:string;mix:string}>`SELECT
+      (SELECT received_amount::text FROM sales.daily_received_split(${BRANCH}::uuid,platform.business_date())) AS split,
+      (SELECT sum(net_amount)::text FROM sales.dashboard_payment_mix(${BRANCH}::uuid,platform.business_date(),platform.business_date())) AS mix`.execute(handle.db);
+    assert.deepEqual(reconciliation.rows,[{split:String(initial+3250000n),mix:String(initial+3250000n)}]);
+    // Post all involved periods in an isolated transaction. Roll back so later
+    // tests can continue to use these open shifts and business days.
+    const rollback=new Error("fixture-only posting");
+    await assert.rejects(handle.db.transaction().execute(async trx=>{
+      const batches=await sql<{id:string}>`SELECT DISTINCT i.posting_batch_id id FROM sales.invoice i
+        JOIN treasury.payment p ON p.invoice_id=i.id AND p.method_code='points'
+        WHERE i.customer_id=${customerId}::uuid`.execute(trx);
+      assert.equal(batches.rows.length,3);
+      for(const row of batches.rows){
+        for(let i=0;i<2;i++) await sql`SELECT * FROM sales.post_batch(${row.id}::uuid,${ids["admin"]}::uuid)`.execute(trx);
+      }
+      const posted=await sql<{amount:string}>`SELECT sales.spendable_credit(${customerId}::uuid)::text amount`.execute(trx);
+      assert.equal(BigInt(posted.rows[0]!.amount),start+250000n);
+      const unbalanced=await sql`SELECT entry_id FROM ledger.journal_line GROUP BY entry_id HAVING sum(debit)<>sum(credit)`.execute(trx);
+      assert.deepEqual(unbalanced.rows,[]);
+      throw rollback;
+    }),error=>error===rollback);
+    const races=await Promise.all(["456791","456792"].map(externalId=>manage({...reserve,externalId,transferRef:randomUUID(),amount:"250000"})));
+    assert.deepEqual(races.map(r=>r.statusCode).sort(),[200,409]);
+    const winner=races.find(r=>r.statusCode===200)!;
+    assert.equal((await manage({...cancel,reservationId:winner.json().holds[0].id})).statusCode,200);
+    const excess=await manage({...reserve,externalId:"456790",transferRef:randomUUID(),amount:"1000000"});
+    assert.equal(excess.statusCode,409,excess.body);
+  });
+
   test("برگشت سایز قبلی، انتظار برای رسید سایز آخر، فروش با اختلاف کارت‌خوان",async()=>{
     const auth=await loginAs(supervisor);
     const sale=await soldInvoice({who:supervisor,withCustomer:true,previousDay:true,qty:"1",paid:"1000000"});
@@ -320,6 +402,60 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
       JOIN inventory.stock_balance b ON b.warehouse_id=c.warehouse_id AND b.variation_id=${replacement}::uuid
       WHERE c.id=${id}::uuid`.execute(handle.db);
     assert.deepEqual(result.rows,[{root:sale.invoiceId,received:"200000",stock:0,total:"1200000",method:"card"}]);
+  });
+
+  for(const channel of ["web","instagram"] as const) test(`تعویض چندروزه ${channel} و بازپرداخت غیرنقدی`,async()=>{
+    const auth=await loginAs(supervisor);
+    const sale=await soldInvoice({who:channel==="instagram"?admin:supervisor,withCustomer:true,channel,qty:"2",paid:"2000000",
+      method:channel==="web"?"gateway":"transfer",refNo:randomUUID(),previousDay:true});
+    const request=(payload:Record<string,unknown>,key=randomUUID())=>app.inject({method:"POST",url:"/open-exchanges",remoteAddress:"127.0.0.23",...auth,
+      headers:{...auth.headers,"idempotency-key":key},payload:{invoiceId:sale.invoiceId,confirmed:true,...payload}});
+    const balance=async()=> (await sql`SELECT sales.spendable_credit(${customerId}::uuid)::text credit,
+      sales.shift_expected_cash(${supervisorShift}::uuid)::text cash`.execute(handle.db)).rows[0];
+    const before=await balance();
+    // Only the disposable fixture moves the clock, before the return and journal are inserted.
+    await sql`CREATE OR REPLACE FUNCTION sales.fixture_yesterday() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN NEW.occurred_at:=now()-interval '1 day'; RETURN NEW; END $$`.execute(handle.db);
+    await sql`CREATE TRIGGER fixture_before BEFORE INSERT ON sales.sale_return FOR EACH ROW EXECUTE FUNCTION sales.fixture_yesterday()`.execute(handle.db);
+    const opened=await request({...exchangeBody(sale.invoiceId,sale.lineId,"2"),action:"open",reasonNote:"تعویض چندروزه"})
+      .finally(()=>sql`DROP TRIGGER fixture_before ON sales.sale_return`.execute(handle.db));
+    assert.equal(opened.statusCode,200,opened.body);
+    const id=opened.json().id as string;
+    assert.deepEqual(await balance(),before);
+    const issued=await request({id,action:"issue",version:1,variationId});
+    assert.equal(issued.statusCode,200,issued.body);
+    const events=async()=> (await sql`SELECT a.channel,a.kind,a.net::text,a.cost::text,
+        (platform.business_date(a.occurred_at)-platform.business_date()) d
+      FROM sales.report_events(platform.business_date()-1,platform.business_date(),${BRANCH}::uuid) a
+      JOIN sales.open_exchange c ON c.id=${id}::uuid LEFT JOIN sales.exchange e ON e.return_id=c.return_id
+      WHERE a.return_id=c.return_id OR a.invoice_id=e.replacement_invoice_id ORDER BY d`.execute(handle.db)).rows;
+    const dayOne={channel,kind:"return",net:"-2000000",cost:"-800000",d:-1};
+    assert.deepEqual(await events(),[dayOne]);
+    const dashboard=async(offset:number)=> (await sql`SELECT d.sales_amount::text sales,d.profit_amount::text profit,
+      d.received_amount::text receipts FROM sales.dashboard_channel_activity(${BRANCH}::uuid,platform.business_date()+${offset}::int) d
+        WHERE channel=${channel}`.execute(handle.db)).rows[0];
+    const yesterday=await dashboard(-1);
+    const today=await dashboard(0) as {sales:string;profit:string;receipts:string};
+    const stock=async()=>Number((await sql<{qty:string}>`SELECT on_hand::text qty FROM inventory.stock_balance
+      WHERE variation_id=${variationId}::uuid AND warehouse_id=${STORE_WH}::uuid`.execute(handle.db)).rows[0]!.qty);
+    const duringLoan=await stock();
+    const close={action:"close",id,version:2,method:channel==="web"?"transfer":"card",difference:"-1000000"};
+    assert.equal((await request(close)).statusCode,409);
+    const key=randomUUID(),reference=randomUUID();
+    for(let i=0;i<2;i++){
+      const closed=await request({...close,reference},key);
+      assert.equal(closed.statusCode,200,closed.body);
+    }
+    assert.deepEqual(await events(),[dayOne,{channel,kind:"exchange",net:"1000000",cost:"400000",d:0}]);
+    assert.deepEqual(await balance(),before);
+    assert.deepEqual(await dashboard(-1),yesterday);
+    assert.deepEqual(await dashboard(0),{sales:String(BigInt(today.sales)+1000000n),profit:String(BigInt(today.profit)+600000n),
+      receipts:String(BigInt(today.receipts)-1000000n)});
+    assert.equal(await stock(),duringLoan);
+    const proof=await sql`SELECT p.method_code,p.ref_no,l.account_code,l.credit::text FROM sales.open_exchange c
+      JOIN treasury.payment p ON p.id=c.refund_id JOIN ledger.journal_line l ON l.entry_id=c.adjustment_id
+      WHERE c.id=${id}::uuid AND l.account_code LIKE '11%'`.execute(handle.db);
+    assert.deepEqual(proof.rows,[{method_code:close.method,ref_no:reference,account_code:channel==="web"?"1105":"1103",credit:"1000000"}]);
   });
 
   test("تعویض باز با دو تحویل، بازپس‌گیری، تسویه و تکرار امن", async () => {

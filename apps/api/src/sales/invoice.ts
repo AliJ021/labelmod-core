@@ -1155,7 +1155,12 @@ export class InvoiceService {
     // سبد را قفل می‌کرد و تنها راه خروجش برگشت پیش‌نویس با `invoice.cancel` بود.
     // زیر همان قفل فاکتور و با `paidSoFar(..., trx)` — همان تصویری که
     // نهایی‌سازی می‌بیند. نسیه اینجا نمی‌رسد؛ مسیر HTTP پیش‌تر ردش کرده است.
-    if (input.rejectNonCashOverpay && method.kind !== "cash") {
+    if(method.kind==="points"){
+      await sql`SELECT FROM sales.customer WHERE id=${inv.customerId}::uuid FOR NO KEY UPDATE`.execute(trx);
+      const balance=await sql<{amount:string}>`SELECT coalesce(sales.spendable_credit(${inv.customerId}::uuid,NULL,ARRAY[${inv.branchId}::uuid]),0)::text amount`.execute(trx);
+      if(input.amount>BigInt(balance.rows[0]!.amount)) throw new InvoiceError("credit_insufficient","اعتبار قابل خرج مشتری کافی نیست. مانده را تازه کنید.",409);
+    }
+    if ((input.rejectNonCashOverpay || method.kind==="points") && method.kind !== "cash") {
       const payable = inv.netAmount + inv.taxAmount + inv.shippingAmount;
       const remaining = payable - (await this.paidSoFar(input.invoiceId, trx));
       if (input.amount > (remaining > 0n ? remaining : 0n)) {

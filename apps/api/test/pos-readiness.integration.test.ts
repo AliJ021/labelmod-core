@@ -777,6 +777,8 @@ describe("آمادگی API صندوق", { skip }, () => {
     assert.equal(who.statusCode, 200, who.body);
     const customer = who.json().customer as { id: string; mobile: string; status: string };
     assert.equal(customer.id, att.json().customerId);
+    const checkout=await app.inject({method:"GET",url:`/invoices/${id}/customer?checkout=1`,...a});
+    assert.equal(checkout.json().customer.spendableCredit,"0");
     assert.equal(customer.mobile, mobile);
     assert.deepEqual(Object.keys(who.json().customer).sort(), ["fullName", "id", "mobile", "status"], "سقف و مانده و یادداشت بیرون نمی‌روند");
     const stranger = await app.inject({ method: "GET", url: `/invoices/${id}/customer`, ...await loginAs(cashier) });

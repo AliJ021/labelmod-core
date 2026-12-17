@@ -53,6 +53,16 @@ const webOrderBody = z.object({
   externalId: z.string().trim().min(1).max(64),
   customerMobile: z.string().trim().max(20).optional(),
   customerName: z.string().trim().max(120).optional(),
+  customerProfile: z.object({
+    address:z.string().trim().max(500).optional().catch(undefined),
+    postalCode:z.string().regex(/^[0-9]{10}$/).optional().catch(undefined),
+    province:z.string().trim().max(80).optional().catch(undefined),
+    city:z.string().trim().max(80).optional().catch(undefined),
+    guides:z.array(z.object({
+      sku:z.string().trim().min(1).max(120), height:z.number().min(40).max(260),
+      weight:z.number().min(2).max(400), size:z.string().trim().min(1).max(32)
+    })).max(100).optional().catch(undefined)
+  }).optional().catch(undefined),
   lines: z
     .array(
       z.object({
@@ -151,6 +161,11 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
   const ingestWebOrder: RouteHandlerMethod = async (req, reply) => {
     const s = session(req);
     const body = webOrderBody.parse(req.body);
+    const creditOrder=req.routeOptions.url==="/web/credit-orders";
+    if(creditOrder !== (body.paymentMethod==="store_credit") || (creditOrder &&
+      (!("apiClientId" in s) || !body.siteTotals || body.codDelivered || body.paidAmount!==body.siteTotals.total))){
+      throw new InvoiceError("invalid_credit_order","درخواست اعتبار سفارش سایت معتبر نیست.",422);
+    }
     if (req.routeOptions.url === "/web/delivered-orders" && body.codDelivered !== true) {
       throw new InvoiceError("delivery_required", "تأیید تحویل سفارش لازم است", 422);
     }
@@ -221,6 +236,7 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
           ...(body.customerMobile === undefined
             ? {}
             : { customerMobile: body.customerMobile }),
+          customerProfile: body.customerProfile,
           ...(body.customerName === undefined ? {} : { customerName: body.customerName }),
           ...(body.paymentRef === undefined ? {} : { paymentRef: body.paymentRef }),
           ...(body.note === undefined ? {} : { note: body.note }),
@@ -285,6 +301,31 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
   });
 
   app.post("/web/orders", ingestWebOrder);
+  app.post("/web/credit-orders", ingestWebOrder);
+
+  // Separate from order ingestion so an old order can fill missing profile data
+  // without replaying a payment, stock movement or sale.
+  app.post("/web/customer-profile",async req=>{
+    const s=session(req);
+    if(!("apiClientId" in s)) throw new InvoiceError("connector_required","فقط اتصال فروشگاه مجاز است.",403);
+    const body=webOrderBody.pick({externalId:true,customerMobile:true,customerName:true,customerProfile:true}).parse(req.body);
+    return db.transaction().execute(async trx=>{
+      const matched=await sql<{id:string;customer:string;branch:string}>`SELECT i.id,c.id customer,i.branch_id branch
+        FROM platform.inbox_message msg JOIN sales.invoice i ON i.id::text=msg.result_ref JOIN sales.customer c ON c.id=i.customer_id
+        WHERE msg.event_id=${`woo-order:${body.externalId}`} AND msg.source='api.web.order' AND msg.payload->>'actorId'=${s.userId}
+          AND i.channel='web' AND i.status NOT IN ('cancelled','draft') AND c.status='active'
+          AND c.mobile_normalized=sales.normalize_mobile(${body.customerMobile??""}) FOR UPDATE OF c`.execute(trx);
+      const row=matched.rows[0];
+      if(!row) throw new InvoiceError("profile_mismatch","سفارش و شمارهٔ مشتری با فاکتور ثبت‌شده مطابقت ندارند.",409);
+      await assertBranch(trx,s.userId,row.branch);
+      await requireForSession(trx,s,"sale.create");
+      const skus=await sql<{sku:string}>`SELECT v.sku FROM sales.invoice_line l JOIN catalog.variation v ON v.id=l.variation_id
+        WHERE l.invoice_id=${row.id}::uuid`.execute(trx);
+      await webOrders.completeProfile(trx,row.customer,row.id,{branchId:row.branch,customerName:body.customerName,
+        customerProfile:body.customerProfile},skus.rows.map(v=>v.sku));
+      return {accepted:true};
+    });
+  });
   // مسیر مجزا جلوی حذف بی‌صدای فیلد تخفیف روی API قدیمی در استقرار تدریجی را می‌گیرد.
   app.post("/web/discounted-orders", ingestWebOrder);
   app.post("/web/delivered-orders", ingestWebOrder);

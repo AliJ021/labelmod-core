@@ -515,7 +515,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
       .catch((err: unknown) => { if (!c.signal.aborted) { setCustomer(null); setCustomerError(`مشتری خوانده نشد: ${message(err)}`); } })
       .finally(() => { if (!c.signal.aborted) setCustomerLoading(false); });
     return () => c.abort();
-  }, [invoiceIdForCustomer, customerId]);
+  }, [invoiceIdForCustomer, customerId, received, invoice?.payableAmount, invoice?.netAmount]);
 
   // شیفت جاری همین کاربر در همین شعبه — یا در حالت اینستاگرام، زمینهٔ بی‌شیفت همان شعبه.
   useEffect(() => {
@@ -1538,6 +1538,8 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
     const { stockHold } = await pos.checkoutHold(invoice.id, minutes);
     setInvoice(current => current?.id === invoice.id ? { ...current, stockHold } : current);
   });
+  const spendable=parseRial(linkedCustomer?.spendableCredit??"0");
+  const useCredit=spendable<totals.remaining?spendable:totals.remaining;
   const layout = paymentLayout(methods, { hasCustomer: (invoice?.customerId ?? null) !== null, instagram });
   const hasCart = invoice !== null && lines.length > 0;
   const payIdle = payPhase.kind === "idle";
@@ -1896,6 +1898,13 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
               {!hold ? <button type="button" className="btn" disabled={busy || !payIdle} onClick={() => void updateHold(null)}>بررسی و رزرو تا تعیین تکلیف</button> : null}
             </div>
           ) : null}
+          {layout.more.filter(o=>o.kind==="points" && !o.unavailableReason && useCredit>0n).map(o=>
+            <div className="stack" key={o.code}>
+              <span>اعتبار قابل استفاده در این فاکتور <Money rial={String(spendable)} /></span>
+              <button type="button" className="btn" disabled={!hasCart || busy || customerGate || expired || !payIdle || customerLoading || !!customerError}
+                onClick={()=>takePayment(o,useCredit,"")}>استفاده از {toman(useCredit)} تومان اعتبار</button>
+              <small>برای مبلغ کمتر، در «نمایش بیشتر» اعتبار مشتری را انتخاب کنید.</small>
+            </div>)}
           <PaymentSelector key={invoice?.id} layout={layout}
             {...(invoice && invoice.stockHold !== undefined ? { onPrepare: () => updateHold() } : {})} remaining={totals.remaining} received={received} phase={payPhase}
             {...(instagram && branchId ? { cashBranchId: branchId } : {})}

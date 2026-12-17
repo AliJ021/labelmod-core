@@ -564,6 +564,8 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
       externalId: `wc-${suffix}-1`,
       customerMobile: "۰۹۱۲۳۴۵۶۷۸۹",
       customerName: "مشتری سایت",
+      customerProfile:{city:"کرمان",address:"آزمایشی",postalCode:"7612345678",province:"کرمان",
+        guides:[{sku,height:180,weight:80,size:"L"}]},
       lines: [
         { sku, qty: "2", unitPrice: "1500000" },
         { sku: sku2, qty: "1", unitPrice: "2000000" },
@@ -577,6 +579,16 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     const body = JSON.parse(r.body) as OrderResponse;
     assert.equal(body.status, "finalized");
     assert.ok(body.number, "فاکتور نهایی شماره می‌گیرد");
+    const profile=await sql`SELECT c.address,c.city,c.postal_code,p.height_cm,p.weight_kg,p.recommendations
+      FROM sales.customer c JOIN sales.web_customer_profile p ON p.customer_id=c.id WHERE p.invoice_id=${body.invoiceId}::uuid`.execute(handle.db);
+    assert.deepEqual(profile.rows,[{address:"آزمایشی",city:"کرمان",postal_code:"7612345678",height_cm:"180.0",weight_kg:"80.0",recommendations:[{sku,size:"L"}]}]);
+    const backfill={externalId:`wc-${suffix}-1`,customerMobile:"+989123456789",customerProfile:{city:"شهر دیگر",address:"آدرس دیگر"}};
+    const updated=await order(backfill,"/web/customer-profile");
+    assert.equal(updated.statusCode,200,updated.body);
+    assert.equal((await order({...backfill,customerMobile:"09120009999"},"/web/customer-profile")).statusCode,409);
+    const saved=await sql`SELECT c.address FROM sales.customer c JOIN sales.invoice i ON i.customer_id=c.id
+      JOIN sales.customer_branch cb ON cb.customer_id=c.id AND cb.branch_id=i.branch_id WHERE i.id=${body.invoiceId}::uuid`.execute(handle.db);
+    assert.deepEqual(saved.rows,[{address:"آزمایشی"}]);
     // ۲×۱٬۵۰۰٬۰۰۰ + ۲٬۰۰۰٬۰۰۰ + ۳۰۰٬۰۰۰ کرایه
     assert.equal(body.payableAmount, "5300000");
 

@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict fXNJzMBMOtKouEHV14kuaikMCozrIgAUMogfpAzJpjv22sBKDmaOSlhEu4w5O5D
+\restrict XhElOu6rcwwG7FwKtn0PUI6Ge4gHEoYDS8Jn6pEKJUbpMopxvFHfTiieUXnbGNu
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -6944,7 +6944,7 @@ CREATE FUNCTION sales.daily_received_split(p_branch uuid, p_date date DEFAULT pl
       LEFT JOIN sales.invoice i     ON i.id = p.invoice_id
       LEFT JOIN sales.sale_return r ON r.id = p.return_id
       LEFT JOIN sales.invoice ri    ON ri.id = r.invoice_id
-     WHERE p.status IN ('succeeded', 'settled', 'reconciled')
+     WHERE p.method_code<>'points' AND p.status IN ('succeeded', 'settled', 'reconciled')
        AND coalesce(i.branch_id, r.branch_id) = p_branch
        AND platform.business_date(p.occurred_at) = p_date
   )
@@ -7114,7 +7114,7 @@ CREATE FUNCTION sales.dashboard_events(p_branch uuid, p_from date, p_to date) RE
     LEFT JOIN sales.invoice i ON i.id=coalesce(p.invoice_id,r.invoice_id)
     LEFT JOIN sales.exchange e ON e.replacement_invoice_id=i.id
     LEFT JOIN sales.invoice root ON root.id=sales.report_root(coalesce(e.receipt_root_id,e.original_invoice_id))
-   WHERE p.status IN ('succeeded','settled','reconciled')
+   WHERE p.method_code<>'points' AND p.status IN ('succeeded','settled','reconciled')
      AND coalesce(CASE WHEN p.invoice_id IS NOT NULL THEN i.branch_id END,r.branch_id)=p_branch
      AND p.occurred_at >= platform.business_day_start(p_from)
      AND p.occurred_at < platform.business_day_start(p_to+1);
@@ -7159,7 +7159,7 @@ BEGIN
     JOIN treasury.payment_method m ON m.code = p.method_code
     LEFT JOIN sales.invoice i     ON i.id = p.invoice_id
     LEFT JOIN sales.sale_return r ON r.id = p.return_id
-   WHERE p.status IN ('succeeded', 'settled', 'reconciled')
+   WHERE p.method_code<>'points' AND p.status IN ('succeeded', 'settled', 'reconciled')
      AND (p_branch IS NULL OR coalesce(i.branch_id, r.branch_id) = p_branch)
      AND p.occurred_at >= v_start AND p.occurred_at < v_end
      AND platform.business_date(p.occurred_at) BETWEEN p_from AND p_to
@@ -9557,6 +9557,7 @@ CREATE FUNCTION sales.report_events(p_from date, p_to date, p_branch uuid DEFAUL
     FROM sales.invoice i
     LEFT JOIN sales.exchange e ON e.replacement_invoice_id = i.id
     LEFT JOIN sales.sale_return r ON r.id = e.return_id AND r.status = 'posted'
+      AND platform.business_date(r.occurred_at)=platform.business_date(i.occurred_at)
     LEFT JOIN LATERAL (
       SELECT sum(round(l.qty*l.unit_price)-l.net_amount) AS discount
         FROM sales.sale_return_line l WHERE l.return_id=r.id
@@ -9574,7 +9575,8 @@ CREATE FUNCTION sales.report_events(p_from date, p_to date, p_branch uuid DEFAUL
     LEFT JOIN sales.exchange prior ON prior.replacement_invoice_id = i.id
     LEFT JOIN sales.invoice root ON root.id = sales.report_root(coalesce(prior.receipt_root_id, prior.original_invoice_id))
    WHERE r.status = 'posted'
-     AND NOT EXISTS (SELECT FROM sales.exchange e WHERE e.return_id = r.id)
+     AND NOT EXISTS (SELECT FROM sales.exchange e JOIN sales.invoice x ON x.id=e.replacement_invoice_id
+       WHERE e.return_id=r.id AND platform.business_date(x.occurred_at)=platform.business_date(r.occurred_at))
      AND (p_branch IS NULL OR r.branch_id = p_branch)
      AND r.occurred_at >= platform.business_day_start(p_from)
      AND r.occurred_at < platform.business_day_start(p_to + 1);
@@ -10452,6 +10454,34 @@ BEGIN
   NEW.receipt_customer_name := coalesce(NEW.receipt_customer_name,'');
   RETURN NEW;
 END $$;
+
+
+--
+-- Name: spendable_credit(uuid, uuid, uuid[]); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.spendable_credit(p_customer uuid, p_exclude uuid DEFAULT NULL::uuid, p_branches uuid[] DEFAULT NULL::uuid[]) RETURNS numeric
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog'
+    AS $$
+  SELECT greatest(0,
+    (SELECT coalesce(sum(l.credit-l.debit),0) FROM ledger.journal_line l
+      JOIN ledger.journal_entry j ON j.id=l.entry_id AND j.status IN ('confirmed','final')
+      JOIN ledger.posting_rule pr ON pr.account_code=l.account_code AND pr.event_type='sale_shift'
+        AND pr.leg='points_redeem' AND pr.is_active AND pr.side='debit'
+      WHERE l.party_type='customer' AND l.party_id=p_customer AND (p_branches IS NULL OR j.branch_id=ANY(p_branches)))
+    - (SELECT coalesce(sum(r.credit_applied),0) FROM sales.open_exchange c
+        JOIN sales.sale_return r ON r.id=c.return_id JOIN sales.invoice i ON i.id=r.invoice_id
+        WHERE c.closed_at IS NULL AND i.customer_id=p_customer AND (p_branches IS NULL OR i.branch_id=ANY(p_branches)))
+    - (SELECT coalesce(sum(a.amount),0) FROM sales.web_credit_use a
+        WHERE a.customer_id=p_customer AND (p_branches IS NULL OR a.branch_id=ANY(p_branches)) AND a.cancelled_at IS NULL AND a.invoice_id IS NULL)
+    - (SELECT coalesce(sum(p.amount),0) FROM treasury.payment p JOIN sales.invoice i ON i.id=p.invoice_id
+        JOIN treasury.payment_method m ON m.code=p.method_code AND m.kind='points'
+        LEFT JOIN ledger.posting_batch b ON b.id=i.posting_batch_id
+        WHERE i.customer_id=p_customer AND i.status<>'cancelled' AND (p_branches IS NULL OR i.branch_id=ANY(p_branches)) AND b.status IS DISTINCT FROM 'posted'
+          AND p.id IS DISTINCT FROM p_exclude AND p.direction='in' AND p.status IN ('succeeded','settled','reconciled'))
+  ) FROM sales.customer WHERE id=p_customer AND status='active'
+$$;
 
 
 --
@@ -11412,6 +11442,16 @@ BEGIN
   SELECT account_code INTO v_account FROM ledger.posting_rule
    WHERE event_type='sale_shift' AND leg=CASE v_kind WHEN 'points' THEN 'points_redeem' ELSE 'giftcard_redeem' END AND is_active;
   IF v_account IS NULL THEN RAISE EXCEPTION 'حساب پشتوانه اعتبار تعریف نشده است'; END IF;
+  IF v_kind='points' THEN
+    IF inv.channel='web' AND NOT EXISTS (SELECT FROM sales.web_credit_use a
+      WHERE a.invoice_id=inv.id AND a.customer_id=inv.customer_id AND a.amount=NEW.amount
+        AND NOT EXISTS (SELECT FROM treasury.payment p WHERE p.invoice_id=inv.id AND p.method_code=NEW.method_code AND p.id<>NEW.id))
+      THEN RAISE EXCEPTION 'مصرف اعتبار سایت تأیید نشده است'; END IF;
+    IF NEW.amount>coalesce(sales.spendable_credit(inv.customer_id,NEW.id,ARRAY[inv.branch_id]),0) THEN
+      RAISE EXCEPTION 'پشتوانه اعتبار قابل استفاده کافی نیست';
+    END IF;
+    RETURN NEW;
+  END IF;
   -- مصرفی که هنوز در سند دوره ننشسته نیز رزرو است؛ بستن دوره نباید دوباره از مانده کم کند.
   SELECT (SELECT coalesce(sum(credit-debit),0) FROM ledger.journal_line
      WHERE account_code=v_account AND party_type='customer' AND party_id=inv.customer_id),
@@ -15224,6 +15264,47 @@ CREATE VIEW sales.unposted_revenue AS
 
 
 --
+-- Name: web_credit_use; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.web_credit_use (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    customer_id uuid NOT NULL,
+    branch_id uuid NOT NULL,
+    external_id text NOT NULL,
+    amount platform.money NOT NULL,
+    total platform.money NOT NULL,
+    transfer_ref text,
+    actor_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    cancelled_at timestamp with time zone,
+    invoice_id uuid,
+    CONSTRAINT web_credit_use_amount_check CHECK (((amount)::numeric > (0)::numeric)),
+    CONSTRAINT web_credit_use_check CHECK (((total)::numeric >= (amount)::numeric)),
+    CONSTRAINT web_credit_use_check1 CHECK (((cancelled_at IS NULL) OR (invoice_id IS NULL))),
+    CONSTRAINT web_credit_use_check2 CHECK ((((amount)::numeric = (total)::numeric) OR (length(TRIM(BOTH FROM COALESCE(transfer_ref, ''::text))) > 0))),
+    CONSTRAINT web_credit_use_external_id_check CHECK ((external_id ~ '^[1-9][0-9]{0,18}$'::text))
+);
+
+
+--
+-- Name: web_customer_profile; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.web_customer_profile (
+    invoice_id uuid NOT NULL,
+    customer_id uuid NOT NULL,
+    recommendations jsonb DEFAULT '[]'::jsonb NOT NULL,
+    height_cm numeric(5,1),
+    weight_kg numeric(5,1),
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT web_customer_profile_check CHECK (((height_cm IS NOT NULL) OR (weight_kg IS NOT NULL))),
+    CONSTRAINT web_customer_profile_height_cm_check CHECK (((height_cm >= (40)::numeric) AND (height_cm <= (260)::numeric))),
+    CONSTRAINT web_customer_profile_weight_kg_check CHECK (((weight_kg >= (2)::numeric) AND (weight_kg <= (400)::numeric)))
+);
+
+
+--
 -- Name: web_refund_request; Type: TABLE; Schema: sales; Owner: -
 --
 
@@ -16929,6 +17010,30 @@ ALTER TABLE ONLY sales.sale_return
 
 
 --
+-- Name: web_credit_use web_credit_use_invoice_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_invoice_id_key UNIQUE (invoice_id);
+
+
+--
+-- Name: web_credit_use web_credit_use_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: web_customer_profile web_customer_profile_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_customer_profile
+    ADD CONSTRAINT web_customer_profile_pkey PRIMARY KEY (invoice_id);
+
+
+--
 -- Name: web_refund_request web_refund_request_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -17689,6 +17794,34 @@ CREATE INDEX sale_return_shift_id_idx ON sales.sale_return USING btree (shift_id
 --
 
 CREATE INDEX shift_cutoff_due ON sales.cash_shift USING btree (sale_cutoff_at) WHERE ((status = 'open'::text) AND (sale_ended_at IS NULL));
+
+
+--
+-- Name: web_credit_customer; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX web_credit_customer ON sales.web_credit_use USING btree (customer_id) WHERE ((invoice_id IS NULL) AND (cancelled_at IS NULL));
+
+
+--
+-- Name: web_credit_order; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE UNIQUE INDEX web_credit_order ON sales.web_credit_use USING btree (external_id) WHERE (cancelled_at IS NULL);
+
+
+--
+-- Name: web_credit_transfer; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE UNIQUE INDEX web_credit_transfer ON sales.web_credit_use USING btree (branch_id, translate(TRIM(BOTH FROM transfer_ref), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'::text, '01234567890123456789'::text)) WHERE ((cancelled_at IS NULL) AND (transfer_ref IS NOT NULL));
+
+
+--
+-- Name: web_profile_history; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX web_profile_history ON sales.web_customer_profile USING btree (customer_id, recorded_at DESC);
 
 
 --
@@ -20424,6 +20557,54 @@ ALTER TABLE ONLY sales.sale_return
 
 
 --
+-- Name: web_credit_use web_credit_use_actor_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: web_credit_use web_credit_use_branch_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_branch_id_fkey FOREIGN KEY (branch_id) REFERENCES platform.branch(id);
+
+
+--
+-- Name: web_credit_use web_credit_use_customer_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES sales.customer(id);
+
+
+--
+-- Name: web_credit_use web_credit_use_invoice_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES sales.invoice(id);
+
+
+--
+-- Name: web_customer_profile web_customer_profile_customer_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_customer_profile
+    ADD CONSTRAINT web_customer_profile_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES sales.customer(id);
+
+
+--
+-- Name: web_customer_profile web_customer_profile_invoice_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_customer_profile
+    ADD CONSTRAINT web_customer_profile_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES sales.invoice(id);
+
+
+--
 -- Name: web_refund_request web_refund_request_branch_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -21123,4 +21304,4 @@ REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict fXNJzMBMOtKouEHV14kuaikMCozrIgAUMogfpAzJpjv22sBKDmaOSlhEu4w5O5D
+\unrestrict XhElOu6rcwwG7FwKtn0PUI6Ge4gHEoYDS8Jn6pEKJUbpMopxvFHfTiieUXnbGNu

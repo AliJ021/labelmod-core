@@ -95,9 +95,9 @@ function CasePanel({c,done}:{c:Pending;done:(closed:boolean)=>void}) {
   const total=c.items.reduce((sum,i)=>sum+BigInt(i.amount),0n);
   const delta=total-BigInt(c.credit);
   const base={id:c.id,version:c.version,invoiceId:c.invoiceId};
-  const label=delta>0n?"دریافت از مشتری":delta<0n?"پس دادن نقدی به مشتری":"بدون جابه‌جایی پول";
+  const label=delta>0n?"دریافت از مشتری":delta<0n?"بازپرداخت به مشتری":"بدون جابه‌جایی پول";
   const absolute=delta<0n?-delta:delta;
-  const needsRef=delta>0n && method!=="cash";
+  const needsRef=delta!==0n && method!=="cash";
   async function pick(variationId:string) {
     setPicking(true);setPickError("");setPicked(null);
     try {
@@ -127,7 +127,7 @@ function CasePanel({c,done}:{c:Pending;done:(closed:boolean)=>void}) {
     {pickError && <p role="alert">{pickError}</p>}
     <p>جمع امانت‌ها · {amount(total)}</p>
     <strong>{label} {delta!==0n && amount(absolute)}</strong>
-    {delta>0n && <label className="auth-field">روش دریافت
+    {delta!==0n && <label className="auth-field">{delta<0n?"روش بازپرداخت انجام‌شده":"روش دریافت"}
       <select value={method} onChange={e=>{setMethod(e.target.value);setReference("");}}>
         <option value="cash">نقد</option><option value="card">کارت‌خوان</option><option value="transfer">کارت به کارت</option>
       </select></label>}
@@ -138,7 +138,7 @@ function CasePanel({c,done}:{c:Pending;done:(closed:boolean)=>void}) {
       summary={`فاکتور ${c.number} · ${c.customer} · ${label} ${tomanExact(absolute)} تومان`}
       consequence={c.items.length?"امانت‌های نزد مشتری فروش قطعی می‌شوند. فقط اختلاف مبلغ را ثبت کنید.":"تمام اعتبار این برگشت به مشتری نقدی پرداخت می‌شود."}
       confirm={delta<0n?"مبلغ را پس دادم؛ ثبت تسویه":delta>0n?"مبلغ را گرفتم؛ ثبت تسویه":"تأیید تسویه بدون وجه"}
-      body={{...base,action:"close",difference:String(delta),method:delta>0n?method:"cash",...(needsRef && {reference:reference.trim()})}}
+      body={{...base,action:"close",difference:String(delta),method:delta!==0n?method:"cash",...(needsRef && {reference:reference.trim()})}}
       onDone={()=>done(true)}/>
   </fieldset>;
 }

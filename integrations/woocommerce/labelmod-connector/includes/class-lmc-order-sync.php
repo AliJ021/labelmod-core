@@ -228,6 +228,14 @@ class LMC_Order_Sync
             self::fail($order, $payload, false);
             return;
         }
+        // A scheduled retry must honour the same authorization as a manual request.
+        if ($order->get_payment_method() === 'lmc_credit' || ($payload['paymentMethod'] ?? '') === 'store_credit') {
+            if ($order->get_payment_method() !== 'lmc_credit' || ($payload['paymentMethod'] ?? '') !== 'store_credit'
+                || self::build_payload($order) !== $payload) {
+                self::fail($order, new WP_Error('lmc_credit_changed', 'سفارش پس از درخواست اعتبار تغییر کرده است. وضعیت فاکتور حسابداری را بررسی کنید.'), false);
+                return;
+            }
+        }
         if (($payload['paymentMethod'] ?? '') === 'shopino' && $order->get_payment_method() !== 'shopino') {
             self::fail($order, new WP_Error('lmc_shopino_method', 'روش دریافت سفارش با حساب شاپینو تطبیق ندارد.'), false);
             return;
@@ -245,7 +253,9 @@ class LMC_Order_Sync
 
         $timings = [];
         $path = '/web/orders';
-        if (!empty($payload['codDelivered'])) {
+        if (($payload['paymentMethod'] ?? '') === 'store_credit') {
+            $path = '/web/credit-orders';
+        } elseif (!empty($payload['codDelivered'])) {
             $path = '/web/delivered-orders';
         } else {
             foreach ($payload['lines'] as $line) {
@@ -334,6 +344,9 @@ class LMC_Order_Sync
         }
 
         $order->save();
+        if ($order->get_payment_method() === 'lmc_credit' && $order->has_status('on-hold')) {
+            $order->payment_complete();
+        }
         lmc_log(sprintf('سفارش %d ثبت شد → %s', $order_id, (string) ($res['number'] ?? '')));
     }
 
@@ -395,6 +408,9 @@ class LMC_Order_Sync
      */
     private static function is_eligible(WC_Order $order): bool
     {
+        if ($order->get_payment_method() === 'lmc_credit') {
+            return $order->has_status('on-hold') && $order->get_meta('_lmc_credit_requested') === 'yes';
+        }
         return $order->get_meta(self::META_PAID) === 'yes'
             && $order->has_status(['processing', 'completed', 'refunded'])
             && (($order->get_payment_method() !== 'cod' && !is_array($order->get_meta('_lmc_reservation_payload')))
@@ -425,6 +441,7 @@ class LMC_Order_Sync
         }
 
         $lines = [];
+        $guides = [];
         foreach ($order->get_items() as $item) {
             if (!$item instanceof WC_Order_Item_Product) {
                 continue;
@@ -447,6 +464,8 @@ class LMC_Order_Sync
             if ($qty <= 0) {
                 continue;
             }
+
+            self::append_guide($guides, $item, $sku);
 
             // ⚠️ قیمت واحد از **مبلغ پرداختی سطر** حساب می‌شود، نه از
             //    قیمت محصول: کوپن تخفیف و قیمت حراج همه در
@@ -538,6 +557,10 @@ class LMC_Order_Sync
         $mobile = self::mobile($order);
         if ($mobile !== '') {
             $payload['customerMobile'] = $mobile;
+            $profile = self::customer_profile($order, $guides);
+            if ($profile) {
+                $payload['customerProfile'] = $profile;
+            }
             $name = trim($order->get_billing_first_name() . ' ' . $order->get_billing_last_name());
             if ($name !== '') {
                 $payload['customerName'] = $name;
@@ -617,6 +640,7 @@ class LMC_Order_Sync
     public static function map_payment_method(WC_Order $order): string
     {
         $id  = (string) $order->get_payment_method();
+        if ($id === 'lmc_credit') { return 'store_credit'; }
         if ($id === 'shopino') {
             return 'shopino';
         }
@@ -650,8 +674,68 @@ class LMC_Order_Sync
      */
     private static function mobile(WC_Order $order): string
     {
-        $phone = trim((string) $order->get_billing_phone());
+        $phone = self::digits(trim((string) $order->get_billing_phone()));
         return $phone;
+    }
+
+    private static function digits(string $text): string
+    {
+        return strtr($text, array_combine(preg_split('//u', '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', -1, PREG_SPLIT_NO_EMPTY), str_split('01234567890123456789')));
+    }
+
+    private static function append_guide(array &$guides, WC_Order_Item_Product $item, string $sku): void
+    {
+        $guide = is_callable([$item, 'get_meta']) ? $item->get_meta('_labelmod_size_guide', true) : null;
+        if (is_array($guide) && is_numeric($guide['height'] ?? null) && is_numeric($guide['weight'] ?? null)
+            && is_scalar($guide['size'] ?? null)) {
+            $guides[] = ['sku' => $sku, 'height' => (float) $guide['height'], 'weight' => (float) $guide['weight'],
+                'size' => trim(strip_tags((string) $guide['size']))];
+        }
+    }
+
+    public static function refresh_profile(WC_Order $order): void
+    {
+        if (!current_user_can('manage_woocommerce') || !current_user_can('edit_shop_order', $order->get_id())
+            || !$order->get_meta(self::META_INVOICE)) {
+            return;
+        }
+        $guides = [];
+        foreach ($order->get_items() as $item) {
+            if (!$item instanceof WC_Order_Item_Product || !$item->get_product()) { continue; }
+            self::append_guide($guides, $item, (string) $item->get_product()->get_sku());
+        }
+        $result = LMC_Client::post('/web/customer-profile', [
+            'externalId' => (string) $order->get_id(), 'customerMobile' => self::mobile($order),
+            'customerName' => trim($order->get_billing_first_name() . ' ' . $order->get_billing_last_name()),
+            'customerProfile' => self::customer_profile($order, $guides),
+        ]);
+        $order->add_order_note(!is_wp_error($result) && !empty($result['accepted'])
+            ? 'تکمیل فیلدهای خالی مشتری در حسابداری بررسی شد. اطلاعات ثبت‌شده حفظ شد.'
+            : 'تکمیل اطلاعات مشتری تأیید نشد. تطبیق فاکتور، موبایل و اتصال حسابداری را بررسی کنید.');
+    }
+
+    private static function customer_profile(WC_Order $order, array $guides): array
+    {
+        $read = static function ($method) use ($order) {
+            return is_callable([$order, $method]) ? trim(strip_tags((string) $order->$method())) : '';
+        };
+        $province = $read('get_billing_state');
+        if ($province !== '' && function_exists('WC') && isset(WC()->countries)) {
+            $states = WC()->countries->get_states($read('get_billing_country') ?: 'IR');
+            $province = $states[$province] ?? $province;
+        }
+        // Do not attribute a gift recipient's measurements to the buyer.
+        $shipping = self::digits($read('get_shipping_phone'));
+        $buyer = self::mobile($order);
+        if ($shipping !== '' && substr(preg_replace('/\D/', '', $shipping), -10) !== substr(preg_replace('/\D/', '', $buyer), -10)) {
+            $guides = [];
+        }
+        return array_filter([
+            'province' => $province, 'city' => $read('get_billing_city'),
+            'address' => trim($read('get_billing_address_1') . ' ' . $read('get_billing_address_2')),
+            'postalCode' => preg_replace('/[ -]/', '', self::digits($read('get_billing_postcode'))),
+            'guides' => $guides,
+        ]);
     }
 
     private static function note(WC_Order $order): string

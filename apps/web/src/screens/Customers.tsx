@@ -554,6 +554,54 @@ function Fitting({ customerId }: { customerId: string }) {
   );
 }
 
+function CustomerCredit({customer}:{customer:Awaited<ReturnType<typeof people.customer>>["customer"]}){
+  const [data,setData]=useState<Awaited<ReturnType<typeof people.webCredit>>|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [branch,setBranch]=useState("");
+  const [order,setOrder]=useState("");
+  const [amount,setAmount]=useState("");
+  const [total,setTotal]=useState("");
+  const [ref,setRef]=useState("");
+  const [verified,verify]=useState(false);
+  const credit=rialFromTomanInput(amount);
+  const due=rialFromTomanInput(total);
+  async function send(input:Parameters<typeof people.webCredit>[1]){
+    setBusy(true);setError("");
+    try{
+      const result=await people.webCredit(customer.id,input);
+      setData(result);
+      if(result.branches.length===1) setBranch(result.branches[0]!.id);
+      setOrder("");setTotal("");setAmount("");setRef("");verify(false);
+    }catch(e){setError(message(e));}
+    finally{setBusy(false);}
+  }
+  return <section className="stack">
+    <strong>اعتبار قابل خرج · {toman(parseRial(data?.available??customer.spendableCredit??"0"))} تومان</strong>
+    {customer.canReserve && <button className="btn" type="button" disabled={busy} onClick={()=>void send({action:"list"})}>
+      {data?"تازه‌سازی اعتبار":"استفاده برای سفارش سایت"}</button>}
+    {error && <p role="alert">{error}</p>}
+    {data && <div className="stack" onChange={()=>verify(false)}>
+      {data.holds.map(h=><div key={h.id}>رزرو سفارش {h.externalId} · {toman(parseRial(h.amount))} تومان
+        <button className="btn" type="button" disabled={busy} onClick={()=>void send({action:"cancel",reservationId:h.id,branchId:h.branchId})}>آزاد کردن رزرو</button></div>)}
+      <p>مخصوص سفارش «اعتبار فروشگاه» در وضعیت «در انتظار بررسی». بعد از رزرو، در پیشخوان ووکامرس از بخش اعمال سفارش، «تسویه با اعتبار لیبل مد» را اجرا کنید.</p>
+      <label className="auth-field">شعبه<select value={branch} onChange={e=>setBranch(e.target.value)}>
+        <option value="">انتخاب شعبه</option>{data.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+      <label className="auth-field">شناسه سفارش ووکامرس<input inputMode="numeric" value={order}
+        onChange={e=>setOrder(e.target.value.replace(/[۰-۹٠-٩]/g,d=>String(d.charCodeAt(0)%16)))}/></label>
+      <label className="auth-field">جمع کل سفارش با ارسال (تومان)<AmountInput type="text" inputMode="numeric" value={total} onChange={e=>setTotal(e.target.value)}/></label>
+      <label className="auth-field">استفاده از اعتبار (تومان)<AmountInput type="text" inputMode="numeric" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+      {due!==null && credit!==null && due>credit && <label className="auth-field">پیگیری کارت‌به‌کارت باقی وجه · {toman(due-credit)} تومان<input value={ref} maxLength={100} onChange={e=>setRef(e.target.value)}/></label>}
+      </div>}
+    {data && <>
+      <label><input type="checkbox" checked={verified} onChange={e=>verify(e.target.checked)}/>هویت خریدار، اجازهٔ مصرف اعتبار و دریافت باقی وجه را بررسی کردم</label>
+      <button type="button" className="btn btn--primary" disabled={busy||!verified||!branch||!/^[1-9][0-9]{0,18}$/.test(order)||
+        !due||!credit||credit>due||credit>parseRial(data.available)||(credit<due&&!ref.trim())}
+        onClick={()=>void send({action:"reserve",externalId:order,branchId:branch,total:String(due),amount:String(credit),transferRef:ref})}>رزرو برای همین سفارش</button>
+    </>}
+  </section>;
+}
+
 function CustomerFile({
   data,
   smsFailure,
@@ -598,6 +646,12 @@ function CustomerFile({
               {c.invoiceCount} فاکتور · جمع خرید {toman(parseRial(c.totalPurchased))} ·
               مانده {toman(parseRial(c.balance))}
             </p>
+            {c.guide && <div>
+              <strong>راهنمای سایز سایت · فاکتور {c.guide.number}</strong>
+              <p>قد {Number(c.guide.height).toLocaleString("fa-IR")} سانتی‌متر · وزن {Number(c.guide.weight).toLocaleString("fa-IR")} کیلوگرم</p>
+              {c.guide.recommendations.map((g,i)=><div key={i}><bdi>{g.sku}</bdi> · سایز پیشنهادی <bdi>{g.size}</bdi></div>)}
+            </div>}
+
           </div>
           <button type="button" className="btn btn--quiet" onClick={onClose}>
             بستن
@@ -605,6 +659,7 @@ function CustomerFile({
         </div>
       </Solid>
 
+      <Solid className="pad"><CustomerCredit key={c.id} customer={c}/></Solid>
       <Solid className="pad stack" style={{ gap: "var(--s-3)" }}>
         <div className="filters">
           <label>عنوان مشتری<select value={customerTitle} onChange={e => setCustomerTitle(e.target.value)}>

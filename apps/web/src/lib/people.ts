@@ -40,6 +40,9 @@ export interface Role {
 }
 
 export interface Customer {
+  spendableCredit?:string;
+  canReserve?:boolean;
+  guide?:{height:string;weight:string;number:string;recommendations:{sku:string;size:string}[]};
   salutation?: "mr" | "ms" | null;
   birthDate?: string | null;
   id: string;
@@ -129,6 +132,10 @@ export interface CustomerInvoice {
 export type RoleAssignment = { roleCode: string; branchId: string | null };
 
 export const people = {
+  webCredit:(id:string,input:{action:"list"}|{action:"cancel";branchId:string;reservationId:string}|
+    {action:"reserve";branchId:string;externalId:string;amount:string;total:string;transferRef:string})=>
+    api.post<{branches:{id:string;name:string}[];holds:{id:string;externalId:string;branchId:string;amount:string}[];available:string}>(
+      `/customers/${id}/web-credit`,input),
   users: (includeInactive = false) =>
     api.get<{ users: AppUser[] }>(`/users?includeInactive=${includeInactive}`),
 

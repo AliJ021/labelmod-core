@@ -1007,17 +1007,17 @@ test("credit without a customer guides to attaching one; points and gift card st
   await expect(page.getByRole("button", { name: "ثبت نسیه", exact: true })).toHaveCount(0);
   const sel = selector(page);
   // بی مشتری تراشه ندارند؛ در بخش ناموجودها با دلیل دیده می‌شوند.
-  for (const name of ["امتیاز باشگاه", "کارت هدیه"]) await expect(sel.getByRole("button", { name, exact: true })).toHaveCount(0);
+  for (const name of ["اعتبار مشتری", "کارت هدیه"]) await expect(sel.getByRole("button", { name, exact: true })).toHaveCount(0);
   const off = await openUnavailable(page);
-  for (const name of ["امتیاز باشگاه", "کارت هدیه"]) await expect(off.getByRole("listitem").filter({ hasText: name })).toContainText("ابتدا مشتری را به فاکتور وصل کنید.");
+  for (const name of ["اعتبار مشتری", "کارت هدیه"]) await expect(off.getByRole("listitem").filter({ hasText: name })).toContainText("ابتدا مشتری را به فاکتور وصل کنید.");
   await page.getByRole("button", { name: "وصل کردن مشتری برای نسیه", exact: true }).click();
   const mobile = page.getByLabel("موبایل مشتری", { exact: false });
   await expect(mobile).toBeFocused();
   await mobile.fill("۰۹۱۲۱۲۳۴۵۶۷");
   await page.getByRole("button", { name: "افزودن مشتری", exact: true }).click();
   await expect(page.getByRole("region", { name: "مشتری", exact: true })).toContainText("مریم آزمون");
-  for (const name of ["امتیاز باشگاه", "کارت هدیه"]) await expect(sel.getByRole("button", { name, exact: true })).toBeEnabled();
-  await expect(unavailable(page)).not.toContainText("امتیاز باشگاه");
+  for (const name of ["اعتبار مشتری", "کارت هدیه"]) await expect(sel.getByRole("button", { name, exact: true })).toBeEnabled();
+  await expect(unavailable(page)).not.toContainText("اعتبار مشتری");
   await expect(page.getByRole("button", { name: "ثبت نسیه", exact: true })).toBeVisible();
 });
 
@@ -1225,3 +1225,18 @@ for (const outcome of ["station","offline","printer-unavailable","lost-release",
     expect(sale.finalized).toBe(1);
   });
 }
+
+test("return credit pays only the available portion and refreshes the balance",async({page,api})=>{
+  const s=pos(api,{customerId:customer.id});
+  api.handlers.set(`GET /invoices/${INV}/customer`,async route=>{
+    await route.fulfill({json:{customer:{...customer,spendableCredit:s.payments.length?"0":"125000"}}});
+  });
+  await open(page,s);
+  const spend=page.getByRole("button",{name:/استفاده از .* تومان اعتبار/});
+  await expect(spend).toBeVisible();
+  const sent=page.waitForRequest(r=>r.method()==="POST" && r.url().endsWith(`/invoices/${INV}/payments`));
+  await spend.click();
+  expect((await sent).postDataJSON()).toMatchObject({amount:"125000",methodCode:"points"});
+  await expect(spend).toHaveCount(0);
+  expect(s.payments.length).toBe(1);
+});

@@ -52,6 +52,10 @@ export interface WebOrderInput {
   occurredAt?: string | undefined;
   customerMobile?: string | undefined;
   customerName?: string | undefined;
+  customerProfile?: {
+    address?:string|undefined; province?:string|undefined; city?:string|undefined; postalCode?:string|undefined;
+    guides?:Array<{sku:string;height:number;weight:number;size:string}>|undefined;
+  }|undefined;
   lines: WebOrderLineInput[];
   shippingAmount: bigint;
   /** روش پرداخت از فهرست `treasury.payment_method`. */
@@ -107,6 +111,34 @@ export class WebOrderService {
     return ids;
   }
 
+  async completeProfile(trx:Transaction<Database>,customerId:string,invoiceId:string,
+    input:Pick<WebOrderInput,"branchId"|"customerProfile"|"customerName">,skus:string[]){
+      // Link previously unscoped web customers without widening the scope of another branch.
+      await sql`INSERT INTO sales.customer_branch(customer_id,branch_id)
+        SELECT ${customerId}::uuid,${input.branchId}::uuid WHERE NOT EXISTS(
+          SELECT FROM sales.customer_branch WHERE customer_id=${customerId}::uuid) ON CONFLICT DO NOTHING`.execute(trx);
+      const p=input.customerProfile;
+      // Preserve manually maintained data. Never combine two different addresses.
+      await sql`UPDATE sales.customer SET full_name=coalesce(nullif(trim(full_name),''),nullif(${input.customerName??""},'')),
+        address=coalesce(nullif(address,''),nullif(${p?.address??""},'')),
+        province=coalesce(nullif(province,''),nullif(${p?.province??""},'')),
+        city=coalesce(nullif(city,''),nullif(${p?.city??""},'')),
+        postal_code=coalesce(nullif(postal_code,''),${p?.postalCode??null})
+        WHERE id=${customerId}::uuid AND status='active' AND EXISTS(
+          SELECT FROM sales.customer_branch WHERE customer_id=${customerId}::uuid AND branch_id=${input.branchId}::uuid)
+          AND (nullif(address,'') IS NULL OR address=${p?.address??null})
+          AND (nullif(city,'') IS NULL OR city=${p?.city??null})
+          AND (nullif(province,'') IS NULL OR province=${p?.province??null})
+          AND (nullif(postal_code,'') IS NULL OR postal_code=${p?.postalCode??null})`.execute(trx);
+      const guides=p?.guides?.filter(g=>skus.includes(g.sku))??[];
+      const first=guides[0];
+      if(first && guides.every(g=>g.height===first.height && g.weight===first.weight)){
+        await sql`INSERT INTO sales.web_customer_profile(invoice_id,customer_id,height_cm,weight_kg,recommendations)
+          VALUES(${invoiceId}::uuid,${customerId}::uuid,${first.height},${first.weight},
+            ${JSON.stringify(guides.map(({sku,size})=>({sku,size})))}::jsonb) ON CONFLICT(invoice_id) DO NOTHING`.execute(trx);
+      }
+  }
+
   /**
    * مشتری از روی موبایل — می‌سازد اگر نباشد.
    *
@@ -143,22 +175,13 @@ export class WebOrderService {
     const normalized = norm.rows[0]?.m;
     if (!normalized) return null;
 
-    const existing = await trx
-      .selectFrom("sales.customer")
-      .select("id")
-      .where("mobile_normalized", "=", normalized)
-      .executeTakeFirst();
-    if (existing) return existing.id;
-
-    const row = await trx
-      .insertInto("sales.customer")
-      .values({
-        mobile_normalized: normalized,
-        full_name: fullName ?? null,
-      })
-      .returning("id")
-      .executeTakeFirstOrThrow();
-    return row.id;
+    if(!/^09[0-9]{9}$/.test(normalized)) return null;
+    const created=await sql<{id:string}>`INSERT INTO sales.customer(mobile_normalized,full_name)
+      VALUES(${normalized},nullif(${fullName??""},'')) ON CONFLICT(mobile_normalized) DO NOTHING RETURNING id`.execute(trx);
+    if(created.rows[0]) return created.rows[0].id;
+    const existing=await trx.selectFrom("sales.customer").select("id")
+      .where("mobile_normalized","=",normalized).forUpdate().executeTakeFirstOrThrow();
+    return existing.id;
   }
 
   /**
@@ -199,6 +222,9 @@ export class WebOrderService {
       ...(customerId === undefined ? {} : { customerId }),
     });
 
+    if(customerId){
+      await this.completeProfile(trx,customerId,invoiceId,input,skus);
+    }
     mark?.("draft");
     // Validate the SKU mapping again after the inventory locks. One query covers the entire basket.
     const ids = await this.resolveSkus(trx,skus);
@@ -247,7 +273,19 @@ export class WebOrderService {
       ${reservationLines}::jsonb,
       'consume', ${input.codDelivered ?? false})`.execute(trx);
 
-    if (input.paidAmount > 0n) {
+    if(input.paymentMethod==="store_credit"){
+      const use=await sql<{amount:string;transfer_ref:string|null}>`UPDATE sales.web_credit_use SET invoice_id=${invoiceId}::uuid
+        WHERE customer_id=${customerId??null}::uuid AND external_id=${input.externalId} AND branch_id=${input.branchId}::uuid
+          AND total=${String(input.paidAmount)} AND cancelled_at IS NULL AND invoice_id IS NULL
+          RETURNING amount::text,transfer_ref`.execute(trx);
+      const auth=use.rows[0];
+      if(!auth) throw new InvoiceError("credit_not_authorized","شماره سفارش، مشتری و مبلغ را در پروندهٔ مشتری تأیید کنید.",409);
+      const amount=BigInt(auth.amount);
+      await this.#invoices.addPaymentIn(trx,{invoiceId,methodCode:"points",amount,actorId:input.actorId,
+        clientEventId:`woo-credit:${input.externalId}`});
+      if(input.paidAmount>amount) await this.#invoices.addPaymentIn(trx,{invoiceId,methodCode:"transfer",
+        amount:input.paidAmount-amount,refNo:auth.transfer_ref!,actorId:input.actorId,clientEventId:`woo:${input.externalId}`});
+    }else if (input.paidAmount > 0n) {
       await this.#invoices.addPaymentIn(trx, {
         invoiceId,
         methodCode: input.paymentMethod,

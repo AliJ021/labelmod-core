@@ -115,7 +115,7 @@ export function paymentLayout(methods: readonly PaymentMethod[], ctx: { hasCusto
     const p = placement(m, instagram);
     if (!p) return [];
     const option: PaymentOption = {
-      code: m.code, name: m.name, kind: m.kind, requiresRef: m.requiresRef, group: p.group,
+      code: m.code, name: m.kind==="points"?"اعتبار مشتری":m.name, kind: m.kind, requiresRef: m.requiresRef, group: p.group,
       allowsChange: m.kind === "cash" && !instagram,
       unavailableReason: needsCustomer(m.kind) && !ctx.hasCustomer ? NEEDS_CUSTOMER_REASON : null,
     };

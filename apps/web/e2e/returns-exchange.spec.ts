@@ -361,12 +361,15 @@ test("pending exchange remains accessible after the original is returned",async(
   let closes=0;
   api.handlers.set("POST /open-exchanges",async route=>{
     const key=route.request().headers()["idempotency-key"];
-    expect(route.request().postDataJSON()).toMatchObject({action:"close",id:"case1",version:1,difference:"-1000000",method:"cash"});
+    expect(route.request().postDataJSON()).toMatchObject({action:"close",id:"case1",version:1,difference:"-1000000",method:"transfer",reference:"128119"});
     closes++;
     open=false;
     api.defaults[`GET /open-exchanges/status/${key}`]={id:"case1"};
     await route.fulfill({status:503,json:{error:{message:"نتیجه نامعلوم",code:"timeout"}}});
   });
+  await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("transfer");
+  await expect(refund).toBeDisabled();
+  await page.getByLabel("شماره پیگیری").fill("128119");
   await refund.click();
   await page.getByRole("button",{name:"مبلغ را پس دادم؛ ثبت تسویه"}).click();
   await page.getByRole("dialog").getByRole("button",{name:/بررسی وضعیت/}).click();

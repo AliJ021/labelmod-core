@@ -4,7 +4,7 @@ import { sql, type Transaction } from "kysely";
 import type { Database } from "../db/types.ts";
 import { AuthError, type ResolvedSession } from "../auth/service.ts";
 import { requireForSession } from "../auth/permission.ts";
-import { requireHumanSession } from "../auth/human-session.ts";
+import { requireHumanSession, requireWebReturnHuman } from "../auth/human-session.ts";
 import { assertBranch } from "../sales/scope.ts";
 import { canListBranch } from "../sales/invoice-access.ts";
 import { ReturnError } from "../sales/return.ts";
@@ -99,10 +99,15 @@ export function registerOpenExchanges(app:FastifyInstance,{db,shifts,returns}:Re
         if(!wh) conflict("انبار قابل فروش همین شعبه را انتخاب کنید.");
         const root=(await sql<{id:string;channel:string}>`SELECT id,channel FROM sales.invoice
           WHERE id=sales.exchange_receipt_root(${inv.id}::uuid) FOR UPDATE`.execute(trx)).rows[0]!;
-        if(root.channel==="web") conflict("برای سفارش سایت از تعویض عادی استفاده کنید تا بازپرداخت سایت دوباره ثبت نشود.");
+        if(root.channel==="web"){
+          await requireWebReturnHuman(trx,s,root.id);
+          const pending=await sql`SELECT FROM sales.web_refund_request w JOIN identity.approval_request a ON a.id=w.id
+            WHERE w.invoice_id=${root.id}::uuid AND a.status='pending' LIMIT 1`.execute(trx);
+          if(pending.rows.length) conflict("ابتدا درخواست بازپرداخت باز سایت را تعیین تکلیف کنید.");
+        }
         const provider=await sql`SELECT 1 FROM (SELECT ${root.id}::uuid AS id UNION SELECT id FROM sales.receipt_members(${root.id}::uuid)) member
           JOIN treasury.payment p ON p.invoice_id=member.id WHERE p.direction='in'
-            AND p.method_code NOT IN ('cash','card','transfer','credit')
+            AND p.method_code NOT IN ('cash','card','transfer','credit','gateway','points')
             AND p.status IN ('succeeded','settled','reconciled') LIMIT 1`.execute(trx);
         if(provider.rows.length) conflict("این روش پرداخت نیاز به بررسی منبع بازپرداخت دارد. از تعویض عادی استفاده کنید.");
         const open=await sql`SELECT id FROM sales.open_exchange WHERE root_id=${root.id}::uuid AND closed_at IS NULL`.execute(trx);
@@ -156,10 +161,15 @@ export function registerOpenExchanges(app:FastifyInstance,{db,shifts,returns}:Re
           const refund=delta<0n?-delta:0n,transfer=credit-refund,collect=total-transfer;
           if(refund){
             await requireForSession(trx,s,"refund.cash",{amount:refund});
-            await returns.assertRefundMethod("cash",trx);
-            if(body.method!=="cash") conflict("برگشت وجه این پرونده از کشوی نقدی انجام می‌شود.");
+            await returns.assertRefundMethod(body.method,trx);
+            if(body.method!=="cash" && body.reference){
+              await sql`SELECT pg_advisory_xact_lock(hashtextextended(${body.method+":"+body.reference},0))`.execute(trx);
+              const used=await sql`SELECT FROM treasury.payment WHERE direction='out' AND ref_no=${body.reference}
+                AND method_code=${body.method} AND status IN ('succeeded','settled','reconciled') LIMIT 1`.execute(trx);
+              if(used.rows.length) conflict("این شمارهٔ پیگیری قبلاً برای بازپرداخت ثبت شده است.");
+            }
           }
-          if(collect && body.method!=="cash" && !body.reference) conflict("شمارهٔ پیگیری را وارد کنید.");
+          if(delta && body.method!=="cash" && !body.reference) conflict("شمارهٔ پیگیری را وارد کنید.");
           for(const loan of loans.rows) await move(trx,loan.id,actor,true);
           if(total){
             const replacement=await invoices.createDraftIn(trx,{branchId:branch,warehouseId:c.warehouse,shiftId:shift.id,
@@ -176,14 +186,16 @@ export function registerOpenExchanges(app:FastifyInstance,{db,shifts,returns}:Re
             await invoices.finalizeIn(trx,replacement,actor);
           }
           const accounts=await sql<{leg:string;account_code:string}>`SELECT leg,account_code FROM ledger.posting_rule
-            WHERE is_active AND event_type='sale_return' AND leg IN ('customer_credit','exchange_clearing','refund_cash')`.execute(trx);
+            WHERE is_active AND event_type='sale_return' AND leg IN ('customer_credit','exchange_clearing')
+            UNION ALL SELECT 'payout',account_code FROM ledger.posting_rule WHERE is_active AND event_type='sale_shift'
+             AND side='debit' AND leg=${({cash:"cash",card:"card_clearing",transfer:"p2p_clearing"})[body.method]}`.execute(trx);
           const code=(leg:string)=>accounts.rows.find(row=>row.leg===leg)?.account_code ?? conflict("سرفصل تسویه تعیین نشده است.");
           const legs=[{leg:"to_account",amount:c.credit,account_code:code("customer_credit"),party_type:"customer",party_id:inv.customer_id},
             {leg:"from_account",amount:String(transfer),account_code:code("exchange_clearing")},
-            {leg:"from_account",amount:String(refund),account_code:code("refund_cash")}];
+            {leg:"from_account",amount:String(refund),account_code:code("payout")}];
           await sql`WITH payout AS (
-              INSERT INTO treasury.payment(return_id,shift_id,method_code,direction,amount,status)
-              SELECT ${c.returnId}::uuid,${shift.id}::uuid,'cash','out',${String(refund)}::numeric,'succeeded'
+              INSERT INTO treasury.payment(return_id,shift_id,method_code,direction,amount,status,ref_no)
+              SELECT ${c.returnId}::uuid,${shift.id}::uuid,${body.method},'out',${String(refund)}::numeric,'succeeded',${body.method==='cash'?null:body.reference}
               WHERE ${String(refund)}::numeric>0 RETURNING id)
             UPDATE sales.open_exchange SET closed_at=now(),refund_id=(SELECT id FROM payout),
               adjustment_id=ledger.post_entry('treasury_transfer',${branch}::uuid,platform.business_date(),

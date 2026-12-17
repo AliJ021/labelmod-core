@@ -27,8 +27,10 @@
  */
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { AuthError } from "../auth/service.ts";
-import { requireForSession } from "../auth/permission.ts";
+import { sql } from "kysely";
+import { requireHumanSession } from "../auth/human-session.ts";
+import { AuthError, type ResolvedSession } from "../auth/service.ts";
+import { can, requireForSession } from "../auth/permission.ts";
 import type { Db } from "../db/client.ts";
 import { parseMoney } from "../lib/money.ts";
 import { assertBranch, branchesOf, ScopeError } from "../sales/scope.ts";
@@ -147,7 +149,7 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: PeopleRouteDeps
 
   const session = (req: { session: unknown }) => {
     const s = req.session as
-      | { userId: string; pinUnlocked: boolean; fullName: string }
+      | ResolvedSession
       | null;
     if (!s) throw new AuthError("no_session", "وارد نشده‌اید");
     return s;
@@ -347,7 +349,66 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: PeopleRouteDeps
     const branches = await assertCustomerInScope(s.userId, id);
     const c = await customers.byId(id, branches);
     if (!c) throw new CustomerError("customer_not_found", "مشتری یافت نشد", 404);
-    return { customer: c, invoices: await customers.invoices(id, 50, branches) };
+    const guide=await sql`SELECT p.height_cm::text height,p.weight_kg::text weight,p.recommendations,
+      sales.invoice_display_number(i.id) AS number FROM sales.web_customer_profile p JOIN sales.invoice i ON i.id=p.invoice_id
+      WHERE p.customer_id=${id}::uuid AND i.status NOT IN ('cancelled','draft')
+        AND (${branches==="all"} OR i.branch_id=ANY(${branches==="all"?[]:branches}::uuid[]))
+      ORDER BY i.occurred_at DESC,i.id DESC LIMIT 1`.execute(db);
+    const balance=await sql<{amount:string}>`SELECT coalesce(sales.spendable_credit(${id}::uuid,NULL,${branches==="all"?null:branches}::uuid[]),0)::text amount`.execute(db);
+    const canReserve=!s.pinUnlocked && !("apiClientId" in s) && (await can(db,{userId:s.userId,operation:"web.orders.view",viaPin:false})).verdict==="allow"
+      && (await can(db,{userId:s.userId,operation:"sale.create",viaPin:false})).verdict==="allow";
+    return { customer: {...c,canReserve,guide:guide.rows[0],spendableCredit:balance.rows[0]!.amount}, invoices: await customers.invoices(id, 50, branches) };
+  });
+
+  app.post("/customers/:id/web-credit",async req=>{
+    const s=session(req);
+    const {id}=z.object({id:uuid}).parse(req.params);
+    await requireHumanSession(db,s);
+    await requireForSession(db,s,"customer.manage");
+    await requireForSession(db,s,"web.orders.view");
+    await requireForSession(db,s,"sale.create");
+    const branches=await assertCustomerInScope(s.userId,id);
+    const money=z.string().regex(/^[1-9][0-9]{0,16}$/);
+    const body=z.discriminatedUnion("action",[
+      z.object({action:z.literal("list")}),
+      z.object({action:z.literal("reserve"),branchId:uuid,externalId:z.string().regex(/^[1-9][0-9]{0,18}$/),
+        amount:money,total:money,transferRef:z.string().trim().max(100).optional()}),
+      z.object({action:z.literal("cancel"),branchId:uuid,reservationId:uuid})
+    ]).parse(req.body);
+    return db.transaction().execute(async trx=>{
+      await sql`SELECT FROM sales.customer WHERE id=${id}::uuid FOR UPDATE`.execute(trx);
+      if(body.action!=="list"){
+        await assertBranch(trx,s.userId,body.branchId);
+        const belongs=await sql`SELECT FROM sales.customer_branch WHERE customer_id=${id}::uuid AND branch_id=${body.branchId}::uuid`.execute(trx);
+        if(!belongs.rows.length) throw new ScopeError("مشتری در این شعبه ثبت نشده است.");
+        if(body.action==="cancel"){
+          const result=await sql`UPDATE sales.web_credit_use SET cancelled_at=now()
+            WHERE id=${body.reservationId}::uuid AND customer_id=${id}::uuid AND branch_id=${body.branchId}::uuid
+              AND cancelled_at IS NULL AND invoice_id IS NULL RETURNING id`.execute(trx);
+          if(!result.rows.length) throw new CustomerError("credit_used","رزرو قبلاً بسته شده است.",409);
+        }else{
+          if(BigInt(body.amount)>BigInt(body.total) || (body.amount!==body.total && !body.transferRef))
+            throw new CustomerError("credit_amount","مبلغ اعتبار یا شمارهٔ پیگیری باقی وجه را بررسی کنید.",422);
+          const held=await sql`INSERT INTO sales.web_credit_use(customer_id,branch_id,actor_id,external_id,amount,total,transfer_ref)
+            SELECT ${id}::uuid,${body.branchId}::uuid,${s.userId}::uuid,${body.externalId},${body.amount}::numeric,${body.total}::numeric,
+              ${body.amount===body.total?null:body.transferRef}
+            WHERE sales.spendable_credit(${id}::uuid,NULL,ARRAY[${body.branchId}::uuid])>=${body.amount}::numeric
+              AND NOT EXISTS(SELECT FROM platform.inbox_message WHERE source='api.web.order' AND event_id=${`woo-order:${body.externalId}`})
+              ON CONFLICT DO NOTHING RETURNING id`.execute(trx);
+          if(!held.rows.length) throw new CustomerError("credit_unavailable","اعتبار کافی نیست یا سفارش یا شمارهٔ پیگیری قبلاً استفاده شده است.",409);
+        }
+        await sql`SELECT platform.set_actor(${s.userId}::uuid)`.execute(trx);
+        await sql`SELECT platform.audit(${"customer.credit."+body.action},'customer',${id}::text,
+          ${JSON.stringify({branch:body.branchId,order:body.action==="reserve"?body.externalId:body.reservationId})}::jsonb)`.execute(trx);
+      }
+      const places=await sql<{id:string;name:string}>`SELECT id,name FROM platform.branch WHERE is_active
+        AND id IN (SELECT branch_id FROM sales.customer_branch WHERE customer_id=${id}::uuid)
+        AND (${branches==="all"} OR id=ANY(${branches==="all"?[]:branches}::uuid[])) ORDER BY name`.execute(trx);
+      const holds=await sql`SELECT id,branch_id AS "branchId",external_id AS "externalId",amount::text FROM sales.web_credit_use
+        WHERE customer_id=${id}::uuid AND branch_id=ANY(${places.rows.map(b=>b.id)}::uuid[]) AND invoice_id IS NULL AND cancelled_at IS NULL`.execute(trx);
+      const balance=await sql<{amount:string}>`SELECT coalesce(sales.spendable_credit(${id}::uuid,NULL,${branches==="all"?null:branches}::uuid[]),0)::text amount`.execute(trx);
+      return {branches:places.rows,holds:holds.rows,available:balance.rows[0]!.amount};
+    });
   });
 
   /**

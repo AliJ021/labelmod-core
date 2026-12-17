@@ -60,7 +60,7 @@ const CAPTION: Record<string, string> = {
   cash: "تنها روشی که باقی پول دارد",
   transfer: "با شمارهٔ پیگیری واریز",
   gateway: "ثبت دستی تأییدشده",
-  points: "از امتیاز مشتری",
+  points: "از ماندهٔ اعتبار مرجوعی",
   gift_card: "با شمارهٔ کارت هدیه",
 };
 const ICON: Record<string, IconName> = { card_reader: "card", cash: "vault", transfer: "refresh", gateway: "external", points: "sparkle", gift_card: "tag" };

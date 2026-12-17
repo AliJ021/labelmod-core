@@ -440,7 +440,10 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
         <button className="btn" disabled={pending || !reason.trim()} onClick={() => void review(!inv.reviewReason)}>{waiting ? "اجازهٔ ادامهٔ فروش" : inv.reviewReason ? "رفع تعلیق" : "تعلیق برای بررسی"}</button>
       </div>}
       {(["finalized","paid","partially_returned"].includes(inv.status) || (q.data?.exchangeHistory?.length && inv.lines.length > 0)) ? <div className="invoice-actions">
-        {inv.channel === "web" ? <a className="btn" href="/?page=returns&returns.tab=web">رسیدگی به درخواست مرجوعی سایت</a> : <>
+        {inv.channel === "web" ? <>
+          <button type="button" className="btn" aria-pressed={documentAction==="edit"} onClick={()=>setDocumentAction("edit")}>تعویض اقلام سایت</button>
+          <a className="btn" href="/?page=returns&returns.tab=web">رسیدگی به درخواست مرجوعی سایت</a>
+        </> : <>
           <button className="btn" aria-pressed={documentAction==="edit"} onClick={()=>setDocumentAction("edit")}>ویرایش اقلام</button>
           <button className="btn" aria-pressed={documentAction==="return"} onClick={()=>setDocumentAction("return")}>مرجوعی و بازپرداخت</button>
           {q.data?.canVoidTogether !== false && <button className="btn" aria-pressed={documentAction==="void"} onClick={()=>setDocumentAction("void")}>ابطال کامل و تسویه</button>}

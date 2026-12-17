@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Label Mod Connector
  * Description: سفارش‌های ووکامرس را به سامانه «لیبل مد» می‌فرستد و موجودی سایت را از انبار همگام می‌کند.
- * Version: 1.6.15
+ * Version: 1.7.0
  * Requires PHP: 7.4
  * Requires at least: 6.0
  * License: proprietary
@@ -48,7 +48,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('LMC_VERSION', '1.6.15');
+define('LMC_VERSION', '1.7.0');
 define('LMC_PATH', plugin_dir_path(__FILE__));
 define('LMC_OPTION', 'labelmod_connector_settings');
 
@@ -123,6 +123,9 @@ add_action('plugins_loaded', function () {
     LMC_Orders_View::init();
     LMC_Queue::init();
     LMC_Order_Sync::init();
+    if (class_exists('WC_Payment_Gateway')) {
+        require_once LMC_PATH . 'includes/class-lmc-credit.php';
+    }
     LMC_Order_Reservation::init();
     LMC_Refund_Sync::init();
     LMC_Stock_Sync::init();

@@ -47,6 +47,7 @@ export interface PaymentMethod {
 }
 
 export interface InvoiceCustomer {
+  spendableCredit?:string;
   id: string;
   fullName: string | null;
   /** شمارهٔ نرمال‌شده در دیتابیس (`sales.normalize_mobile`). */
@@ -416,7 +417,7 @@ export const pos = {
 
   /** مشتری وصل‌شده به سبد — فقط نام، شماره و وضعیت؛ `null` یعنی فروش ناشناس. */
   invoiceCustomer: (invoiceId: string, opts?: RequestOptions) =>
-    api.get<{ customer: InvoiceCustomer | null }>(`/invoices/${invoiceId}/customer`, opts),
+    api.get<{ customer: InvoiceCustomer | null }>(`/invoices/${invoiceId}/customer?checkout=1`, opts),
 
   /** پرداخت‌های موفق ورودی همین فاکتور (باقی پول خروجی جدا ثبت می‌شود). */
   invoicePayments: (invoiceId: string, opts?: RequestOptions) =>

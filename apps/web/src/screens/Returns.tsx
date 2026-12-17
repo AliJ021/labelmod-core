@@ -539,9 +539,9 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
       </div>
       {view && invoice && mode === "exchanges" ? (
         <fieldset className="stack" disabled={!!operation.pending} style={{ border: 0, padding: 0, minWidth: 0 }}>
-          {!linkedId && !busy && <SuspendExchange key={invoice.id} invoiceId={invoice.id} number={invoice.number??""}
+          {!busy && <SuspendExchange key={invoice.id} invoiceId={invoice.id} number={invoice.number??""}
             lines={selectedLines} warehouseId={destWh || invoice.warehouseId} reasonCode={reason} reasonNote={note}
-            onDone={id=>{setActiveCase(id);setInvoice(null);setView(null);setSelection(new Map());setRefund("");
+            onDone={id=>{if(linkedId){onPosted?.();return;}setActiveCase(id);setInvoice(null);setView(null);setSelection(new Map());setRefund("");
               setTodayVersion(v=>v+1);setDone("برگشت ثبت شد. ادامه از تعویض‌های باز بالای صفحه.");}}/>}
           <ExchangePanel key={invoice.id} invoice={invoice} lines={selectedLines} reasonCode={reason} reasonNote={note}
             returnWarehouseId={destWh || invoice.warehouseId} warehouses={branches.find(b => b.id === invoice.branchId)?.warehouses ?? []}

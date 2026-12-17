@@ -132,6 +132,11 @@ function is_wp_error($thing): bool
 /** فقط چیزی که `build_payload` صدا می‌زند. */
 class WC_Order_Item_Product
 {
+    public function get_meta($key, $single = true)
+    {
+        return $key === '_labelmod_size_guide' && $this->product->get_sku() === 'SKU-A'
+            ? ['height' => '180', 'weight' => '80', 'size' => 'L', 'other' => 'ignored'] : '';
+    }
     public string $name;
     public int $qty;
     public string $total;
@@ -216,6 +221,8 @@ class WC_Order
         return $this->shipping;
     }
 
+    public function get_billing_city(): string { return 'کرمان'; }
+    public function get_billing_postcode(): string { return '۷۶۱۲۳-۴۵۶۷۸'; }
     public function get_billing_phone(): string
     {
         return $this->phone;
@@ -241,6 +248,7 @@ class WC_Order
         return $this->txn;
     }
 
+    public function payment_complete() { $this->status = 'processing'; }
     public function get_date_paid() { return new DateTimeImmutable(); }
 
     public function get_customer_note(): string
@@ -498,6 +506,10 @@ assert_eq('قیمت واحد از مبلغ پرداختی سطر', $payload['lin
 assert_eq('تعداد رشته است', $payload['lines'][0]['qty'], '2');
 assert_eq('کرایه جدا از اقلام', $payload['shippingAmount'], '300000');
 assert_eq('مبلغ پرداختی', $payload['paidAmount'], '3600000');
+assert_eq('راهنمای سایز هر قلم و نشانی', $payload['customerProfile'], [
+    'city' => 'کرمان', 'postalCode' => '7612345678',
+    'guides' => [['sku' => 'SKU-A', 'height' => 180.0, 'weight' => 80.0, 'size' => 'L']],
+]);
 assert_eq('موبایل بدون نرمال‌سازی محلی', $payload['customerMobile'], '09123456789');
 assert_eq('نام مشتری', $payload['customerName'], 'علی رضایی');
 assert_eq('شماره پیگیری', $payload['paymentRef'], 'REF-9');
