@@ -168,9 +168,9 @@ export const people = {
   setPin: (id: string, pin: string | null) =>
     api.put<{ ok: boolean; hasPin: boolean }>(`/users/${id}/pin`, { pin }),
 
-  customers: (q = "", opts?: RequestOptions, title = "all", audience = "all") =>
-    api.get<{ customers: Customer[]; titleCounts?: Record<string, number>; totals?: CustomerLedgerTotals }>(
-      `/customers?${new URLSearchParams({ q: q.trim(), title, ...(audience !== "all" && { audience }) })}`,
+  customers: (q = "", opts?: RequestOptions, title = "all", audience = "all", page = 1) =>
+    api.get<{ customers: Customer[]; hasMore?: boolean; titleCounts?: Record<string, number>; totals?: CustomerLedgerTotals }>(
+      `/customers?${new URLSearchParams({ q: q.trim(), title, ...(audience !== "all" && { audience }), ...(page > 1 && { page: String(page) }) })}`,
       opts,
     ),
 

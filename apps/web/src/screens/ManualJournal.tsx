@@ -23,7 +23,7 @@ export function ManualJournal({currentUserId}: {currentUserId: string}) {
     void session.can("journal.manual",{signal:abort.signal}).then(r=>{if(!abort.signal.aborted)setAllowed(r.verdict==="allow");}).catch(()=>{});
     return ()=>abort.abort();
   },[]);
-  return allowed ? <details className="solid pad" onToggle={e=>{if(e.currentTarget.open)setOpened(true);}}><summary>سند دستی حسابداری</summary>{opened && <JournalForm key={currentUserId} currentUserId={currentUserId} />}</details> : null;
+  return allowed ? <details className="solid pad journal-editor" onToggle={e=>{if(e.currentTarget.open)setOpened(true);}}><summary>سند دستی حسابداری</summary>{opened && <JournalForm key={currentUserId} currentUserId={currentUserId} />}</details> : null;
 }
 
 function JournalForm({currentUserId}: {currentUserId: string}) {
@@ -86,12 +86,12 @@ function JournalForm({currentUserId}: {currentUserId: string}) {
       {options.data?.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></Field>
     {(options.error || journals.error || error) && <p role="alert">{error || failure(options.error || journals.error)}</p>}
     {note && <p role="status">{note}</p>}
-    {ready && options.data?.configure && <details><summary>انتخاب حساب‌های مجاز فروشگاه</summary>
+    {ready && options.data?.configure && <details className="journal-options"><summary>انتخاب حساب‌های مجاز فروشگاه</summary>
       {choices.map(c=><label key={c.code}><input type="checkbox" checked={c.enabled} disabled={busy || journals.loading} onChange={()=>void toggle(c)} /> {c.code} · {c.name}</label>)}</details>}
     {ready && !active.length && <p>برای شروع، حسابدار باید حساب‌های مجاز را انتخاب کند.</p>}
     <form className="stack" onSubmit={e=>{e.preventDefault();void submit();}}>
       <fieldset disabled={busy || !ready}><legend>{reverse?"برگشت سند دستی":"ثبت سند امروز"} <HelpHint label="سند دستی">مثلاً هزینهٔ پیک در حساب تبلیغات ثبت شده است. حساب درست را بدهکار و حساب قبلی را به همان مبلغ بستانکار کنید. دلیل را بنویسید.</HelpHint></legend>
-      {!reverse && lines.map((l,i)=><div className="stack" key={l.key}>
+      {!reverse && lines.map((l,i)=><div className="journal-line" key={l.key}>
         <Field label={`حساب سطر ${i+1}`}><select value={l.code} onChange={e=>edit(l.key,{code:e.target.value})}><option value="">انتخاب حساب</option>{active.map(c=><option key={c.code} value={c.code}>{c.name} · {c.code}</option>)}</select></Field>
         <Field label={`طرف سطر ${i+1}`}><select value={l.side} onChange={e=>edit(l.key,{side:e.target.value as Line["side"]})}><option value="debit">بدهکار</option><option value="credit">بستانکار</option></select></Field>
         <Field label={`مبلغ سطر ${i+1} (تومان)`}><AmountInput value={l.amount} onChange={e=>edit(l.key,{amount:e.target.value})} /></Field>

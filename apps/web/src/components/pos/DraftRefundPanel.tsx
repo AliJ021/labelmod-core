@@ -17,7 +17,7 @@ export function DraftRefundPanel({ payments, busy, originalOnly = false, onCance
     ((!["snappay","digipay"].includes(p.method_code ?? "") && (payout && ["cash","card_reader","gateway","transfer"].includes(p.kind) || ["card_reader","gateway","transfer"].includes(p.kind)))
     ? !["succeeded","settled","reconciled"].includes(p.status)
     : p.status !== "succeeded" || p.settlement_id !== null || p.settled_at !== null || parseRial(p.fee_amount) !== 0n));
-  return <section role="region" aria-label="برگشت پرداخت پیش‌نویس"><Solid className="pad">
+  return <section role="region" aria-label="برگشت پرداخت پیش‌نویس"><Solid className="pad stack draft-refund">
     <h3>برگشت پرداخت و لغو پیش‌نویس</h3>
     {!blocked && <p>{external ? "برای برگشت بانکی، شماره پیگیری واقعی را وارد کنید. صندوق پولی به بانک ارسال نمی‌کند."
       : "فقط مبلغ نقدی را از کشو برگردانید. اعتبار و امتیاز هنگام لغو آزاد می‌شود."}</p>}
@@ -29,8 +29,10 @@ export function DraftRefundPanel({ payments, busy, originalOnly = false, onCance
     {blocked ? <p role="alert">برای این پرداخت، وضعیت یا تأیید برگشت ارائه‌دهنده باید بررسی شود.</p> : null}
     <label className="auth-field">دلیل برگشت<input disabled={busy} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} /></label>
     {external ? <label className="auth-field">شماره پیگیری برگشت بانکی<input disabled={busy} value={ref} maxLength={120} onChange={(e) => setRef(e.target.value)} /></label> : null}
+    <div className="row wrap">
     <button type="button" className="btn btn--primary" disabled={busy || blocked || reason.trim().length < 3 || (external && !ref.trim())}
       onClick={() => onConfirm(reason.trim(), external ? ref.trim() : "", payout)}>ثبت برگشت و لغو پیش‌نویس</button>
     <button type="button" className="btn btn--quiet" disabled={busy} onClick={onCancel}>انصراف</button>
+    </div>
   </Solid></section>;
 }

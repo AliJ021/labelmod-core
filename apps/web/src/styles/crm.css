@@ -42,3 +42,6 @@
   .crm .crm-detail .auth-field:has(textarea) { max-inline-size: 44rem; }
   .crm .crm-detail .btn--primary { align-self: flex-start; }
 }
+
+.crm-follow-date { max-inline-size: 19rem; display:grid; gap:var(--s-2); }
+.crm-list article > .crm-tabs { padding:var(--s-3); }

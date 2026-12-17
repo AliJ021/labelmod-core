@@ -24,6 +24,10 @@ test.describe("چک‌ها و سررسید (طرح ۱۰)", () => {
     const table = page.getByRole("table", { name: "چک‌ها؛ مبلغ‌ها به تومان" });
     const row = (n: string) => table.locator("tbody tr").filter({ hasText: n });
     await expect(row("6612")).toContainText("سررسیدگذشته");
+    if (page.viewportSize()!.width < 768) {
+      expect(await table.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await expect(row("6612").locator("td[data-label='مبلغ (تومان)']")).toContainText("2٬490٬000");
+    }
     await expect(row("7720")).toContainText("نزدیک سررسید");
     // تاریخ ۲۰۲۰ ولی سرور urgency نداده (تسویه‌شده): صفحه خودش «گذشته» حدس نمی‌زند.
     await expect(row("0440")).not.toContainText("سررسیدگذشته");

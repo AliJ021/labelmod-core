@@ -465,7 +465,7 @@ function HourlyReport({ period }: { period: Period }) {
       return <>
         <ValueLineChart title="فروش خالص هر ساعت در کل بازه (تومان)" labelHeader="ساعت" valueHeader="فروش خالص" points={points}
           summary={peak && peak.value > 0n ? `بیشترین فروش: ساعت ${peak.label} با ${peak.display}` : "در این بازه فروش مثبتی نیست."} />
-        <DataTable caption="فروش به تفکیک ساعت" columns={columns} rows={rows} bounded
+        <DataTable caption="فروش به تفکیک ساعت" columns={columns} rows={rows} stack bounded
           rowKey={r => `${r.businessDate}-${r.hourOfDay}-${r.channel}`} />
       </>;
     }}
@@ -488,7 +488,7 @@ function BasketReport({ period }: { period: Period }) {
   ];
   return <ReportSection title="تحلیل سبد" query={query} csv={periodCsvUrl("/reports/basket", period)}
     description={`فاکتور بی‌شماره جدا شمرده می‌شود — نه «یک مشتری» فرض. ${TOMAN}`} empty="در این بازه فروشی ثبت نشده است.">
-    {rows => <DataTable caption="تحلیل سبد" columns={columns} rows={rows} bounded rowKey={r => `${r.businessDate}-${r.channel}`} />}
+    {rows => <DataTable caption="تحلیل سبد" columns={columns} rows={rows} stack bounded rowKey={r => `${r.businessDate}-${r.channel}`} />}
   </ReportSection>;
 }
 
@@ -834,7 +834,7 @@ function Kardex({ period, variationId, warehouseId, title }: {
   return <ReportSection title={`کاردکس — ${title}`} level={3} query={query} description={TOMAN}
     csv={periodCsvUrl("/reports/stock-movements", period, { variationId, warehouseId })}
     empty="در این بازه حرکتی برای این کالا ثبت نشده است.">
-    {rows => <DataTable caption={`کاردکس — ${title}`} columns={columns} rows={indexed(rows)} bounded rowKey={r => String(r.index)} />}
+    {rows => <DataTable caption={`کاردکس — ${title}`} columns={columns} rows={indexed(rows)} stack bounded rowKey={r => String(r.index)} />}
   </ReportSection>;
 }
 
@@ -871,7 +871,7 @@ function LedgerReport({ period, filters }: { period: Period; filters: PeriodFilt
     {applied === "" ? <Solid className="pad"><ResultState title="کد حساب را وارد کنید تا گردش آن در این بازه نمایش داده شود." /></Solid>
       : <ReportSection title={`گردش حساب ${applied}`} query={query} description={TOMAN}
           csv={periodCsvUrl("/reports/account-ledger", period, { code: applied })} empty="این حساب در این بازه گردشی نداشته است.">
-          {rows => <DataTable caption={`گردش حساب ${applied}`} columns={columns} rows={indexed(rows)} bounded rowKey={r => String(r.index)} />}
+          {rows => <DataTable caption={`گردش حساب ${applied}`} columns={columns} rows={indexed(rows)} stack bounded rowKey={r => String(r.index)} />}
         </ReportSection>}
   </>;
 }
@@ -882,7 +882,7 @@ function Statements({period}:{period:Period}){
   type Row={section:string;label:string;amount:string};
   const query=useReport<Row>([period.from,period.to,period.branchId],async signal=>(await reports.statements(period,{signal})).rows);
   return <ReportSection title="صورت‌های مالی بازه" description="سود و زیان از گردش دوره و ترازنامه از ماندهٔ پایان دوره محاسبه می‌شود. سهم کانال‌ها از هزینه، در تنظیمات گزارش قابل تغییر است." query={query} csv={periodCsvUrl("/reports/statements",period)} empty="سندی ثبت نشده است.">
-    {rows=><DataTable caption="صورت‌های مالی" rows={rows} rowKey={r=>r.section+r.label} columns={[
+    {rows=><DataTable caption="صورت‌های مالی" stack rows={rows} rowKey={r=>r.section+r.label} columns={[
       {key:"section",header:"گزارش",cell:r=>r.section},{key:"label",header:"شرح",cell:r=>r.label},{key:"amount",header:"مبلغ (تومان)",numeric:true,cell:r=><Cell rial={r.amount}/>}
     ]}/>}
   </ReportSection>;
@@ -906,7 +906,7 @@ function TrialReport({ period }: { period: Period }) {
       const cr = rows.reduce((a, r) => a + parseRial(r.credit), 0n);
       // جمع دو ستون باید برابر باشد. اگر روزی نبود، یعنی سندی نامتوازن به دفتر
       // رفته — یک خطای مالی، نه نمایشی. پس صریح و با `alert` گفته می‌شود.
-      return <DataTable caption="تراز آزمایشی بازه" columns={columns} rows={rows} bounded rowKey={r => r.code}
+      return <DataTable caption="تراز آزمایشی بازه" columns={columns} rows={rows} stack bounded rowKey={r => r.code}
         foot={{ label: "جمع", cells: {
           debit: <Cell rial={dr.toString()} />, credit: <Cell rial={cr.toString()} />,
           closing: dr === cr

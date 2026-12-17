@@ -330,16 +330,22 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: PeopleRouteDeps
         title: z.enum(["all","mr","ms","unknown"]).optional(),
         q: z.string().trim().max(64).optional(),
         limit: z.coerce.number().int().min(1).max(200).default(50),
+        page: z.coerce.number().int().min(1).max(1_000_000).default(1),
       })
       .parse(req.query);
     const branches = await branchesOf(db, s.userId);
-    const list = await customers.search({
-      limit: q.limit, title: q.title, audience: q.audience,
+    const result = await customers.search({
+      limit: q.limit + 1, offset: (q.page - 1) * q.limit, title: q.title, audience: q.audience,
       branches,
       ...(q.q === undefined ? {} : { q: q.q }),
     });
     // طرح ۱۰: سطر جمع همین فهرست، از SQL و با همان تعریف ستون‌ها.
-    return { customers: list, titleCounts: await customers.titleCounts(q.q ?? "", branches, q.audience), totals: await customers.ledgerTotals(list.map((c) => c.id), branches) };
+    const list = result.slice(0, q.limit);
+    return {
+      customers: list, hasMore: result.length > q.limit,
+      titleCounts: await customers.titleCounts(q.q ?? "", branches, q.audience),
+      totals: await customers.ledgerTotals(list.map((c) => c.id), branches),
+    };
   });
 
   app.get("/customers/:id", async (req) => {

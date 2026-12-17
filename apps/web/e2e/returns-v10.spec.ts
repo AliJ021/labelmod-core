@@ -39,7 +39,7 @@ async function find(page: Page) {
 }
 
 test.describe("مرجوعی (طرح ۱۰)", () => {
-  test("two sections, the item table and the window from the server", async ({ page, api }) => {
+  test("two sections, the item table and the window from the server", async ({ page, api }, info) => {
     fixture(api, returnable());
     await page.goto("/?page=returns");
     await expect(page.getByRole("region", { name: "۱. فاکتور و اقلام برگشتی" })).toBeVisible();
@@ -65,7 +65,17 @@ test.describe("مرجوعی (طرح ۱۰)", () => {
     await expect(shirt.getByRole("combobox")).toHaveCount(0);
     await page.getByRole("button", { name: "اضافه کردن تیشرت بیسیک پنبه‌ای", exact: true }).click();
     await expect(page.getByRole("button", { name: "اضافه کردن تیشرت بیسیک پنبه‌ای", exact: true }), "حداکثر همان باقی‌ماندهٔ سرور").toBeDisabled();
-    await expect(shirt.getByRole("combobox", { name: "وضعیت برگشتی تیشرت بیسیک پنبه‌ای" })).toHaveValue("sellable");
+    const disposition = shirt.getByRole("combobox", { name: "وضعیت برگشتی تیشرت بیسیک پنبه‌ای" });
+    await expect(disposition).toHaveValue("sellable");
+    await expect(disposition).toHaveAccessibleDescription("بازگشت به انبار انتخاب‌شده");
+    await disposition.selectOption("defective");
+    await expect(disposition).toHaveAccessibleDescription("ورود به انبار معیوب");
+    await disposition.selectOption("no_restock");
+    await expect(disposition).toHaveAccessibleDescription("موجودی تغییر نمی‌کند");
+    await disposition.selectOption("sellable");
+    if (["chromium-dark-375", "chromium-light-1440"].includes(info.project.name)) {
+      await one.screenshot({ path: info.outputPath("disposition.png"), animations: "disabled" });
+    }
 
     // حساب: همان سه عدد معلوم؛ ارزش کالا از همان پیشنهاد پیشین (۴۹۰٬۰۰۰ تومان).
     await expect(two.locator(".return-account")).toContainText("490٬000");

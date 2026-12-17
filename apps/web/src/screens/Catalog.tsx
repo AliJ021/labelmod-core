@@ -715,7 +715,7 @@ function ProductDetail({
               <tbody>
                 {variations.map((v) => (
                 <Fragment key={v.id}>
-                  <tr>
+                  <tr className="variation-line">
                     <td>
                       <input
                         type="checkbox"
@@ -724,11 +724,11 @@ function ProductDetail({
                         aria-label={`انتخاب ${v.sku}`}
                       />
                     </td>
-                    <td>{v.sku}</td>
-                    <td>{v.color ?? "—"}</td>
-                    <td>{v.size ?? "—"}</td>
-                    <td className="num">{v.barcode ?? "—"}</td>
-                    <td>
+                    <td><bdi dir="ltr">{v.sku}</bdi></td>
+                    <td data-field="رنگ">{v.color ?? "—"}</td>
+                    <td data-field="سایز"><bdi>{v.size ?? "—"}</bdi></td>
+                    <td data-field="بارکد"><bdi dir="ltr" className="num">{v.barcode ?? "—"}</bdi></td>
+                    <td data-field="قیمت (تومان)">
                       {v.price === null ? (
                         <span>
                           <span className="dot dot--warn" aria-hidden="true">●</span>{" "}
@@ -743,24 +743,26 @@ function ProductDetail({
                         </>
                       )}
                     </td>
-                    <td>{VARIATION_STATUS[v.status] ?? v.status}
+                    <td><div className="variation-tools"><span>{VARIATION_STATUS[v.status] ?? v.status}</span>
                       {canManage && product.status === "active" && (v.status === "active" || v.status === "paused") &&
                         <button type="button" className="btn btn--quiet btn--small" disabled={statusBusy}
                           aria-label={`${v.status === "active" ? "توقف فروش" : "فعال‌کردن فروش"} ${v.sku}`}
                           onClick={() => void toggleSale(v)}>{v.status === "active" ? "توقف فروش" : "فعال‌کردن فروش"}</button>}
-                    </td>
-                    <td>
+                    </div></td>
+                    <td><div className="variation-tools">
                       {canManage && <button className="btn" type="button" aria-expanded={stockOf===v.id}
                         onClick={()=>setStockOf(stockOf===v.id ? null : v.id)}>گردش موجودی</button>}
                       <button
                         type="button"
                         className="btn btn--quiet"
+                        aria-expanded={historyOf === v.id}
                         onClick={() => setHistoryOf(historyOf === v.id ? null : v.id)}
                       >
                         {historyOf === v.id ? "بستن تاریخچه" : "تاریخچه قیمت"}
                       </button>
-                    </td>
+                    </div></td>
                   </tr>
+                  {historyOf === v.id && <tr><td colSpan={8}><PriceHistory variationId={v.id} /></td></tr>}
                   {canManage && stockOf===v.id && <tr><td colSpan={8}><StockTimeline v={v}/></td></tr>}
                 </Fragment>
                 ))}
@@ -768,8 +770,6 @@ function ProductDetail({
             </table></div>
           )}
         </Solid>
-
-        {historyOf !== null ? <PriceHistory variationId={historyOf} /> : null}
 
         <PricePanel
           picked={[...picked]}
@@ -1014,7 +1014,7 @@ function VariationBuilder({
       <p className="muted" style={{ marginTop: 0 }}>
         برای هر ترکیب رنگ و سایز یک بارکد ساخته می‌شود. می‌توانید چند مقدار را با ویرگول جدا کنید.
       </p>
-      <form onSubmit={submit} className="stack">
+      <form onSubmit={submit} className="stack variation-builder">
         {(["color","size"] as const).map(kind=><AttributeInput key={kind} kind={kind} disabled={busy}
           suggested={(terms.data??[]).filter(t=>t.kind===kind).map(t=>t.label)}
           value={kind==="color"?colors:sizes} onChange={kind==="color"?setColors:setSizes}
@@ -1090,9 +1090,8 @@ function PricePanel({
         ) : null}
       </p>
 
-      <form onSubmit={submit} className="stack">
-        <div className="row" style={{ gap: ".5rem" }}>
-          <label style={{ flex: 1 }}>
+      <form onSubmit={submit} className="catalog-price-form">
+          <label>
             <span>مبلغ (تومان)</span>
             {/*
               type="text" و نه number — صفحه‌کلید فارسی «۴۸» می‌فرستد و
@@ -1106,7 +1105,7 @@ function PricePanel({
               placeholder="۴۳۸٬۰۰۰"
             />
           </label>
-          <label style={{ flex: 1 }}>
+          <label>
             <span>نوع</span>
             <select value={kind} onChange={(e) => setKind(e.target.value as PriceKind)}>
               <option value="regular">عادی</option>
@@ -1114,10 +1113,8 @@ function PricePanel({
               <option value="promo">کمپین</option>
             </select>
           </label>
-        </div>
-
         <label>
-          <span>دلیل — اختیاری، ولی در تاریخچه می‌ماند</span>
+          <span>دلیل تغییر قیمت (اختیاری)</span>
           <input
             type="text"
             value={reason}
@@ -1181,7 +1178,7 @@ function PriceHistory({ variationId }: { variationId: string }) {
           هنوز قیمتی ثبت نشده.
         </p>
       ) : (
-        <table className="grid">
+        <div className="variation-history"><table className="grid record-grid" aria-label="تاریخچه قیمت">
           <thead>
             <tr>
               <th>مبلغ (تومان)</th>
@@ -1195,16 +1192,16 @@ function PriceHistory({ variationId }: { variationId: string }) {
           <tbody>
             {rows.map((r) => (
               <tr key={`${r.validFrom}-${r.amount}`}>
-                <td className="num">{toman(BigInt(r.amount))}</td>
-                <td>{PRICE_KIND[r.kind] ?? r.kind}</td>
-                <td>{shortDate(r.validFrom)}</td>
-                <td>{r.validTo === null ? "جاری" : shortDate(r.validTo)}</td>
-                <td>{r.reason ?? "—"}</td>
-                <td>{r.byUser ?? "—"}</td>
+                <td data-label="مبلغ (تومان)" className="num">{toman(BigInt(r.amount))}</td>
+                <td data-label="نوع">{PRICE_KIND[r.kind] ?? r.kind}</td>
+                <td data-label="از">{shortDate(r.validFrom)}</td>
+                <td data-label="تا">{r.validTo === null ? "جاری" : shortDate(r.validTo)}</td>
+                <td data-label="دلیل">{r.reason ?? "—"}</td>
+                <td data-label="توسط">{r.byUser ?? "—"}</td>
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </Solid>
   );

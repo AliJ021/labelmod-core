@@ -172,8 +172,13 @@ test("رسید خرید اکسل واقعی و لیبل به تعداد هر ت�
 test("two scans including a lost acknowledgement count twice and unsaved quantities block posting",async({page,api},info)=>{
   const barcode="00123456";
   const line={id:"l1",variationId:"v-bs",barcode,productName:"پیراهن بلند",sku:"TEST-S",color:"مشکی",size:"S",unitPrice:"950000",qty:"2",lineAmount:"1900000"};
-  api.defaults["GET /receipts"]=[summary];
-  api.defaults["GET /receipts/r1"]={...receipt,lines:[line]};
+  function withQty(qty: number) {
+    const amount = String(BigInt(qty) * BigInt(line.unitPrice));
+    return { ...receipt, lineCount: 1, goodsAmount: amount, supplierPayable: amount,
+      lines: [{ ...line, qty: String(qty), lineAmount: amount }] };
+  }
+  api.defaults["GET /receipts"]=[withQty(2)];
+  api.defaults["GET /receipts/r1"]=withQty(2);
   api.defaults["GET /receipts/r1/products"]={products:[hit],exactProductId:"p1",exactVariationId:"v-bs"};
   const requests:string[]=[];
   api.handlers.set("POST /receipts/r1/lines/bulk",async route=>{
@@ -181,7 +186,7 @@ test("two scans including a lost acknowledgement count twice and unsaved quantit
     expect(req.postDataJSON().lines).toEqual([{qty:"1",variationId:"v-bs",unitPrice:"950000"}]);
     requests.push(req.headers()["idempotency-key"]!);
     if(requests.length<=2){await new Promise(r=>setTimeout(r,200));await route.abort();return;}
-    await route.fulfill({json:{...receipt,lines:[{...line,qty:String(2+new Set(requests).size)}]}});
+    await route.fulfill({json:withQty(2 + new Set(requests).size)});
   });
   await page.goto("/?page=purchasing");
   await page.getByRole("button",{name:/باز کن/}).click();
@@ -194,6 +199,7 @@ test("two scans including a lost acknowledgement count twice and unsaved quantit
   await retry.click();
   const qty=page.getByLabel(/شمارش پیراهن/);
   await expect(qty).toHaveValue("4");
+  await expect(page.locator(".total .total-value")).toHaveText(["380٬000", "380٬000"]);
   expect(requests).toHaveLength(4);
   expect(requests[0]).toBeTruthy();
   expect(requests[0]).toBe(requests[1]);

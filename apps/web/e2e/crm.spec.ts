@@ -29,6 +29,7 @@ test("CRM displays all channels and submits a single rated call in place",async(
     expect((await area.getByRole("button",{name:"ثبت نتیجهٔ تماس"}).boundingBox())!.width).toBeLessThanOrEqual(240);
   }
   await area.getByLabel("نتیجهٔ تماس").selectOption("retry");
+  await expect(area.getByRole("textbox", { name: "تاریخ پیگیری بعدی" })).toBeVisible();
   await expect(area.getByRole("button",{name:"ثبت نتیجهٔ تماس"})).toBeDisabled();
   await area.getByLabel("نتیجهٔ تماس").selectOption("done");
   await area.getByRole("button",{name:"۵",exact:true}).click();

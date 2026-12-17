@@ -116,7 +116,8 @@ test("product with 30 variations keeps price drafts and scrolls inside the table
 });
 
 test("size groups, removable terms and the panel font", async ({ page, api }, testInfo) => {
-  api.defaults["GET /catalog/attribute-terms"] = [{ kind: "color", label: "استخوانی" }, { kind: "size", label: "آزاد" }];
+  const colors = ["استخوانی", "آبی روشن", "قهوه‌ای شکلاتی", "آبی نفتی", "زغالی", "آجری", "ملانژ", "سفید", "سبز زیتونی", "سرمه‌ای", "کرم", "مشکی"];
+  api.defaults["GET /catalog/attribute-terms"] = [...colors.map(label => ({ kind: "color", label })), { kind: "size", label: "آزاد" }];
   let sent: unknown;
   api.handlers.set("POST /products/" + product.id + "/variations/generate", async route => {
     sent = route.request().postDataJSON();
@@ -133,6 +134,13 @@ test("size groups, removable terms and the panel font", async ({ page, api }, te
   await page.getByRole("button", {name: "۳۰ تا ۶۰", exact: true}).click();
   await expect(options.getByRole("button")).toHaveCount(31);
   await expect(option("XL")).toHaveCount(0);
+  await expect.poll(() => options.evaluate(group => {
+    const bounds = group.getBoundingClientRect();
+    return [...group.querySelectorAll("button")].every(button => {
+      const box = button.getBoundingClientRect();
+      return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
+    }) && document.documentElement.scrollWidth <= innerWidth + 1;
+  })).toBe(true);
   await option("60").click();
   await page.getByRole("button", {name: "S تا XXXXXL", exact:true}).click();
   await page.getByRole("button", {name:"حذف سایز M",exact:true}).click();
@@ -152,6 +160,17 @@ test("size groups, removable terms and the panel font", async ({ page, api }, te
       && getComputedStyle(document.body).fontFamily.startsWith(font);
   }, panelFont)).toBe(true);
   const builder = page.locator("section").filter({has: page.getByRole("heading", {name:/ساخت تنوع/})}).last();
+  const [palette, sizes] = await builder.locator(".attr-picker").evaluateAll(nodes => nodes.map(n => {
+    const { top, bottom, left, right } = n.getBoundingClientRect();
+    return { top, bottom, left, right };
+  }));
+  if (!palette || !sizes) throw new Error("Missing variation pickers");
+  if (page.viewportSize()!.width >= 1440) {
+    expect(palette.left).toBeGreaterThan(sizes.right);
+    expect(Math.abs(palette.top - sizes.top)).toBeLessThan(2);
+  } else if (page.viewportSize()!.width <= 375) {
+    expect(sizes.top).toBeGreaterThan(palette.bottom);
+  }
   await builder.screenshot({path: testInfo.outputPath("variant-picker.png"), animations: "disabled"});
   await page.getByRole("button", {name:"ساخت ترکیب‌ها",exact:true}).click();
   await expect.poll(() => sent).toEqual({colors:["استخوانی"], sizes:["60", "M"]});
@@ -218,4 +237,50 @@ test("stock history shows the selected size, change and document inline",async({
   await expect(history).toContainText("رسید خرید P-8");
   await button.click();
   await expect(history).toHaveCount(0);
+});
+
+test("a variation keeps actions separate and opens its own price history in place", async ({ page, api }, info) => {
+  await page.goto("/?page=catalog&catalog.product=" + product.id);
+  const list = page.getByRole("region", { name: "فهرست تنوع‌ها" });
+  await expect(list.getByRole("button", { name: "گردش موجودی" })).toBeVisible();
+  await expect.poll(() => list.evaluate(region => {
+    const controls = [...region.querySelectorAll("tbody button")].map(b => b.getBoundingClientRect());
+    return region.scrollWidth <= region.clientWidth + 1 && controls.every((box, i) =>
+      controls.slice(i + 1).every(other => Math.max(box.left - other.right, other.left - box.right,
+        box.top - other.bottom, other.top - box.bottom) >= 6));
+  })).toBe(true);
+  await list.getByRole("button", { name: "تاریخچه قیمت" }).click();
+  await expect(list.getByText("هنوز قیمتی ثبت نشده.")).toBeVisible();
+  await list.getByRole("button", { name: "بستن تاریخچه" }).click();
+  await expect(list.getByText("هنوز قیمتی ثبت نشده.")).toHaveCount(0);
+
+  api.defaults["GET /variations/v1/price-history"] = { history: Array.from({ length: 12 }, (_, i) => ({
+    amount: "74500000", kind: "regular", byUser: "مدیر فروشگاه",
+    validFrom: new Date(Date.UTC(2026, 11 - i, 1)).toISOString(),
+    validTo: i ? new Date(Date.UTC(2026, 12 - i, 1)).toISOString() : null,
+    reason: "اصلاح قیمت پالتوی یقه انگلیسی چهار دکمه در جشنوارهٔ زمستانی",
+  })) };
+  await list.getByRole("button", { name: "تاریخچه قیمت" }).click();
+  const history = list.locator(".variation-history");
+  await expect(history.locator("tbody tr")).toHaveCount(12);
+  await expect(history).toContainText("جاری");
+  await expect(history).toContainText("7٬450٬000");
+  await list.evaluate(region => {
+    region.scrollIntoView({ block: "center" });
+    const nested = region.querySelector(".variation-history")!;
+    region.scrollTop += nested.getBoundingClientRect().top - region.getBoundingClientRect().top;
+  });
+  if (page.viewportSize()!.width >= 1440) {
+    await expect.poll(() => list.evaluate(region => {
+      const header = region.querySelector(".variation-history th")!;
+      const box = header.getBoundingClientRect();
+      return header.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    })).toBe(true);
+  }
+  if (["chromium-dark-375", "chromium-light-1440"].includes(info.project.name)) {
+    await list.screenshot({ path: info.outputPath("history.png"), animations: "disabled" });
+  }
+  expect(await history.evaluate(el => [el, el.querySelector("table")!].every(
+    item => item.scrollWidth <= item.clientWidth + 1,
+  ))).toBe(true);
 });

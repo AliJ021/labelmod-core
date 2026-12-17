@@ -25,6 +25,11 @@ test.describe("مرور دوره در داشبورد", () => {
     await expect(kpi(page, "میانگین فاکتور")).toContainText("5٬950٬000");
     const web = section(page).getByRole("row").filter({ hasText: "سایت" });
     await expect(web.getByRole("cell").filter({ hasText: "از تعویض" })).toContainText("2٬340٬000");
+    await expect.poll(() => page.locator(".period-net").evaluateAll(items => items.length > 0 &&
+      items.every(node => {
+        const cell = node.closest("td")!;
+        return cell.scrollWidth <= cell.clientWidth + 1;
+      }))).toBe(true);
   });
 
   test("7 days by default, bounds from the server's business day; channels, returns ≠ refunds, payment mix, exact deltas", async ({ page, api }) => {

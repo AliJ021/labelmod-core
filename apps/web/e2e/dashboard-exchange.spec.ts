@@ -25,6 +25,10 @@ test("1548 shows one exchange under the original receipt and only the difference
     await expect(page.getByRole("region", {name:"فروش به تفکیک کانال"})).toContainText("۱ تعویض");
     await row.scrollIntoViewIfNeeded();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
+    if (width <= 375) {
+      expect(await sales.locator(".scroll-x").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await expect(row.getByRole("cell").last()).toHaveAttribute("data-label", "مانده");
+    }
     const amount = await row.getByRole("cell").nth(1).boundingBox();
     expect(amount!.x).toBeGreaterThanOrEqual(0);
     expect(amount!.x + amount!.width).toBeLessThanOrEqual(width + 1);

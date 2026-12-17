@@ -120,7 +120,7 @@ function WooKeys({ onSigningReady }: { onSigningReady: () => void }) {
       setError(e instanceof ApiError ? e.message : "دریافت کلید ممکن نشد.");
     } finally { setPassword(""); setBusy(false); }
   }
-  return <form className="solid pad" onSubmit={e => { e.preventDefault(); if (!busy && password) void reveal(); }}>
+  return <form className="solid pad stack woo-credentials" onSubmit={e => { e.preventDefault(); if (!busy && password) void reveal(); }}>
     <h3>کلیدهای اتصال وردپرس</h3>
     <Field label="نشانی سامانه برای افزونه"><input readOnly dir="ltr" value={window.location.origin} /></Field>
     <Field label="کلید مورد نیاز"><select disabled={busy} value={kind} onChange={e => { setKind(e.target.value === "push" ? "push" : "api"); setValue(""); }}>

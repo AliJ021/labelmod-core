@@ -389,12 +389,26 @@ export function Returns({ linkedId, action, onPosted,initialLine }: { initialLin
                   </span><span className="muted small">{max === 0 ? "کاملاً برگشته" : `حداکثر ${max}`}</span></span>; } },
                 { key: "condition", header: "وضعیت کالا", cell: (l: ReturnableLine) => {
                   const picked = selection.get(l.invoiceLineId) ?? 0; const info = nameOf(l.invoiceLineId);
-                  return picked > 0 ? <select className="returns-condition" aria-label={`وضعیت برگشتی ${info.name}`}
-                    value={quality[l.invoiceLineId]?.restock === false ? "no_restock" : quality[l.invoiceLineId]?.condition ?? "sellable"}
-                    onChange={e => setQuality(current => ({ ...current, [l.invoiceLineId]: { restock: e.target.value !== "no_restock", condition: e.target.value === "defective" ? "defective" : "sellable" } }))}>
-                    <option value="sellable">سالم — بازگشت به انبار انتخاب‌شده</option><option value="defective">معیوب — انبار معیوب</option>
-                    <option value="no_restock">بدون بازگشت موجودی</option>
-                  </select> : <span className="muted" aria-label="انتخاب نشده">—</span>; } },
+                  if (!picked) return <span className="muted" aria-label="انتخاب نشده">—</span>;
+                  const current = quality[l.invoiceLineId];
+                  const condition = current?.restock === false ? "no_restock" : current?.condition ?? "sellable";
+                  const description = `return-condition-${l.invoiceLineId}`;
+                  return <span className="returns-disposition">
+                    <select className="returns-condition" aria-label={`وضعیت برگشتی ${info.name}`}
+                      aria-describedby={description} value={condition}
+                      onChange={e => {
+                        const value = e.currentTarget.value;
+                        setQuality(previous => ({ ...previous, [l.invoiceLineId]: {
+                          restock: value !== "no_restock", condition: value === "defective" ? "defective" : "sellable",
+                        } }));
+                      }}>
+                      <option value="sellable">سالم</option>
+                      <option value="defective">معیوب</option>
+                      <option value="no_restock">بدون ورود</option>
+                    </select>
+                    <small id={description}>{condition === "sellable" ? "بازگشت به انبار انتخاب‌شده"
+                      : condition === "defective" ? "ورود به انبار معیوب" : "موجودی تغییر نمی‌کند"}</small>
+                  </span>; } },
               ]} />
             <Note>بهای برگشتی همان قیمت و بهای تمام‌شدهٔ همان فروش است، نه میانگین جاری انبار. فاکتور بیرون از مهلت مجوز «مرجوعی خارج از مهلت» می‌خواهد.</Note>
           </fieldset>

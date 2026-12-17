@@ -1,3 +1,4 @@
+import { statusNames } from "../lib/invoice-status.ts";
 import { CreditSettlement } from "../components/CreditSettlement.tsx";
 import { printReceipt } from "../lib/receipt-print.ts";
 import { isMobileRegister } from "../lib/mobile-receipt.ts";
@@ -56,8 +57,6 @@ interface ListResponse { rows: Row[]; total: number; pageSize: number; summary?:
  */
 const STATUS_KEYS: readonly StatusKey[] = ["all", "settled", "open", "exchanged", "returns", "cancelled"];
 const LEGACY_KEYS: readonly StatusKey[] = ["finalized", "returned"];
-const statusNames: Record<string, string> = { draft: "پیش‌نویس", finalized: "قطعی", paid: "پرداخت‌شده", cancelled: "لغوشده", returned: "مرجوع‌شده", partially_returned: "مرجوعی جزئی",
-  exchanged: "تعویض", settled: "تسویه‌شده", open: "مانده‌دار", returns: "مرجوعی" };
 /** نشان وضعیت ردیف (طرح ۱۰): آیکون + برچسب، نه فقط رنگ. وضعیت ناشناخته «نامعلوم» است. */
 const statusTone: Record<string, StatusState> = { draft: "draft", finalized: "active", paid: "completed", cancelled: "cancelled", returned: "warning", partially_returned: "warning",
   exchanged: "completed", settled: "completed", open: "active" };
@@ -288,8 +287,8 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
           {/* ردیف جمع (طرح ۱۰): همان جمع‌های SQL کل این فیلتر، نه جمع این صفحه در مرورگر. */}
           {summary && tab === "list" ? <tfoot><tr>
             <th scope="row" colSpan={4}>جمع {formatCount(summary.count)} فاکتور این فیلتر</th>
-            <td className="num">{toman(BigInt(summary.payableAmount))}</td>
-            <td className="num">{toman(BigInt(summary.remainingAmount))}</td>
+            <td data-label="مبلغ (تومان)" className="num">{toman(BigInt(summary.payableAmount))}</td>
+            <td data-label="مانده (تومان)" className="num">{toman(BigInt(summary.remainingAmount))}</td>
             <td colSpan={2} />
           </tr></tfoot> : null}</table></div>
         <nav className="row between" aria-label="صفحه‌بندی فاکتورها"><button type="button" className="btn" disabled={Number(page) <= 1} onClick={() => setPage(String(Number(page)-1))}>قبلی</button>

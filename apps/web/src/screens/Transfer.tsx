@@ -247,7 +247,7 @@ export function Transfer() {
               <p className="empty">هنوز برگه‌ای ثبت نشده است.</p>
             ) : (
               <div className="scroll-x">
-                <table className="grid">
+                <table className="grid record-grid">
                   <thead>
                     <tr>
                       <th scope="col">شماره</th>
@@ -263,16 +263,16 @@ export function Transfer() {
                   <tbody>
                     {list.map((t) => (
                       <tr key={t.id}>
-                        <td className="num">
+                        <td data-label="شماره" className="num">
                           {t.number ?? <span className="muted">—</span>}
                         </td>
-                        <td className="num">{shortDate(t.occurredAt)}</td>
-                        <td>{t.fromWarehouseName}</td>
-                        <td>{t.toWarehouseName}</td>
-                        <td className="num">{t.lineCount}</td>
-                        <td className="num">{Number(t.totalQty)}</td>
-                        <td><StatusBadge state={t.status === "posted" ? "completed" : t.status === "draft" ? "draft" : "cancelled"} label={TRANSFER_STATUS[t.status] ?? t.status} /></td>
-                        <td>
+                        <td data-label="تاریخ" className="num">{shortDate(t.occurredAt)}</td>
+                        <td data-label="از">{t.fromWarehouseName}</td>
+                        <td data-label="به">{t.toWarehouseName}</td>
+                        <td data-label="اقلام" className="num">{t.lineCount}</td>
+                        <td data-label="تعداد" className="num">{Number(t.totalQty)}</td>
+                        <td data-label="وضعیت"><StatusBadge state={t.status === "posted" ? "completed" : t.status === "draft" ? "draft" : "cancelled"} label={TRANSFER_STATUS[t.status] ?? t.status} /></td>
+                        <td data-label="عملیات">
                           <button
                             type="button"
                             className="btn btn--quiet"
@@ -357,7 +357,7 @@ export function Transfer() {
               <p className="muted" style={{ margin: 0 }}>هنوز قلمی اضافه نشده است.</p>
             ) : (
               <div className="grid-wrap">
-                <table className="grid">
+                <table className="grid record-grid">
                   <caption className="sr-only">اقلام برگه انتقال</caption>
                   <thead>
                     <tr>
@@ -372,12 +372,12 @@ export function Transfer() {
                   <tbody>
                     {sheet.lines.map((l) => (
                       <tr key={l.id}>
-                        <td>
+                        <td data-label="کالا">
                           {l.productName}
                           <span className="muted small"> · {l.color} {l.size}</span>
                         </td>
-                        <td className="num">{l.sku}</td>
-                        <td className="num">
+                        <td data-label="SKU" className="num">{l.sku}</td>
+                        <td data-label="تعداد" className="num">
                           {editable ? (
                             <input
                               type="text"
@@ -401,14 +401,14 @@ export function Transfer() {
                           از لایه‌های انبار مبدأ حساب می‌شود و هر عددی
                           پیش از آن حدس است.
                         */}
-                        <td>
+                        <td data-label="بهای واحد">
                           {l.unitCost === null ? (
                             <span className="muted">—</span>
                           ) : (
                             <span className="num">{toman(parseRial(l.unitCost))}</span>
                           )}
                         </td>
-                        <td>
+                        <td data-label="ارزش">
                           {l.valueDelta === null ? (
                             <span className="muted">—</span>
                           ) : (
@@ -416,7 +416,7 @@ export function Transfer() {
                           )}
                         </td>
                         {editable ? (
-                          <td>
+                          <td data-label="عملیات">
                             <button
                               type="button"
                               className="link"

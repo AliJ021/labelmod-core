@@ -1,9 +1,10 @@
+import { statusNames } from "../lib/invoice-status.ts";
 import { JalaliInput } from "../components/ui/JalaliInput.tsx";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { Field } from "../components/ui/Controls.tsx";
 import { jalaliInputOf, parseJalaliDate } from "../lib/report-filters.ts";
 import { StatusBadge } from "../components/ui/Status.tsx";
-import { formatJalaliDay } from "../lib/format.ts";
+import { channelLabel, formatCount, formatJalaliDay } from "../lib/format.ts";
 import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { Money } from "../components/ui/Money.tsx";
@@ -62,7 +63,6 @@ function shortDate(iso: string): string {
   }
 }
 
-const CHANNEL: Record<string, string> = { pos: "صندوق", web: "سایت", phone: "تلفنی" };
 
 /** «۰۹۱۲ *** ۴۸۲۱» — فهرست شماره را کامل نشان نمی‌دهد (طرح ۱۰)؛ پرونده نشانش می‌دهد. */
 export function maskMobile(mobile: string): string {
@@ -120,8 +120,26 @@ export function Customers() {
     id: string; input: Pick<Parameters<typeof people.updateCustomer>[1], "consentSms" | "consentMarketing">; text: string;
   } | null>(null);
   const [title, setTitle] = useState("all");
-  const load = useCallback((signal: AbortSignal) => people.customers(submitted, { signal }, title, audience), [submitted, title, audience]);
-  const query = useLatestQuery({ key: JSON.stringify([submitted, title, audience]), version: revision, load });
+  const filters = JSON.stringify([submitted, title, audience]);
+  const [position, setPosition] = useState({ filters, page: 1 });
+  const page = position.filters === filters ? position.page : 1;
+  const start = useRef<HTMLDivElement>(null);
+  const load = useCallback((signal: AbortSignal) => people.customers(submitted, { signal }, title, audience, page), [submitted, title, audience, page]);
+  const query = useLatestQuery({ key: JSON.stringify([filters, page]), version: revision, load });
+  function goTo(next: number) {
+    setOpen(null);
+    setPosition({ filters, page: next });
+    start.current?.focus({ preventScroll: true });
+    start.current?.scrollIntoView({ block: "start" });
+  }
+  function pager(where: string) {
+    if (page === 1 && !query.data?.hasMore) return null;
+    return <nav className="customer-pager" aria-label={`صفحه‌بندی مشتریان ${where}`}>
+      <button className="btn" type="button" disabled={busy || page === 1} onClick={() => goTo(page - 1)}>صفحهٔ قبل</button>
+      <span role="status">صفحهٔ {formatCount(page)}</span>
+      <button className="btn" type="button" disabled={busy || !query.data?.hasMore} onClick={() => goTo(page + 1)}>صفحهٔ بعد</button>
+    </nav>;
+  }
   const rows = query.data?.customers ?? [];
   const totals = query.data?.totals ?? null;
   /*
@@ -145,7 +163,11 @@ export function Customers() {
     }
   }
 
-  const search = () => { setError(null); reload(q); };
+  function resetList() {
+    setPosition({ filters, page: 1 });
+    setOpen(null);
+  }
+  const search = () => { resetList(); setError(null); reload(q); };
 
   const create = () =>
     guarded(async () => {
@@ -163,6 +185,7 @@ export function Customers() {
       setCreating(false);
       setMobile("");
       setFullName("");
+      resetList();
       reload(q);
       setOpen(await people.customer(out.id));
     });
@@ -211,7 +234,7 @@ export function Customers() {
           void search();
         }}
       >
-          <label>دریافت پیامک<select value={audience} onChange={e => setAudience(e.target.value)}>
+          <label>دریافت پیامک<select value={audience} onChange={e => { resetList(); setAudience(e.target.value); }}>
             <option value="all">همهٔ مشتریان</option><option value="receipt">رسید خرید روشن</option>
             <option value="marketing">پیشنهادها روشن</option><option value="no_marketing">پیشنهادها خاموش</option>
           </select></label>
@@ -220,11 +243,11 @@ export function Customers() {
           return [{title:"مشتریان",columns:["نام","موبایل","تعداد فاکتور","مانده بدهکار (ریال)","مانده بستانکار (ریال)","دریافت رسید","دریافت پیشنهادها"],
             rows: customers.map(c=>[c.fullName,c.mobile,c.invoiceCount,c.ledgerOwed ?? null,c.ledgerCredit ?? null,c.consentSms ? "دارد":"ندارد",c.consentMarketing ? "دارد":"ندارد"])}];
         }} />
-        <label>عنوان مشتری<select aria-label="عنوان مشتری" value={title} onChange={e => setTitle(e.target.value)}>
+        <label>عنوان مشتری<select aria-label="عنوان مشتری" value={title} onChange={e => { resetList(); setTitle(e.target.value); }}>
           <option value="all">همه</option>{Object.entries({mr:"آقا",ms:"خانم",unknown:"نامشخص"}).map(([v,label]) =>
             <option key={v} value={v}>{label}{query.data?.titleCounts ? ` (${query.data.titleCounts[v]})` : ""}</option>)}
         </select></label>
-        <SearchField label="جست‌وجوی شماره یا نام مشتری" value={q} onChange={setQ} onClear={() => reload("")} />
+        <SearchField label="جست‌وجوی شماره یا نام مشتری" value={q} onChange={setQ} onClear={() => { resetList(); reload(""); }} />
         <button type="submit" className="btn" disabled={busy}>
           جست‌وجو
         </button>
@@ -273,7 +296,9 @@ export function Customers() {
         <SectionHeader id="customers-title" title="مشتریان" description="موبایل یکتاست و در فهرست پوشیده است؛ طلب و اعتبار از سند ثبت‌شدهٔ همین مشتری می‌آیند و با هم جمع نمی‌شوند."
           actions={<button type="button" className={creating ? "btn" : "btn btn--primary"} onClick={() => setCreating((v) => !v)}>
             <Icon name={creating ? "close" : "plus"} size="sm" />{creating ? "انصراف" : "مشتری تازه"}</button>} />
+        <div ref={start} tabIndex={-1} className="customer-start">{pager("بالای فهرست")}</div>
         {query.loading ? <ResultState kind="loading" title="در حال بارگذاری مشتریان…" /> : query.error ? <ResultState kind="error" title={message(query.error)} actionLabel="تلاش دوباره" onAction={() => reload(submitted)} /> : rows.length === 0 ? (
+          page > 1 ? <ResultState title="این صفحه خالی است." actionLabel="بازگشت به صفحهٔ اول" onAction={() => goTo(1)} /> :
           audience !== "all" || title !== "all" ? (
             <ResultState title="مشتری‌ای با این فیلترها پیدا نشد." actionLabel="پاک کردن فیلترها"
               onAction={() => { setAudience("all"); setTitle("all"); }} />
@@ -289,13 +314,14 @@ export function Customers() {
             columns={hideUnposted ? CUSTOMER_COLUMNS.filter((c) => c.key !== "unposted") : CUSTOMER_COLUMNS}
             rowActions={(c) => <button type="button" className="icon-button invoice-icon" aria-label="پرونده" title="پرونده"
               aria-expanded={open?.customer.id === c.id} onClick={() => open?.customer.id === c.id ? setOpen(null) : void openFile(c.id)} disabled={busy}><Icon name="chevron" size="sm" /></button>}
-            {...(totals ? { foot: { label: "جمع", cells: {
+            {...(totals ? { foot: { label: "جمع این صفحه", cells: {
               owed: <Money rial={BigInt(totals.owed)} />,
               credit: <Money rial={BigInt(totals.credit)} />,
               ...(totals.unposted === undefined || hideUnposted ? {} : { unposted: <Money rial={BigInt(totals.unposted)} /> }),
             } } } : {})}
           /></div>
         )}
+        {rows.length > 0 && pager("پایین فهرست")}
       </Solid>
       </div>
       <Note>دریافت از مشتری بابت نسیهٔ قبلی (از خزانه) همان لحظه از «طلب» کم می‌شود و در «وجه دریافتی» داشبورد نیست؛ آن کارت فقط پرداخت‌های روی فاکتور و بازپرداخت مرجوعی را می‌شمارد.</Note>
@@ -799,7 +825,7 @@ function CustomerFile({
           <p className="muted" style={{ margin: 0 }}>هنوز خریدی ثبت نشده است.</p>
         ) : (
           <div className="grid-wrap">
-            <table className="grid">
+            <table className="grid record-grid">
               <thead>
                 <tr>
                   <th scope="col">شماره</th>
@@ -813,12 +839,12 @@ function CustomerFile({
               <tbody>
                 {data.invoices.map((i) => (
                   <tr key={i.id}>
-                    <td className="num">{i.number ?? "—"}</td>
-                    <td className="num">{shortDate(i.occurredAt)}</td>
-                    <td>{CHANNEL[i.channel] ?? i.channel}</td>
-                    <td className="num">{toman(parseRial(i.netAmount))}</td>
-                    <td className="num">{toman(parseRial(i.paidAmount))}</td>
-                    <td>{i.status}</td>
+                    <td data-label="شماره" className="num">{i.number ?? "—"}</td>
+                    <td data-label="تاریخ" className="num">{shortDate(i.occurredAt)}</td>
+                    <td data-label="کانال">{channelLabel(i.channel)}</td>
+                    <td data-label="مبلغ (تومان)" className="num">{toman(parseRial(i.netAmount))}</td>
+                    <td data-label="پرداختی (تومان)" className="num">{toman(parseRial(i.paidAmount))}</td>
+                    <td data-label="وضعیت">{statusNames[i.status] ?? "نامعلوم"}</td>
                   </tr>
                 ))}
               </tbody>

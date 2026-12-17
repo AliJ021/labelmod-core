@@ -378,18 +378,18 @@ export function StockCount() {
         {!pages.ready || (!pages.showEmpty && !list.length) ? null : list.length === 0 ? (
           <p className="empty">هنوز انبارگردانی‌ای ثبت نشده.</p>
         ) : (
-          <div className="scroll-x"><table className="grid">
+          <div className="scroll-x"><table className="grid record-grid">
             <caption className="sr-only">برگه‌های انبارگردانی</caption>
             <thead><tr><th>برگه</th><th>انبار</th><th>اقلام</th><th>نتیجه</th><th>وضعیت</th><th>عملیات</th></tr></thead>
             <tbody>
             {list.map((c) => (
               <Fragment key={c.id}><tr>
-                <td><span className="num">{c.number ?? "پیش‌نویس"}</span><small>{shortDate(c.startedAt)}</small></td>
-                <td>{c.warehouseName}</td>
-                <td>{c.lineCount} قلم</td>
-                <td>{c.status === "posted" ? (c.diffCount === 0 ? "بدون تفاوت" : `${c.diffCount} تفاوت`) : "—"}</td>
-                <td><StatusBadge state={c.status === "posted" ? "completed" : c.status === "draft" ? "draft" : "cancelled"} label={RECEIPT_STATUS[c.status] ?? c.status} /></td>
-                <td>
+                <td data-label="برگه"><span className="num">{c.number ?? "پیش‌نویس"}</span><small>{shortDate(c.startedAt)}</small></td>
+                <td data-label="انبار">{c.warehouseName}</td>
+                <td data-label="اقلام">{c.lineCount} قلم</td>
+                <td data-label="نتیجه">{c.status === "posted" ? (c.diffCount === 0 ? "بدون تفاوت" : `${c.diffCount} تفاوت`) : "—"}</td>
+                <td data-label="وضعیت"><StatusBadge state={c.status === "posted" ? "completed" : c.status === "draft" ? "draft" : "cancelled"} label={RECEIPT_STATUS[c.status] ?? c.status} /></td>
+                <td data-label="عملیات">
                   <button
                     type="button"
                     className="btn btn--quiet"

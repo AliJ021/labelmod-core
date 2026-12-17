@@ -2501,10 +2501,11 @@ function DiscountPanel({
     <Solid className="line-discount stack" style={{ gap: "var(--s-2)" }}>
       <label className="auth-field">
         <span>{cart ? "تخفیف اضافه روی ماندهٔ اقلام" : "نوع تخفیف"}</span><select value={unit} onChange={e => setUnit(e.target.value as typeof unit)}>
-          <option value="auto">خودکار · تا ۱۰۰ درصد، بیشتر به تومان</option>
+          <option value="auto">خودکار</option>
           <option value="percent">درصد</option><option value="amount">مبلغ به تومان</option>
         </select>
       </label>
+      {unit === "auto" && <small className="muted discount-hint">تا ۱۰۰ به درصد و بیشتر از آن به تومان حساب می‌شود.</small>}
       <label className="auth-field">
         <span>تخفیف ({percent ? "درصد" : "تومان"}) — حداکثر <Money rial={gross} size="sm" /></span>
         <AmountInput

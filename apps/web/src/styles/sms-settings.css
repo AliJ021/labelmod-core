@@ -59,3 +59,11 @@
   .sms-nav { grid-template-columns: repeat(6,minmax(0,1fr)); }
   .sms-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
 }
+
+.sms-editor { container-type:inline-size; }
+@container (min-width: 36rem) {
+  .sms-editor fieldset > label:not(:has(textarea)), .sms-editor fieldset > .btn {
+    justify-self:start; inline-size:min(100%, 26rem);
+  }
+  .sms-editor fieldset > .btn { inline-size:fit-content; }
+}

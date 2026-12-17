@@ -658,6 +658,25 @@ describe("پرسنل و مشتری", { skip }, () => {
     assert.equal(unchanged.internal_note, null);
   });
 
+  test("customer paging respects filters and excludes the lookahead row", async () => {
+    const s = await loginAs(supervisor);
+    for (const suffix of ["11", "12", "13"]) {
+      const insert = await app.inject({ method: "POST", url: "/customers", ...s,
+        payload: {mobile: "090000002" + suffix, fullName: "آزمونصفحات " + suffix} });
+      assert.equal(insert.statusCode, 201, insert.body);
+    }
+    const readPage = (page: number) => app.inject({method:"GET", ...s,
+      url: "/customers?q=" + encodeURIComponent("آزمونصفحات") + "&limit=2&page=" + page});
+    const first = (await readPage(1)).json();
+    const last = (await readPage(2)).json();
+    assert.equal(first.hasMore, true);
+    assert.equal(first.customers.length, 2);
+    assert.equal(last.hasMore, false);
+    assert.equal(last.customers.length, 1);
+    assert.equal(new Set([...first.customers, ...last.customers].map(row => row.id)).size, 3);
+    assert.equal((await readPage(0)).statusCode, 400);
+  });
+
   test("شماره تکراری، مشتری دوم نمی‌سازد", async () => {
     // **ادعای مرکزی مشتری.** اگر جدا بود، مشتری‌ای که یک بار آنلاین و
     // یک بار حضوری خرید کند دو حساب داشت و مانده‌اش بین آن دو گم

@@ -143,7 +143,7 @@ function Detail({branchId,r,saved,queue}:Action & {r:Row;queue:Queue}){
         "نتیجهٔ تماس فاکتور "+fa(r.number)+" ثبت شد.");}}>
       <label className="auth-field">نتیجهٔ تماس<select value={outcome} onChange={e=>{set(e.target.value as Outcome);rate(null);}}>
         <option value="">انتخاب کنید</option>{Object.entries(outcomes).map(([key,title])=><option value={key} key={key}>{title}</option>)}</select></label>
-      {follow && <div>تاریخ پیگیری بعدی · پس از امروز<JalaliInput value={date} onValue={choose}/>
+      {follow && <div className="crm-follow-date">تاریخ پیگیری بعدی · پس از امروز<JalaliInput aria-label="تاریخ پیگیری بعدی" value={date} onValue={choose}/>
         {date && (!next||next<=queue.today) && <small role="alert">یک روز بعد از امروز انتخاب کنید.</small>}</div>}
       {data.rate && outcome==="done" && <fieldset><legend>امتیاز مشتری به {r.seller} · اختیاری</legend>
         <div className="crm-tabs">{[1,2,3,4,5].map(n=><button type="button" className="btn" key={n} aria-pressed={score===n}

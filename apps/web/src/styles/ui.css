@@ -525,7 +525,14 @@
 .period-note { margin: 0; font-size: var(--text-sm); color: var(--ink-2); }
 .period-table { display: flex; flex-direction: column; gap: var(--s-2); min-inline-size: 0; }
 .period-subtitle { font-size: var(--text-md); margin: 0; }
-.period-delta { white-space: nowrap; }
+.period-net { display:grid; justify-items:end; gap:var(--s-1); min-inline-size:0; }
+.period-net .cell-sub, .period-delta { white-space:normal; overflow-wrap:anywhere; }
+.period-table .money { max-inline-size:100%; white-space:normal; overflow-wrap:anywhere; }
+.period-table .money-digits { min-inline-size:0; }
+@media (max-width: 640px) {
+  .period-table .ui-table--stack :is(td,th) { min-inline-size:0; white-space:normal; }
+  .period-table .ui-table--stack td::before { max-inline-size:45%; }
+}
 
 /* سفارش‌های سایت — صفحه‌بندی و خلاصهٔ سفارش؛ فقط ویژگی‌های منطقی (RTL). */
 .site-orders-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin-block-start: 14px; }
@@ -599,9 +606,12 @@
 .set-row-name { display: flex; align-items: center; flex: 1 1 100%; gap: var(--s-1); min-inline-size: 0; }
 .set-row-name .set-label { flex: 1 1 auto; }
 
-.attr-picker { display: grid; gap: var(--s-2); min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+.attr-picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-2); min-inline-size: 0; border: 0; padding: 0; margin: 0; }
 .attr-picker legend { padding: 0; margin-block-end: var(--s-2); }
 .attr-picker [aria-pressed="true"] { border-color: var(--accent); }
+.attr-picker :is(.btn, .attr-chip) { min-block-size: var(--touch); max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
+.attr-picker .row { gap: var(--s-2); }
+.attr-picker [aria-pressed=true] { color:var(--accent); background:var(--silk); }
 .attr-chip { display: inline-flex; align-items: center; gap: var(--s-2); padding: 4px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface-solid-2); color: inherit; font: inherit; cursor: pointer; }
 
 .inline-detail-fallback:empty { display: none; }
@@ -651,3 +661,33 @@
   .returns-panel .stack > label.auth-field { max-inline-size: 28rem; }
   .credit-settlement > .btn { align-self: flex-start; }
 }
+
+.journal-editor { container-type:inline-size; }
+.journal-editor summary { cursor:pointer; padding-block:var(--s-2); font-weight:var(--weight-semibold); }
+.journal-editor fieldset {
+  min-inline-size:0; margin:0; padding:0; border:0;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:var(--s-3);
+}
+.journal-editor legend { padding:0; margin-block-end:var(--s-2); }
+.journal-editor nav, .journal-options[open] { display:flex; flex-wrap:wrap; gap:var(--s-2); }
+.journal-options summary { flex-basis:100%; }
+.journal-options label { display:flex; align-items:center; min-block-size:var(--touch); gap:var(--s-2); padding-inline:var(--s-2); }
+.journal-line {
+  display:grid; gap:var(--s-3); align-items:end; grid-template-columns:minmax(0,1fr);
+  padding:var(--s-3); background:var(--surface-solid-2); border:1px solid var(--rule); border-radius:var(--r-md);
+}
+.journal-line .field { min-width:0; }
+@container (min-width: 31rem) {
+  .journal-editor > .stack > .field { max-inline-size:22rem; }
+  .journal-line { grid-template-columns:minmax(0,1fr) minmax(0,1.3fr); }
+  .journal-line > :first-child { grid-column:1/-1; }
+  .journal-editor fieldset > button { justify-self:start; min-inline-size:9rem; }
+  .journal-editor fieldset > .field { max-inline-size:30rem; }
+}
+@container (min-width: 44rem) {
+  .journal-line { grid-template-columns:minmax(0,1.6fr) minmax(7rem,.85fr) minmax(10rem,1fr) auto; }
+  .journal-line > :first-child { grid-column:auto; }
+}
+
+.customer-receipts > label { inline-size:min(100%, 28rem); }
+.customer-receipts > .row { flex-wrap:wrap; }

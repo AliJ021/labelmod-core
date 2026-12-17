@@ -12,6 +12,8 @@
   gap: var(--s-3);
 }
 
+.row.wrap { flex-wrap: wrap; }
+
 .between {
   justify-content: space-between;
 }
