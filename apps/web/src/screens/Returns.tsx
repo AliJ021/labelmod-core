@@ -238,10 +238,10 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
       invoiceId: invoice.id, reasonCode: reason, refundAmount: typedRefund.toString(),
       lines: selectedLines, confirmed: true, ...(fullCancellation && {fullCancellation:true}),
       ...(note.trim() ? { reasonNote: note.trim() } : {}),
-      ...(split ? {splitRefund:split.payload} : method ? { refundMethod: method } : {}),
-      ...(!split && chosen?.requiresRef && refundReference.trim() && {refundReference:refundReference.trim()}),
-      ...(!split && (method === "snappay" || method === "digipay") ? { refundReference: refundReference.trim(), refundPaymentId } : {}),
-      ...((split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawerId ? { shiftId: drawerId } : {}),
+      ...(typedRefund>0n && (split ? {splitRefund:split.payload} : method ? { refundMethod: method } : {})),
+      ...(typedRefund>0n && !split && chosen?.requiresRef && refundReference.trim() && {refundReference:refundReference.trim()}),
+      ...(typedRefund>0n && !split && (method === "snappay" || method === "digipay") && refundReference.trim() && refundPaymentId ? { refundPaymentId } : {}),
+      ...(typedRefund>0n && (split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawerId ? { shiftId: drawerId } : {}),
       ...(destWh ? { warehouseId: destWh } : {}),
     };
     await operation.run("returns", body);
@@ -254,6 +254,10 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
   }
 
   const chosen = methods.find((m) => m.code === method) ?? null;
+  const incompleteRefund=typedRefund!==null && typedRefund>0n && (split ? !split.ready :
+    (receivedMethods.length>0 && (!method || (!receivedMethods.includes(method) && !note.trim()))) ||
+    (method && !chosen) || (chosen?.requiresRef && !refundReference.trim()) ||
+    ((method==="snappay" || method==="digipay") && (!refundPaymentId || !refundReference.trim())));
   const ready = invoice !== null && hasSelection(selection) && reason !== "";
 
   return (
@@ -452,7 +456,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
               />
             </label>
 
-            {split ? split.editor : <><div className="stack" style={{ gap: "var(--s-2)" }}>
+            {typedRefund!==null && typedRefund>0n && (split ? split.editor : <><div className="stack" style={{ gap: "var(--s-2)" }}>
               <span className="muted small">روش بازپرداخت</span>
               {receivedMethods.length > 0 && <span className="small">روش دریافت اولیه‌ · {receivedMethods.map(code => methods.find(m=>m.code===code)?.name ?? code).join("، ")}</span>}
               {methods.map((m) => (
@@ -477,8 +481,8 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
             </div>}
             {chosen?.requiresRef && !["digipay","snappay"].includes(method) && <label className="auth-field">پیگیری بازپرداخت بانکی
               <input value={refundReference} maxLength={200} onChange={e=>setRefundReference(e.target.value)} /></label>}
-            </>}
-            {(split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawers.length > 1 ? (
+            </>)}
+            {typedRefund!==null && typedRefund>0n && (split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawers.length > 1 ? (
               <label className="auth-field">
                 <span>صندوق بازپرداخت</span>
                 <select value={drawerId} onChange={(e) => setDrawerId(e.target.value)} disabled={busy || draft !== null}>
@@ -530,7 +534,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
               </dl> : <p>بازپرداخت: <Money rial={typedRefund} /></p>}
               consequence="فقط اقلام و تعداد انتخاب‌شده به انبار برمی‌گردند و تسویه مالی هم‌زمان ثبت می‌شود."
               confirmLabel={fullCancellation ? "ابطال و تسویهٔ همهٔ اقلام باقی‌مانده" : "اقلام و مبلغ را تأیید می‌کنم؛ ثبت مرجوعی"} pendingLabel="در حال ثبت مرجوعی…"
-              disabled={busy || !!operation.pending || !operation.ready || !ready || (split ? !split.ready : typedRefund !== null && typedRefund > 0n && receivedMethods.length > 0 && (!method || (!receivedMethods.includes(method) && !note.trim()) || (chosen?.requiresRef && !refundReference.trim()))) || typedRefund === null || !account.data || !!account.data.problem || (!split && (method === "snappay" || method === "digipay") && (!refundPaymentId || !refundReference.trim())) || (typedRefund > 0n && (split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawers.length > 1 && drawerId === "")}
+              disabled={busy || !!operation.pending || !operation.ready || !ready || !!incompleteRefund || typedRefund === null || !account.data || !!account.data.problem || (typedRefund > 0n && (split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawers.length > 1 && drawerId === "")}
               run={submit} verify={operation.verify} onDone={() => undefined} /> : null}
             </div>
           </Solid>

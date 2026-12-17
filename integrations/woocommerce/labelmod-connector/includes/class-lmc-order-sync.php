@@ -229,8 +229,9 @@ class LMC_Order_Sync
             return;
         }
         // A scheduled retry must honour the same authorization as a manual request.
-        if ($order->get_payment_method() === 'lmc_credit' || ($payload['paymentMethod'] ?? '') === 'store_credit') {
-            if ($order->get_payment_method() !== 'lmc_credit' || ($payload['paymentMethod'] ?? '') !== 'store_credit'
+        $checkout = $order->get_meta('_lmc_checkout_hold');
+        if (is_array($checkout) || $order->get_payment_method() === 'lmc_credit' || ($payload['paymentMethod'] ?? '') === 'store_credit') {
+            if ((!is_array($checkout) && $order->get_payment_method() !== 'lmc_credit') || ($payload['paymentMethod'] ?? '') !== 'store_credit'
                 || self::build_payload($order) !== $payload) {
                 self::fail($order, new WP_Error('lmc_credit_changed', 'سفارش پس از درخواست اعتبار تغییر کرده است. وضعیت فاکتور حسابداری را بررسی کنید.'), false);
                 return;
@@ -332,7 +333,7 @@ class LMC_Order_Sync
         // که ما فرستادیم. اگر با جمع ووکامرس یکی نباشد، یعنی جایی
         // گرد کردن یا تبدیل واحد فرق کرده — و آن اختلاف تا وقتی روی
         // سفارش نوشته نشود، ماه‌ها بعد در مغایرت‌گیری پیدا می‌شود.
-        $sent     = self::to_rial($order->get_total());
+        $sent     = (int) ($payload['paidAmount'] ?? self::to_rial($order->get_total()));
         $recorded = isset($res['payableAmount']) ? (string) $res['payableAmount'] : '';
         if ($recorded !== '' && $recorded !== (string) $sent) {
             $order->add_order_note(sprintf(
@@ -532,13 +533,27 @@ class LMC_Order_Sync
             );
         }
 
+        $checkout = $order->get_meta('_lmc_checkout_hold');
+        $applied = 0;
         foreach ($order->get_items('fee') as $fee) {
+            if (is_array($checkout) && $fee->get_meta('_lmc_credit_hold') === $checkout['hold'] && !$applied
+                && self::to_rial($fee->get_total()) === -$checkout['amount'] && self::to_rial($fee->get_total_tax()) === 0) {
+                $applied = $checkout['amount'];
+                continue;
+            }
             if (self::to_rial($fee->get_total()) !== 0 || self::to_rial($fee->get_total_tax()) !== 0) {
                 return new WP_Error('lmc_fee_review', 'این سفارش کارمزد یا تخفیف مستقل دارد. برای تعیین حساب آن به بررسی مالی نیاز است.', ['kind' => LMC_Client::PERMANENT]);
             }
         }
         $shipping = self::to_rial($order->get_shipping_total());
-        $paid     = self::to_rial($order->get_total());
+        $paid     = self::to_rial($order->get_total()) + $applied;
+        if (is_array($checkout) && ($checkout['total'] !== $paid
+            || $checkout['branchId'] !== $branch || $checkout['externalId'] !== (string) $order->get_id()
+            || LMC_Instore::normalize_mobile((string) $order->get_billing_phone()) !== $checkout['mobile']
+            || $order->get_payment_method() !== ($checkout['bank'] ?: 'lmc_credit')
+            || ($checkout['bank'] && (!$applied || !trim((string) $order->get_transaction_id()) || $order->get_meta(self::META_PAID) !== 'yes')))) {
+            return new WP_Error('lmc_credit_mismatch', 'مبلغ، صاحب سفارش یا تأیید پرداخت با اعتبار مطابقت ندارد.');
+        }
 
         $payload = [
             'branchId'       => $branch,
@@ -554,6 +569,10 @@ class LMC_Order_Sync
             'note'           => self::note($order),
         ];
 
+        if (is_array($checkout)) {
+            $payload['paymentMethod'] = 'store_credit';
+            $payload['checkoutHold'] = $checkout['hold'];
+        }
         $mobile = self::mobile($order);
         if ($mobile !== '') {
             $payload['customerMobile'] = $mobile;

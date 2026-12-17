@@ -75,7 +75,7 @@ export function OpenExchanges({branchId,initialId,refresh}:{branchId:string;init
             <span>{formatJalaliMoment(c.openedAt)}</span>
             <span>{c.items.length ? `${c.items.length} امانت`:"منتظر جایگزین"} · {chosen===c.id?"بستن جزئیات":"ادامه"}</span>
           </button>
-          {chosen===c.id && <CasePanel key={c.version} c={c} done={closed=>{
+          {chosen===c.id && <CasePanel key={c.id+":"+c.version} c={c} done={closed=>{
             setVersion(v=>v+1);
             setMessage(closed?`تعویض فاکتور ${c.number} تسویه شد.`:"موجودی به‌روز شد. تعویض همچنان باز است.");
             if(closed){select("");refresh();}
@@ -131,12 +131,12 @@ function CasePanel({c,done}:{c:Pending;done:(closed:boolean)=>void}) {
       <select value={method} onChange={e=>{setMethod(e.target.value);setReference("");}}>
         <option value="cash">نقد</option><option value="card">کارت‌خوان</option><option value="transfer">کارت به کارت</option>
       </select></label>}
-    {needsRef && <label className="auth-field">شماره پیگیری<input maxLength={100} value={reference} onChange={e=>setReference(e.target.value)}/></label>}
+    {needsRef && <label className="auth-field">شماره پیگیری<input required dir="ltr" maxLength={100} value={reference} onChange={e=>setReference(e.target.value)}/></label>}
     {picked && <p role="status">ابتدا تحویل امانی را ثبت یا انتخاب را لغو کنید.</p>}
     <ExchangeAction primary trigger={c.items.length?"تسویه و قطعی کردن فروش":"بازپرداخت کامل و بستن تعویض"}
       disabled={!!picked || (needsRef && !reference.trim())}
       summary={`فاکتور ${c.number} · ${c.customer} · ${label} ${tomanExact(absolute)} تومان`}
-      consequence={c.items.length?"امانت‌های نزد مشتری فروش قطعی می‌شوند. فقط اختلاف مبلغ را ثبت کنید.":"تمام اعتبار این برگشت به مشتری نقدی پرداخت می‌شود."}
+      consequence={c.items.length?"امانت‌های نزد مشتری فروش قطعی می‌شوند. فقط اختلاف مبلغ را ثبت کنید.":"تمام مبلغ برگشت با روش انتخاب‌شده به مشتری پرداخت می‌شود."}
       confirm={delta<0n?"مبلغ را پس دادم؛ ثبت تسویه":delta>0n?"مبلغ را گرفتم؛ ثبت تسویه":"تأیید تسویه بدون وجه"}
       body={{...base,action:"close",difference:String(delta),method:delta!==0n?method:"cash",...(needsRef && {reference:reference.trim()})}}
       onDone={()=>done(true)}/>

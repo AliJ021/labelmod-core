@@ -12,6 +12,7 @@ const Dashboard = lazy(() => import("./screens/Dashboard.tsx").then(m => ({ defa
 import { Login, LockScreen, ReauthPanel } from "./screens/Login.tsx";
 const Pos = lazy(() => import("./screens/Pos.tsx").then(m => ({ default: m.Pos })));
 const Catalog = lazy(() => import("./screens/Catalog.tsx").then(m => ({ default: m.Catalog })));
+const Crm = lazy(() => import("./screens/Crm.tsx").then(m => ({ default: m.Crm })));
 const Customers = lazy(() => import("./screens/Customers.tsx").then(m => ({ default: m.Customers })));
 const Reports = lazy(() => import("./screens/Reports.tsx").then(m => ({ default: m.Reports })));
 const Treasury = lazy(() => import("./screens/Treasury.tsx").then(m => ({ default: m.Treasury })));
@@ -356,6 +357,8 @@ export function App() {
             <Treasury access={access} />
           ) : zone === "reports" ? (
             <Reports />
+          ) : zone === "crm" ? (
+            <Crm />
           ) : zone === "customers" ? (
             <Customers />
           ) : zone === "personnel" ? (

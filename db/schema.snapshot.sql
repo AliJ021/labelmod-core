@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict XhElOu6rcwwG7FwKtn0PUI6Ge4gHEoYDS8Jn6pEKJUbpMopxvFHfTiieUXnbGNu
+\restrict FpPxF5paEQGejOQZpyoegC4Cse4jSPNqwiJ3oLMcbaSDxD4XF4gZB9fQtyGbAtD
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -14845,6 +14845,43 @@ CREATE VIEW sales.credit_balance AS
 
 
 --
+-- Name: crm_call; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.crm_call (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    invoice_id uuid NOT NULL,
+    attempt integer NOT NULL,
+    agent_id uuid NOT NULL,
+    seller_id uuid NOT NULL,
+    called_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    outcome text NOT NULL,
+    note text NOT NULL,
+    score integer,
+    next_day date,
+    CONSTRAINT crm_call_attempt_check CHECK ((attempt > 0)),
+    CONSTRAINT crm_call_check CHECK (((score IS NULL) OR (((score >= 1) AND (score <= 5)) AND (outcome = 'done'::text)))),
+    CONSTRAINT crm_call_check1 CHECK (((outcome = ANY (ARRAY['retry'::text, 'issue'::text])) = (next_day IS NOT NULL))),
+    CONSTRAINT crm_call_note_check CHECK ((length(note) <= 1500)),
+    CONSTRAINT crm_call_outcome_check CHECK ((outcome = ANY (ARRAY['done'::text, 'retry'::text, 'issue'::text, 'declined'::text, 'wrong'::text])))
+);
+
+
+--
+-- Name: crm_policy; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.crm_policy (
+    branch_id uuid NOT NULL,
+    delay_days integer NOT NULL,
+    agent_id uuid,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT crm_policy_delay_days_check CHECK (((delay_days >= 0) AND (delay_days <= 365)))
+);
+
+
+--
 -- Name: customer_branch; Type: TABLE; Schema: sales; Owner: -
 --
 
@@ -15279,10 +15316,11 @@ CREATE TABLE sales.web_credit_use (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     cancelled_at timestamp with time zone,
     invoice_id uuid,
+    checkout boolean DEFAULT false NOT NULL,
+    CONSTRAINT web_credit_remainder CHECK (((checkout AND (transfer_ref IS NULL)) OR ((NOT checkout) AND (((amount)::numeric = (total)::numeric) OR (length(TRIM(BOTH FROM COALESCE(transfer_ref, ''::text))) > 0))))),
     CONSTRAINT web_credit_use_amount_check CHECK (((amount)::numeric > (0)::numeric)),
     CONSTRAINT web_credit_use_check CHECK (((total)::numeric >= (amount)::numeric)),
     CONSTRAINT web_credit_use_check1 CHECK (((cancelled_at IS NULL) OR (invoice_id IS NULL))),
-    CONSTRAINT web_credit_use_check2 CHECK ((((amount)::numeric = (total)::numeric) OR (length(TRIM(BOTH FROM COALESCE(transfer_ref, ''::text))) > 0))),
     CONSTRAINT web_credit_use_external_id_check CHECK ((external_id ~ '^[1-9][0-9]{0,18}$'::text))
 );
 
@@ -16610,6 +16648,30 @@ ALTER TABLE ONLY sales.checkout_hold
 
 
 --
+-- Name: crm_call crm_call_invoice_id_attempt_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_invoice_id_attempt_key UNIQUE (invoice_id, attempt);
+
+
+--
+-- Name: crm_call crm_call_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: crm_policy crm_policy_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_policy
+    ADD CONSTRAINT crm_policy_pkey PRIMARY KEY (branch_id);
+
+
+--
 -- Name: customer_branch customer_branch_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -17626,6 +17688,13 @@ CREATE UNIQUE INDEX supplier_tafsili_no_idx ON purchasing.supplier USING btree (
 --
 
 CREATE INDEX checkout_due ON sales.checkout_hold USING btree (expires_at) WHERE ((state = 'active'::text) AND (expires_at IS NOT NULL));
+
+
+--
+-- Name: crm_seller_month; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX crm_seller_month ON sales.crm_call USING btree (called_at, seller_id) WHERE (score IS NOT NULL);
 
 
 --
@@ -19933,6 +20002,54 @@ ALTER TABLE ONLY sales.checkout_hold
 
 
 --
+-- Name: crm_call crm_call_agent_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: crm_call crm_call_invoice_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES sales.invoice(id);
+
+
+--
+-- Name: crm_call crm_call_seller_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_seller_id_fkey FOREIGN KEY (seller_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: crm_policy crm_policy_agent_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_policy
+    ADD CONSTRAINT crm_policy_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: crm_policy crm_policy_branch_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_policy
+    ADD CONSTRAINT crm_policy_branch_id_fkey FOREIGN KEY (branch_id) REFERENCES platform.branch(id);
+
+
+--
+-- Name: crm_policy crm_policy_updated_by_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_policy
+    ADD CONSTRAINT crm_policy_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES identity.app_user(id);
+
+
+--
 -- Name: customer_branch customer_branch_branch_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -21304,4 +21421,4 @@ REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict XhElOu6rcwwG7FwKtn0PUI6Ge4gHEoYDS8Jn6pEKJUbpMopxvFHfTiieUXnbGNu
+\unrestrict FpPxF5paEQGejOQZpyoegC4Cse4jSPNqwiJ3oLMcbaSDxD4XF4gZB9fQtyGbAtD

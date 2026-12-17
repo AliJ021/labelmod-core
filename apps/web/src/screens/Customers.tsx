@@ -579,12 +579,12 @@ function CustomerCredit({customer}:{customer:Awaited<ReturnType<typeof people.cu
   return <section className="stack">
     <strong>اعتبار قابل خرج · {toman(parseRial(data?.available??customer.spendableCredit??"0"))} تومان</strong>
     {customer.canReserve && <button className="btn" type="button" disabled={busy} onClick={()=>void send({action:"list"})}>
-      {data?"تازه‌سازی اعتبار":"استفاده برای سفارش سایت"}</button>}
+      {data?"تازه‌سازی اعتبار":"پیگیری رزروهای دستی قبلی"}</button>}
     {error && <p role="alert">{error}</p>}
     {data && <div className="stack" onChange={()=>verify(false)}>
       {data.holds.map(h=><div key={h.id}>رزرو سفارش {h.externalId} · {toman(parseRial(h.amount))} تومان
         <button className="btn" type="button" disabled={busy} onClick={()=>void send({action:"cancel",reservationId:h.id,branchId:h.branchId})}>آزاد کردن رزرو</button></div>)}
-      <p>مخصوص سفارش «اعتبار فروشگاه» در وضعیت «در انتظار بررسی». بعد از رزرو، در پیشخوان ووکامرس از بخش اعمال سفارش، «تسویه با اعتبار لیبل مد» را اجرا کنید.</p>
+      <p>سفارش‌های جدید در سایت خودکار تسویه می‌شوند. فقط برای سفارش‌های دستی قدیمی در وضعیت «در انتظار بررسی» اقدام کنید. بعد از رزرو، در پیشخوان ووکامرس از بخش اعمال سفارش، «تسویه با اعتبار لیبل مد» را اجرا کنید.</p>
       <label className="auth-field">شعبه<select value={branch} onChange={e=>setBranch(e.target.value)}>
         <option value="">انتخاب شعبه</option>{data.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
       <label className="auth-field">شناسه سفارش ووکامرس<input inputMode="numeric" value={order}

@@ -71,6 +71,7 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
       ]);
       const received = refundSources.receivedMethods ?? [];
       setOriginalMethods(received);
+      setCollectReference("");
       setRefundMethod(received.length===1 ? received[0]! : received.length ? "" : "cash");
       setRefundPaymentId(refundSources.payments.length===1 ? refundSources.payments[0]!.id : "");
       setRefundReference("");
@@ -143,10 +144,10 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
       </dl>
       <p>{currentQuote.policy === "debt_first" ? "سیاست مدیر: ابتدا کاهش بدهی قبلی، سپس تسویه جایگزین." : "سیاست مدیر: بدهی قبلی حفظ می‌شود؛ فقط اختلاف قیمت تسویه می‌شود."}</p>
       {hasCollection ? <>
-        <label className="auth-field">روش دریافت اختلاف<select value={collectMethod} disabled={locked} onChange={e => setCollectMethod(e.target.value)}>
+        <label className="auth-field">روش دریافت اختلاف<select value={collectMethod} disabled={locked} onChange={e => {setCollectMethod(e.target.value);setCollectReference("");}}>
           {collectionMethods.map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
         </select></label>
-        <label className="auth-field">پیگیری دریافت تأییدشده<input value={collectReference} disabled={locked} onChange={e => setCollectReference(e.target.value)} /></label>
+        {collectionMethods.some(m=>m.code===collectMethod && m.requiresRef) && <label className="auth-field">پیگیری دریافت تأییدشده<input required dir="ltr" maxLength={200} value={collectReference} disabled={locked} onChange={e => setCollectReference(e.target.value)} /></label>}
       </> : null}
       {hasRefund ? split ? split.editor : <>
         <label className="auth-field">روش بازپرداخت اختلاف<select value={refundMethod} disabled={locked} onChange={e => { setRefundMethod(e.target.value); setRefundPaymentId(""); setRefundReference(""); }}>
@@ -155,12 +156,12 @@ export function ExchangePanel({ invoice, lines, reasonCode, reasonNote, returnWa
           {[...new Set(sources.map(s => s.methodCode ?? "snappay"))].map(code => <option key={code} value={code}>{code === "digipay" ? "دیجی‌پی" : "اسنپ‌پی"} — برگشت تأییدشده</option>)}
         </select></label>
         {originalMethods.length>0 && <p className="small">دریافت اولیه · {originalMethods.map(code=>methods.find(m=>m.code===code)?.name ?? code).join("، ")}</p>}
-        {methods.some(m=>m.code===refundMethod && m.requiresRef) && !providerRefund && <label className="auth-field">پیگیری برگشت بانکی<input value={refundReference} disabled={locked} onChange={e=>setRefundReference(e.target.value)} /></label>}
+        {methods.some(m=>m.code===refundMethod && m.requiresRef) && !providerRefund && <label className="auth-field">پیگیری برگشت بانکی<input required dir="ltr" maxLength={200} value={refundReference} disabled={locked} onChange={e=>setRefundReference(e.target.value)} /></label>}
         {providerRefund ? <>
           <label className="auth-field">پرداخت اصلی<select value={refundPaymentId} disabled={locked} onChange={e => setRefundPaymentId(e.target.value)}>
             <option value="">انتخاب کنید</option>{sources.filter(s => (s.methodCode ?? "snappay") === refundMethod).map(s => <option key={s.id} value={s.id}>{s.reference}</option>)}
           </select></label>
-          <label className="auth-field">پیگیری برگشت تأییدشده<input value={refundReference} disabled={locked} onChange={e => setRefundReference(e.target.value)} /></label>
+          <label className="auth-field">پیگیری برگشت تأییدشده<input required dir="ltr" maxLength={200} value={refundReference} disabled={locked} onChange={e => setRefundReference(e.target.value)} /></label>
         </> : null}
       </> : null}
       <SafeAction trigger="۲. بررسی نهایی تعویض" title="تأیید نهایی تعویض" triggerVariant="primary" disabled={locked || !!missingCollectRef || (hasRefund &&

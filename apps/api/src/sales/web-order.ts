@@ -60,6 +60,7 @@ export interface WebOrderInput {
   shippingAmount: bigint;
   /** روش پرداخت از فهرست `treasury.payment_method`. */
   paymentMethod: string;
+  checkoutHold?: string;
   paymentRef?: string | undefined;
   /** مبلغی که درگاه واقعاً گرفته. */
   paidAmount: bigint;
@@ -206,6 +207,13 @@ export class WebOrderService {
       'lock', ${input.codDelivered ?? false})`.execute(trx);
 
     mark?.("stocklock");
+    // Serialize the non-credit path with checkout reservation, even when the phone changed.
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`checkout:${input.externalId}`},0))`.execute(trx);
+    if(!input.checkoutHold){
+      const pending=await sql`SELECT 1 FROM sales.web_credit_use WHERE checkout AND external_id=${input.externalId}
+        AND cancelled_at IS NULL AND invoice_id IS NULL`.execute(trx);
+      if(pending.rows.length)throw new InvoiceError("credit_checkout_pending","ابتدا وضعیت اعتبار این سفارش را مشخص کنید.",409);
+    }
 
     // `null` از `resolveCustomer` یعنی «تلفن بی‌معنا بود» و با «تلفن
     // نفرستاد» یک‌طور رفتار می‌شود: فروش ناشناس، نه مشتریِ مشترک.
@@ -277,14 +285,20 @@ export class WebOrderService {
       const use=await sql<{amount:string;transfer_ref:string|null}>`UPDATE sales.web_credit_use SET invoice_id=${invoiceId}::uuid
         WHERE customer_id=${customerId??null}::uuid AND external_id=${input.externalId} AND branch_id=${input.branchId}::uuid
           AND total=${String(input.paidAmount)} AND cancelled_at IS NULL AND invoice_id IS NULL
+          AND ((NOT checkout AND ${input.checkoutHold??null}::uuid IS NULL) OR
+            (checkout AND id=${input.checkoutHold??null}::uuid AND actor_id=${input.actorId}::uuid))
           RETURNING amount::text,transfer_ref`.execute(trx);
       const auth=use.rows[0];
       if(!auth) throw new InvoiceError("credit_not_authorized","شماره سفارش، مشتری و مبلغ را در پروندهٔ مشتری تأیید کنید.",409);
       const amount=BigInt(auth.amount);
       await this.#invoices.addPaymentIn(trx,{invoiceId,methodCode:"points",amount,actorId:input.actorId,
         clientEventId:`woo-credit:${input.externalId}`});
-      if(input.paidAmount>amount) await this.#invoices.addPaymentIn(trx,{invoiceId,methodCode:"transfer",
-        amount:input.paidAmount-amount,refNo:auth.transfer_ref!,actorId:input.actorId,clientEventId:`woo:${input.externalId}`});
+      if(input.paidAmount>amount){
+        const ref=input.checkoutHold?input.paymentRef:auth.transfer_ref;
+        if(!ref?.trim())throw new InvoiceError("credit_gateway_reference","شناسه پرداخت باقی مبلغ دریافت نشده است.",422);
+        await this.#invoices.addPaymentIn(trx,{invoiceId,methodCode:input.checkoutHold?"gateway":"transfer",
+          amount:input.paidAmount-amount,refNo:ref,actorId:input.actorId,clientEventId:`woo:${input.externalId}`});
+      }
     }else if (input.paidAmount > 0n) {
       await this.#invoices.addPaymentIn(trx, {
         invoiceId,

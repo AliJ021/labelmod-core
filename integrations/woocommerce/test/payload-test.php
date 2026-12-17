@@ -870,6 +870,7 @@ assert_eq('مبلغ بی‌شکل صفر می‌شود', LMC_Instore::to_site_am
 
 echo "\n";
 require __DIR__ . '/helpers/stock-run-case.php';
+require __DIR__ . '/helpers/checkout-case.php';
 
 if ($failed > 0) {
     printf("✗ %d ادعا شکست خورد (%d پاس)\n", $failed, $passed);

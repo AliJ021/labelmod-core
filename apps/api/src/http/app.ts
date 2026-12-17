@@ -27,6 +27,7 @@ import { registerProductRoutes } from "./product-routes.ts";
 import { registerTreasuryRoutes } from "./treasury-routes.ts";
 import { registerReportRoutes } from "./report-routes.ts";
 import { registerTransferRoutes } from "./transfer-routes.ts";
+import { registerCrm } from "./crm-routes.ts";
 import { registerPeopleRoutes } from "./people-routes.ts";
 import { TwoFactorService } from "../auth/two-factor.ts";
 import { WebauthnService } from "../auth/webauthn.ts";
@@ -459,6 +460,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     db: deps.db,
     transfers: new TransferService(deps.db),
   });
+  registerCrm(app,deps.db);
   registerPeopleRoutes(app, {
     db: deps.db,
     users: new UserService(deps.db),

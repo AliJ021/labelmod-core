@@ -369,6 +369,15 @@ test("pending exchange remains accessible after the original is returned",async(
   });
   await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("transfer");
   await expect(refund).toBeDisabled();
+  await page.getByLabel("شماره پیگیری").fill("   ");
+  await expect(refund).toBeDisabled();
+  await page.getByLabel("شماره پیگیری").fill("123");
+  await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("cash");
+  await expect(page.getByLabel("شماره پیگیری")).toHaveCount(0);
+  await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("card");
+  await expect(page.getByLabel("شماره پیگیری")).toHaveValue("");
+  await expect(refund).toBeDisabled();
+  await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("transfer");
   await page.getByLabel("شماره پیگیری").fill("128119");
   await refund.click();
   await page.getByRole("button",{name:"مبلغ را پس دادم؛ ثبت تسویه"}).click();

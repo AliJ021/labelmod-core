@@ -67,6 +67,16 @@ function wp_safe_remote_request($url, $args) {
     $GLOBALS['stock_requests'] = ($GLOBALS['stock_requests'] ?? 0) + 1;
     $GLOBALS['stock_http_calls'][] = [$url, $args['method']];
     if (str_contains($url, '/web/connection')) { throw new RuntimeException('Unexpected preflight'); }
+    if (str_contains($url, '/web/store-credit')) {
+        $request = json_decode($args['body'], true);
+        $GLOBALS['credit_requests'][] = $request;
+        if ($request['action'] === 'reserve' && !empty($GLOBALS['lost_response'])) {
+            $GLOBALS['lost_response'] = false;
+            return ['code'=>503,'body'=>'{}'];
+        }
+        return ['body'=>json_encode(['available'=>$GLOBALS['available'], 'hold'=>'hold-1','released'=>true,
+            'amount'=>$request['amount'] ?? '0'])];
+    }
     if (str_contains($url, '/web/credit-orders')) { return ['body' => json_encode(['invoiceId' => 'credit-id', 'number' => 'CR-1'])]; }
     if (!empty($GLOBALS['missing_discount_route']) && str_contains($url, '/web/discounted-orders')) { return ['code' => 404, 'body' => '{}']; }
     if (str_contains($url, '/web/discounted-orders')) { return ['body' => json_encode(['invoiceId' => 'free-invoice', 'number' => 'TEST-1', 'payableAmount' => '0'])]; }

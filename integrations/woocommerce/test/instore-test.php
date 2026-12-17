@@ -127,4 +127,25 @@ check('new checkpoint pair used', LMC_Client::$queries[1]['sinceId'], 'two');
 $options[LMC_Instore::CHECKPOINT] = ['since' => 'old-branch-end', 'id' => 'old-id', 'branch' => 'different'];
 LMC_Instore::run();
 check('late writer from old branch cannot skip new branch feed', isset(LMC_Client::$queries[2]['since']), false);
+function get_current_user_id(){return 42;}
+function get_user_meta($id,$key,$single){return $GLOBALS['user_meta'][$key]??'';}
+function get_posts($q){ $GLOBALS['query']=$q; return [(object)['ID'=>90,'post_type'=>LMC_Instore::POST_TYPE,'post_status'=>'publish'],
+    (object)['ID'=>91,'post_type'=>LMC_Instore::POST_TYPE,'post_status'=>'publish']]; }
+function absint($value){return abs((int)$value);}
+function esc_html($s){return htmlspecialchars($s,ENT_QUOTES);}
+function rendered(){ob_start(); LMC_Instore::render_account_page();return ob_get_clean();}
+$meta[90]=['_lmc_mobile'=>'09120000000','_lmc_number'=>'TEST-123','_lmc_occurred_at'=>'2026-09-22T20:15:00Z',
+  '_lmc_lines'=>[['name'=>'جکت <script>','color'=>'مشکی','size'=>'L','qty'=>'1','netAmount'=>'1000001']], '_lmc_payable_amount'=>'1000001'];
+$meta[91]=['_lmc_mobile'=>'09129999999','_lmc_number'=>'OTHER'];
+$user_meta=['billing_phone'=>'09129999999','_lmsa_mobile'=>'+989120000000'];
+check('unverified account gets no receipts',str_contains(rendered(),'TEST-123'),false);
+$user_meta['_lmsa_mobile_verified']='2026-10-12 00:01:02';
+$html=rendered();
+check('account is scoped to verified number',$query['meta_query'][0]['value'],'09120000000');
+check('verified user sees own invoice',str_contains($html,'TEST-123'),true);
+check('no foreign receipt',str_contains($html,'OTHER'),false);
+check('no secondary link',str_contains($html,'labelmod_receipts'),false);
+check('names escaped',str_contains($html,'&lt;script&gt;'),true);
+check('exact toman display',str_contains($html,'۱۰۰٬۰۰۰٫۱ تومان'),true);
+check('variant details',str_contains($html,'<bdi>مشکی</bdi> · <bdi>L</bdi> · <bdi>۱ عدد</bdi>'),true);
 echo "$seen assertions passed\n";

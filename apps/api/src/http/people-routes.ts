@@ -383,7 +383,7 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: PeopleRouteDeps
         if(!belongs.rows.length) throw new ScopeError("مشتری در این شعبه ثبت نشده است.");
         if(body.action==="cancel"){
           const result=await sql`UPDATE sales.web_credit_use SET cancelled_at=now()
-            WHERE id=${body.reservationId}::uuid AND customer_id=${id}::uuid AND branch_id=${body.branchId}::uuid
+            WHERE NOT checkout AND id=${body.reservationId}::uuid AND customer_id=${id}::uuid AND branch_id=${body.branchId}::uuid
               AND cancelled_at IS NULL AND invoice_id IS NULL RETURNING id`.execute(trx);
           if(!result.rows.length) throw new CustomerError("credit_used","رزرو قبلاً بسته شده است.",409);
         }else{
@@ -405,7 +405,7 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: PeopleRouteDeps
         AND id IN (SELECT branch_id FROM sales.customer_branch WHERE customer_id=${id}::uuid)
         AND (${branches==="all"} OR id=ANY(${branches==="all"?[]:branches}::uuid[])) ORDER BY name`.execute(trx);
       const holds=await sql`SELECT id,branch_id AS "branchId",external_id AS "externalId",amount::text FROM sales.web_credit_use
-        WHERE customer_id=${id}::uuid AND branch_id=ANY(${places.rows.map(b=>b.id)}::uuid[]) AND invoice_id IS NULL AND cancelled_at IS NULL`.execute(trx);
+        WHERE NOT checkout AND customer_id=${id}::uuid AND branch_id=ANY(${places.rows.map(b=>b.id)}::uuid[]) AND invoice_id IS NULL AND cancelled_at IS NULL`.execute(trx);
       const balance=await sql<{amount:string}>`SELECT coalesce(sales.spendable_credit(${id}::uuid,NULL,${branches==="all"?null:branches}::uuid[]),0)::text amount`.execute(trx);
       return {branches:places.rows,holds:holds.rows,available:balance.rows[0]!.amount};
     });

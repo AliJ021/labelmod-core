@@ -293,6 +293,46 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     assert.deepEqual(await visible(),[false,403]);
   });
 
+  test("CRM scopes contacts, retries and monthly ratings to authorized humans",async()=>{
+    const manager=await loginAs(admin), agent=await loginAs(cashier);
+    const sale=await soldInvoice({who:supervisor,withCustomer:true,qty:"1",paid:"1000000"});
+    const call=(payload:Record<string,unknown>,auth=manager)=>app.inject({method:"POST",url:"/crm",...auth,payload:{branchId:BRANCH,...payload}});
+    const grant=async(allowed:boolean)=>{
+      const result=await app.inject({method:"PUT",url:"/permission-rules/cashier/crm.followup",...manager,
+        payload:{allowed,maxAmount:null,maxPercent:null,needsApprovalFrom:null,reason:"آزمون مجوز تماس پس از فروش"}});
+      assert.equal(result.statusCode,200,result.body);
+    };
+    const detail={action:"detail",invoiceId:sale.invoiceId};
+    assert.equal((await call(detail,agent)).statusCode,403);
+    try {
+      await grant(true);
+      const policy={action:"policy",delay:0,agent:ids.cashier};
+      assert.equal((await call(policy,agent)).statusCode,403);
+      const set=await call(policy);assert.equal(set.statusCode,200,set.body);
+      const list={action:"list",view:"today",channel:"all",search:"",offset:0};
+      const queue=await call(list,agent);
+      assert.equal(queue.statusCode,200,queue.body);
+      assert.ok(queue.json().rows.some((r:{id:string})=>r.id===sale.invoiceId));
+      assert.equal((await call({...detail,branchId:randomUUID()},agent)).statusCode,403);
+      const read=await call(detail,agent);
+      assert.equal(read.statusCode,200,read.body);
+      assert.ok(read.json().mobile && read.json().products.length===1);
+      const follow={...detail,action:"call",version:0,note:"پیگیری",score:null,outcome:"retry",next:queue.json().today};
+      assert.equal((await call(follow,agent)).statusCode,422);
+      const retry=await call({...follow,next:"2099-01-01"},agent);assert.equal(retry.statusCode,200,retry.body);
+      const done={...follow,next:null,version:1,outcome:"done",score:5};
+      const pair=await Promise.all([call(done,agent),call(done,agent)]);
+      assert.deepEqual(pair.map(r=>r.statusCode).sort(),[200,409]);
+      const month={action:"month",ago:0};
+      assert.equal((await call(month,agent)).statusCode,403);
+      const report=await call(month);assert.equal(report.statusCode,200,report.body);
+      assert.equal(report.json().scores[0].points,5);
+      assert.equal((await call({...month,ago:1})).json().scores.length,0);
+      assert.equal((await call(detail)).json().history.length,2);
+    } finally {await grant(false);}
+    assert.equal((await call(detail,agent)).statusCode,403);
+  });
+
   test("اعتبار برگشت بدون بازپرداخت بین سایت و صندوق و اینستاگرام مشترک است",async()=>{
     const seller=await loginAs(supervisor),manager=await loginAs(admin);
     const available=async()=> BigInt((await sql<{v:string}>`SELECT sales.spendable_credit(${customerId}::uuid)::text v`.execute(handle.db)).rows[0]!.v);
@@ -371,6 +411,53 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     assert.equal((await manage({...cancel,reservationId:winner.json().holds[0].id})).statusCode,200);
     const excess=await manage({...reserve,externalId:"456790",transferRef:randomUUID(),amount:"1000000"});
     assert.equal(excess.statusCode,409,excess.body);
+    const mobile=`0913${suffix.slice(-7)}`;
+    const site=(payload:Record<string,unknown>)=>app.inject({method:"POST",url:"/web/store-credit",
+      headers:{authorization:`Bearer ${key}`},payload:{mobile,branchId:BRANCH,...payload}});
+    const balance=await site({action:"balance"});
+    assert.equal(balance.statusCode,200,balance.body);
+    assert.equal(balance.json().available,String(start+250000n));
+    assert.equal((await site({action:"balance",mobile:"09120002222"})).json().available,"0");
+    const booking={action:"reserve",externalId:"459000",amount:"250000",total:"1000000"};
+    const r=await site(booking);
+    assert.equal(r.statusCode,200,r.body);
+    assert.equal((await site(booking)).json().hold,r.json().hold);
+    const bypass=await app.inject({method:"POST",url:"/web/orders",headers:{authorization:`Bearer ${key}`},
+      payload:{externalId:booking.externalId,customerMobile:mobile,branchId:BRANCH,warehouseId:STORE_WH,
+        lines:[{sku:`SKU-${suffix}`,qty:"1",unitPrice:"1000000"}],paymentMethod:"gateway",paymentRef:randomUUID(),
+        shippingAmount:"0",paidAmount:"1000000",siteTotals:{tax:"0",total:"1000000"}}});
+    assert.equal(bypass.statusCode,409,bypass.body);
+    assert.match(bypass.body,/credit_checkout_pending/);
+    assert.equal((await site({...booking,externalId:"459001"})).statusCode,409);
+    assert.equal((await site({action:"cancel",externalId:booking.externalId,hold:r.json().hold})).statusCode,200);
+    assert.equal(await available(),start+250000n);
+    const apply=async(externalId:string,amount:string,full:boolean)=>{
+      const held=await site({...booking,externalId,amount});
+      assert.equal(held.statusCode,200,held.body);
+      const send=(hold:string,reference?:string)=>app.inject({method:"POST",url:"/web/credit-orders",
+        headers:{authorization:`Bearer ${key}`},payload:{externalId,customerMobile:mobile,branchId:BRANCH,warehouseId:STORE_WH,
+        lines:[{sku:`SKU-${suffix}`,qty:"1",unitPrice:"1000000"}],paymentMethod:"store_credit",shippingAmount:"0",
+        checkoutHold:hold,paymentRef:reference,paidAmount:"1000000",siteTotals:{tax:"0",total:"1000000"}}});
+      const ref=full?undefined:randomUUID();
+      assert.equal((await send(randomUUID(),ref)).statusCode,409);
+      if(!full)assert.equal((await send(held.json().hold)).statusCode,422);
+      const done=await send(held.json().hold,ref);
+      assert.equal(done.statusCode,201,done.body);
+      assert.equal((await send(held.json().hold,ref)).statusCode,200);
+      assert.equal((await site({action:"cancel",externalId,hold:held.json().hold})).statusCode,409);
+      const payments=(await sql`SELECT method_code,amount::text FROM treasury.payment
+        WHERE invoice_id=${done.json().invoiceId}::uuid ORDER BY method_code`.execute(handle.db)).rows;
+      assert.deepEqual(payments,[...(full?[]:[{method_code:"gateway",amount:"750000"}]),{method_code:"points",amount}]);
+    };
+    await apply("459002","250000",false);
+    assert.equal(await available(),start);
+    const second=await soldInvoice({who:supervisor,withCustomer:true,qty:"1",paid:"1000000"});
+    const again=await app.inject({method:"POST",url:"/returns/commit",...seller,
+      headers:{...seller.headers,"idempotency-key":randomUUID()},payload:{invoiceId:second.invoiceId,confirmed:true,
+        reasonCode:"changed_mind",refundAmount:"0",shiftId:supervisorShift,lines:[{invoiceLineId:second.lineId,qty:"1"}]}});
+    assert.equal(again.statusCode,200,again.body);
+    await apply("459003","1000000",true);
+    assert.equal(await available(),start);
   });
 
   test("برگشت سایز قبلی، انتظار برای رسید سایز آخر، فروش با اختلاف کارت‌خوان",async()=>{

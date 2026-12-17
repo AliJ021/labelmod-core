@@ -79,7 +79,7 @@ const createReturnBody = z.object({
   reasonNote: z.string().max(500).optional(),
   refundAmount: moneyString.default("0"),
   refundMethod: dataCode.optional(),
-  refundReference: z.string().trim().min(1).max(200).optional(),
+  refundReference: z.preprocess(v=>typeof v==="string" && !v.trim()?undefined:v,z.string().trim().min(1).max(200).optional()),
   refundPaymentId: uuid.optional(),
   /**
    * کدام کشو؟ — فقط وقتی **چند** کشو در شعبه باز است.
