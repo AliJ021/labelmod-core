@@ -31,7 +31,7 @@ export function useWarehousePages<T>(source: Source) {
       <input type="search" aria-label="جست‌وجوی اسناد انبار" placeholder="جست‌وجو در همهٔ برگه‌ها…" value={term}
         disabled={disabled} maxLength={80} onChange={e=>{setTerm(e.target.value);change(0);}} />
       {query.error instanceof ApiError && query.error.status===403 ? <div role="alert">اجازهٔ مشاهدهٔ این فهرست را ندارید.</div> : query.error ? <div role="alert">خواندن فهرست ممکن نشد. <button className="btn" type="button" onClick={refresh}>تلاش دوباره</button></div>
-        : <span role="status">{query.loading ? "در حال خواندن…" : total ? formatCount(offset+1)+" تا "+formatCount(offset+list.length)+" از "+formatCount(total)+" برگه" : "برگه‌ای در این صفحه پیدا نشد."}</span>}
+        : (query.loading || total > 0 || term || offset > 0) && <span role="status">{query.loading ? "در حال خواندن…" : total ? formatCount(offset+1)+" تا "+formatCount(offset+list.length)+" از "+formatCount(total)+" برگه" : "برگه‌ای در این صفحه پیدا نشد."}</span>}
       {(offset>0 || total>size) && <nav aria-label="صفحه‌بندی انبار">
         <button type="button" className="btn" disabled={disabled || offset===0} onClick={()=>change(offset-size)}>صفحهٔ قبل</button>
         <button type="button" className="btn" disabled={disabled || offset+size>=total || query.loading} onClick={()=>change(offset+size)}>صفحهٔ بعد</button>

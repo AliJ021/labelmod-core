@@ -176,7 +176,7 @@ export function StockCount() {
         <SectionHeader id="count-title" title="انبارگردانی"
           description="قفسه را بشمارید و عدد را وارد کنید؛ انبارگردانی برای پیدا کردن جایی است که سیستم اشتباه می‌گوید." />
 
-        <div className="stack list-card-body list-card-form" style={{ gap: "var(--s-3)" }}>
+        <div className="stack list-card-body list-card-form count-start" style={{ gap: "var(--s-3)" }}>
           {branches.length > 1 ? (
             <label className="auth-field">
               <span>شعبه</span>

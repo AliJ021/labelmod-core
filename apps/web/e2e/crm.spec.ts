@@ -24,6 +24,10 @@ test("CRM displays all channels and submits a single rated call in place",async(
   await area.locator(".crm-row").first().click();
   await expect(area.getByRole("link")).toHaveAttribute("href","tel:09120000000");
   await expect(area.getByText("کت بلند زمستانی",{exact:false})).toBeVisible();
+  if(page.viewportSize()!.width>=1024){
+    expect((await area.getByLabel("نتیجهٔ تماس").boundingBox())!.width).toBeLessThanOrEqual(400);
+    expect((await area.getByRole("button",{name:"ثبت نتیجهٔ تماس"}).boundingBox())!.width).toBeLessThanOrEqual(240);
+  }
   await area.getByLabel("نتیجهٔ تماس").selectOption("retry");
   await expect(area.getByRole("button",{name:"ثبت نتیجهٔ تماس"})).toBeDisabled();
   await area.getByLabel("نتیجهٔ تماس").selectOption("done");

@@ -1,6 +1,7 @@
 /* چیدمان — همه فاصله‌ها منطقی (inline-start/end)، پس RTL خودبه‌خود درست است. */
 
 .stack {
+  gap: var(--s-3);
   display: flex;
   flex-direction: column;
 }

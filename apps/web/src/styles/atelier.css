@@ -52,7 +52,7 @@
   .invoice-goods li > div:not(:first-child) {display:flex;flex-wrap:wrap;justify-content:space-between;}
 }
 .wh-pages { padding:var(--s-3); border-block:1px solid var(--rule);background:var(--surface-solid-2); }
-.wh-pages input {flex:1 1 14rem; max-inline-size:32rem;}
+.wh-pages input[type="search"] {flex:1 1 14rem; max-inline-size:32rem;}
 .wh-pages input,.draft-quantity input,.quantity-pad input,.rcpt-bulk-sizes .variant-rate input,.spend-credit input {
   min-inline-size:0;max-inline-size:100%;background:var(--surface-solid);color:var(--ink);border:1px solid var(--control-border);
   border-radius:var(--r-sm);min-block-size:44px;font:inherit;padding-inline:var(--s-2);
@@ -122,3 +122,74 @@
 @keyframes light-pass {from{opacity:.65;}to{opacity:1;}}
 @keyframes satin {from{transform:translateX(100%);}to{transform:translateX(-100%);}}
 @keyframes sunrise {from{opacity:0;}to{opacity:.78;}}
+
+/* Document spacing is independent of the width of the navigation rail. */
+main > .excel-export { display: flex; flex-wrap: wrap; margin-block-start: var(--s-4); }
+.invoice-day .pick-chip {
+  padding-inline: var(--s-3);
+  border: var(--border-w) solid var(--rule);
+  border-radius: var(--r-pill);
+  background: var(--surface-solid);
+  color: var(--ink);
+}
+.invoice-day .pick-chip[aria-pressed="true"] { border-color: var(--filament); background: var(--silk); }
+.invoice-day .pick-chip:disabled { opacity: .6; }
+.invoice-detail { gap: var(--s-4); }
+.invoice-detail .invoice-back .icon { transform: scaleX(-1); }
+.invoice-detail h2 { margin: 0; font-size: 1.125rem; }
+.invoice-detail-heading > div { min-inline-size: 0; overflow-wrap: anywhere; }
+.invoice-detail .invoice-back { gap: var(--s-2); }
+.invoice-operations { container: operations / inline-size; }
+.invoice-tools, .invoice-review, .invoice-archive {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s-3);
+}
+.invoice-tools { justify-content: space-between; gap: var(--s-4); }
+.invoice-tools:empty, .invoice-operations:has(> h2 + .invoice-tools:empty:last-child) { display: none; }
+.invoice-tools .invoice-actions { align-self: flex-end; }
+.invoice-actions .btn[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.invoice-review, .invoice-archive { min-inline-size: 0; }
+.invoice-review { flex: 1 1 28rem; max-inline-size: 36rem; }
+.invoice-review > .field, .invoice-archive > .field { flex: 1 1 14rem; min-inline-size: 0; max-inline-size: 26rem; }
+.invoice-review input, .invoice-archive input { inline-size: 100%; }
+.invoice-archive:has(.field) { padding-block-start: var(--s-3); border-block-start: 1px solid var(--rule); }
+@container operations (min-width: 57rem) {
+  .invoice-actions + .invoice-review {
+    padding-inline-start: var(--s-5);
+    border-inline-start: 1px solid var(--rule);
+  }
+}
+@container operations (max-width: 56.999rem) {
+  .invoice-actions + .invoice-review {
+    flex-basis: 100%;
+    max-inline-size: none;
+    padding-block-start: var(--s-3);
+    border-block-start: 1px solid var(--rule);
+    inline-size: 100%;
+  }
+}
+@container operations (max-width: 38rem) {
+  .invoice-tools .invoice-actions, .invoice-review, .invoice-archive { inline-size: 100%; }
+  .invoice-review > .field, .invoice-archive > .field { flex: 1 1 100%; max-inline-size: none; }
+  :is(.invoice-archive, .invoice-review, .invoice-tools .invoice-actions) > .btn { flex: 1 1 auto; }
+}
+@media (min-width: 700px) {
+  .count-start.stack { flex-flow: row wrap; align-items: flex-end; }
+  .count-start.stack > .auth-field { padding: 0; flex: 1 1 14rem; max-inline-size: 24rem; }
+  .count-start.list-card-form > .btn { align-self: flex-end; }
+  .invoice-detail > .solid > .btn, .invoice-operations > .btn, #invoice-exchange > .btn,
+  .returns-panel .solid.stack > .btn { align-self: flex-start; }
+}
+@media (max-width: 600px) {
+  .invoice-detail { gap: var(--s-3); }
+  .invoice-detail > .pad { padding: var(--s-4); }
+  .invoice-filters > .segmented { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); inline-size: 100%; }
+  .invoice-filters .segmented-option span {
+    inline-size: 100%; padding-inline: var(--s-1); justify-content: center;
+    text-align: center; overflow-wrap: anywhere;
+  }
+  .invoice-filters :is(.invoice-channel, .invoice-extra-filters) { flex: 1 1 auto; }
+  .invoice-filters .invoice-channel select,.invoice-extra-filters summary { inline-size: 100%; justify-content: center; }
+}

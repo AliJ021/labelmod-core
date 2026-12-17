@@ -70,6 +70,15 @@ test("invoice totals come from the server for the same filter; drafts are not sa
   await page.goto("/?page=invoices");
   const totals=page.getByRole("region",{name:"جمع فاکتورهای این فیلتر"});
   await expect(totals).toBeVisible();
+  const filters = page.locator(".invoice-filters");
+  const box = (await filters.boundingBox())!;
+  expect((await totals.boundingBox())!.y - box.y - box.height).toBeGreaterThanOrEqual(10);
+  if (page.viewportSize()!.width <= 600) {
+    const chips = await filters.locator(".segmented-option span").evaluateAll(nodes =>
+      nodes.map(el => el.getBoundingClientRect().width));
+    expect(chips.length).toBeGreaterThan(1);
+    expect(Math.max(...chips) - Math.min(...chips)).toBeLessThan(2);
+  }
   // پول از سرور است و تومان نشان داده می‌شود: ۲۹۵٬۷۰۰٬۰۰۰ ریال = ۲۹٬۵۷۰٬۰۰۰ تومان.
   await expect(totals.getByRole("region",{name:"جمع قابل پرداخت"})).toContainText("29٬570٬000");
   await expect(totals.getByRole("region",{name:"مانده"})).toContainText("1٬770٬000");

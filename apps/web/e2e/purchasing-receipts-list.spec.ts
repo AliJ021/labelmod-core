@@ -139,3 +139,17 @@ for (const [tab, endpoint] of [
     }
   });
 }
+
+test("empty inventory count has one explanation and aligned controls",async({page})=>{
+  await page.goto("/?page=purchasing&purchasing.tab=count");
+  await expect(page.getByText("هنوز انبارگردانی‌ای ثبت نشده.")).toBeVisible();
+  await expect(page.locator(".wh-pages [role=status]")).toHaveCount(0);
+  const warehouse = (await page.getByLabel("کدام انبار شمرده می‌شود").boundingBox())!;
+  const start = (await page.getByRole("button",{name:"برگه شمارش تازه"}).boundingBox())!;
+  if (page.viewportSize()!.width >= 1024) {
+    expect(warehouse.width).toBeLessThanOrEqual(400);
+    expect(Math.abs(warehouse.y + warehouse.height - start.y - start.height)).toBeLessThan(3);
+  } else if (page.viewportSize()!.width < 700) {
+    expect(start.y - warehouse.y - warehouse.height).toBeGreaterThanOrEqual(10);
+  }
+});

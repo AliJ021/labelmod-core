@@ -388,17 +388,80 @@ test("pending exchange remains accessible after the original is returned",async(
 
 test("invoice starts exchange with a single eligible line and no write",async({page,api},info)=>{
   fixture(api);
-  const items=[...invoice.lines,{...invoice.lines[0]!,id:"l2",sku:"TEST-XL"}];
-  api.defaults["GET /invoices/i1/overview"]={invoice:{...invoice,lines:items},remaining:"0",received:"2000000",payments:[],
-    variants:[{id:"l1",size:"M",color:"مشکی"}],exchangeLines:[{id:"l1",owner:"i1",qty:"1"}]};
+  const unit = {...invoice.lines[0]!,qty:"1",netAmount:"1000000"};
+  const items=[unit,{...unit,id:"l2",lineNo:2,variationId:"v2",sku:"TEST-XL"}];
+  api.defaults["GET /invoices/i1/overview"]={invoice:{...invoice,lines:items,sellerName:"فروشندهٔ نمونه",createdByName:"صندوق‌دار نمونه"},remaining:"0",received:"2000000",
+    payments:[{id:"p1",amount:"2000000",status:"succeeded",direction:"in",kind:"cash",name:"نقد",settlement_id:null,settled_at:null,fee_amount:"0"}],
+    variants:[{id:"l1",size:"M",color:"مشکی"},{id:"l2",size:"XL",color:"سفید"}],exchangeLines:[{id:"l1",owner:"i1",qty:"1"}]};
   await page.goto("/?page=invoices&invoices.id=i1");
   const action=page.locator(".exchange-line");
   await expect(action).toHaveCount(1);
   await expect(action).toHaveAccessibleName(/TEST-M/);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
-  await page.screenshot({path:info.outputPath("invoice.png")});
+  const mobile = page.viewportSize()!.width < 700;
+  await page.screenshot({path:info.outputPath("invoice.png"),fullPage:!mobile});
+  if (mobile) {
+    await page.locator(".invoice-operations").scrollIntoViewIfNeeded();
+    const hold = page.getByRole("button",{name:"تعلیق برای بررسی"});
+    await expect(hold).toBeInViewport({ratio:1});
+    await expect.poll(() => hold.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2));
+    })).toBe(true);
+    await page.screenshot({path:info.outputPath("invoice-operations.png")});
+  }
   await action.click();
   await expect(page.getByRole("button",{name:"کم کردن پیراهن آزمایشی",exact:true})).toBeEnabled();
   await page.getByRole("button",{name:"بستن فرم",exact:true}).click();
   expect(api.calls.some(c=>c.startsWith("POST /exchanges/")&&!c.startsWith("POST /exchanges/quote"))).toBe(false);
+});
+
+test("invoice layout separates the back link, cards and review controls", async ({page, api}) => {
+  fixture(api);
+  api.defaults["GET /invoices/i1/overview"] = {invoice, payments:[], remaining:"0", received:"2000000"};
+  await page.goto("/?page=invoices&invoices.id=i1");
+  const field = page.getByLabel("دلیل عملیات", {exact:true});
+  await expect(field).toBeVisible();
+  await fontsReady(page);
+  const detail = page.locator(".invoice-detail");
+  // Measure the resting layout, not the header's entrance transform.
+  await detail.locator(".invoice-detail-head").evaluate(async header => {
+    await Promise.allSettled(header.getAnimations().map(animation => animation.finished));
+  });
+  const cards = await detail.locator(":scope > .solid, :scope > .invoice-back").evaluateAll(nodes =>
+    nodes.map(el => { const {top, bottom} = el.getBoundingClientRect(); return {top, bottom}; }));
+  expect(cards.length).toBeGreaterThanOrEqual(5);
+  for (const [i, card] of cards.entries()) {
+    if (i) expect.soft(card.top - cards[i-1]!.bottom, "gap before card " + i).toBeGreaterThanOrEqual(12);
+  }
+  const input = (await field.boundingBox())!;
+  const hold = (await page.getByRole("button",{name:"تعلیق برای بررسی"}).boundingBox())!;
+  const width = (await detail.boundingBox())!.width;
+  if (width >= 700) {
+    expect.soft(input.width).toBeLessThanOrEqual(440);
+    expect.soft(hold.width).toBeLessThanOrEqual(240);
+    expect.soft(Math.abs(input.y - hold.y)).toBeLessThan(5);
+    expect(input.x - hold.x - hold.width).toBeGreaterThanOrEqual(8);
+  } else {
+    expect(hold.y - input.y - input.height).toBeGreaterThanOrEqual(8);
+  }
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test("archiving a draft never borrows or changes the review reason", async ({page,api}) => {
+  api.defaults["GET /invoices/i1/overview"] = {invoice:{...invoice,status:"draft"}, payments:[],canManage:true};
+  await page.goto("/?page=invoices&invoices.id=i1");
+  const hold = page.getByLabel("دلیل عملیات",{exact:true});
+  await hold.fill("بررسی شیفت");
+  const toggle = page.getByRole("button",{name:"حذف از فهرست",exact:true});
+  await toggle.click();
+  const archive = page.getByLabel("دلیل حذف از فهرست");
+  await expect(archive).toHaveValue("");
+  await expect(page.getByRole("button",{name:"تأیید حذف از فهرست"})).toBeDisabled();
+  await archive.fill("تکراری");
+  await expect(hold).toHaveValue("بررسی شیفت");
+  await toggle.click();
+  await toggle.click();
+  await expect(archive).toHaveValue("");
+  expect(api.calls.filter(c=>c.startsWith("POST /invoices/"))).toEqual([]);
 });

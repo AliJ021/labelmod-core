@@ -57,6 +57,13 @@ test.describe("سفارش‌های سایت", () => {
     await expect(row).toContainText("1٬200٬000");
     await expect(row).toContainText("خطا در ارسال به مرکز (2 تلاش)");
     await expect(row).toContainText("تکمیل‌شده");
+    const filters = page.locator(".filter-bar-fields");
+    const search = (await filters.getByRole("searchbox").boundingBox())!;
+    const submit = (await filters.getByRole("button",{name:"جست‌وجو",exact:true}).boundingBox())!;
+    expect(Math.abs(search.y - submit.y)).toBeLessThan(5);
+    const dates = await filters.locator("input.num").evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().width));
+    expect(dates).toHaveLength(2);
+    expect(Math.abs(dates[0]! - dates[1]!)).toBeLessThan(2);
     // دلار ریال نمی‌شود: همان عدد سایت با کد ارز.
     const usd = list(page).getByRole("row").filter({ hasText: "مشتری دلاری" });
     await expect(usd).toContainText("19.99 USD");

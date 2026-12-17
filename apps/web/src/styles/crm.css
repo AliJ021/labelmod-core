@@ -35,3 +35,10 @@
   .crm-row>span:nth-child(2) {grid-column:1/-1;grid-row:2;display:flex;flex-wrap:wrap;justify-content:space-between;font-size:.875rem}
   .crm-detail .crm-tabs button {padding-inline:10px}
 }
+.crm .crm-detail .auth-field { padding: 0; }
+@media (min-width: 681px) {
+  .crm .crm-search { max-inline-size: 60rem; }
+  .crm .auth-field:has(> select), .crm form.crm-detail .auth-field { max-inline-size: 24rem; }
+  .crm .crm-detail .auth-field:has(textarea) { max-inline-size: 44rem; }
+  .crm .crm-detail .btn--primary { align-self: flex-start; }
+}

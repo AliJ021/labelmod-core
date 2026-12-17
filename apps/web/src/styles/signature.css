@@ -636,9 +636,13 @@ form.list-card-form, div.list-card-form { margin-inline: var(--s-4); margin-bloc
 @media (min-width: 768px) { .settings-layout { grid-template-columns: 236px minmax(0, 1fr); } }
 .returns-lookup { display: flex; flex-flow: row wrap; align-items: flex-end; gap: var(--s-3); }
 .returns-lookup > .returns-lookup-kind { flex: 0 1 200px; }
-.returns-lookup > .returns-lookup-no { flex: 1 1 240px; }
+.returns-lookup > .returns-lookup-no { flex: 1 1 240px; max-inline-size: 26rem; }
+.returns-lookup > .auth-field, .list-card-body.filters > .auth-field { padding: 0; }
 .returns-lookup > button[type="submit"] { flex: 0 0 auto; min-inline-size: 140px; }
-@media (max-width: 559.98px) { .returns-lookup > * { flex-basis: 100%; } }
+@media (max-width: 559.98px) {
+  .returns-lookup > :is(.returns-lookup-kind,.returns-lookup-no,button[type="submit"]),
+  .list-card-body.filters > :is(.auth-field,button.btn) { flex-basis: 100%; max-inline-size: none; }
+}
 /* نوار بالای چسبان دسکتاپ نباید مقصد پیمایش یا فوکوس را بپوشاند (کنترلی که زیرش برود، کلیک را به ابزارهای نوار می‌داد). */
 @media (min-width: 900px) { html:has(.workspace) { scroll-padding-block-start: calc(var(--touch) + 24px + var(--s-3)); } }
 

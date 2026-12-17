@@ -566,7 +566,28 @@
 .ops-row dd { margin: 0; }
 .ops-meta { margin: 0; }
 .ops-link { align-self: flex-start; min-block-size: 44px; display: inline-flex; align-items: center; }
-.site-orders-search, .site-orders-goto { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; min-inline-size: 0; }
+.filter-bar:has(.site-orders-search) { container: order-filters / inline-size; }
+.filter-bar-fields:has(> .site-orders-search) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.filter-bar-fields:has(> .site-orders-search) > .field { max-inline-size: none; }
+.site-orders-search {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 6px var(--s-2); grid-column: 1 / -1;
+}
+.site-orders-search .field { display: contents; }
+.site-orders-search :is(.field-label, .field-hint), .site-orders-search + .field { grid-column: 1 / -1; }
+.site-orders-search .btn { grid-column: 2; grid-row: 2; }
+@container order-filters (max-width: 29rem) {
+  .site-orders-search ~ .field:has(.jalali-entry) { grid-column: 1 / -1; }
+}
+@container order-filters (min-width: 55rem) {
+  .filter-bar-fields:has(> .site-orders-search) { grid-template-columns: 1.4fr 1fr 1fr 1.25fr 1.25fr; }
+  .site-orders-search { max-inline-size: 34rem; }
+  .site-orders-search + .field { grid-column: auto; }
+}
+.site-orders-goto { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; min-inline-size: 0; }
 .site-orders-goto input { inline-size: 7ch; }
 .site-order-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; }
 .site-order-h { font-size: var(--text-md); margin-block: 12px 8px; margin-inline: 0; }
@@ -624,3 +645,9 @@
 .deposit-form { min-inline-size: 0; margin: 0; border: 0; padding: 0; max-inline-size: 36rem; }
 .deposit-form legend { font-weight: 700; margin-block-end: var(--s-3); }
 .deposit-form input[type="checkbox"] { inline-size: 1.25rem; block-size: 1.25rem; flex: none; }
+
+@media (min-width: 700px) {
+  .credit-settlement > label:not(.row),
+  .returns-panel .stack > label.auth-field { max-inline-size: 28rem; }
+  .credit-settlement > .btn { align-self: flex-start; }
+}

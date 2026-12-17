@@ -352,6 +352,7 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
   const refundKeys = useRef(new ActionKeys());
   const [refundOpen, setRefundOpen] = useState(false);
   const [archive, setArchive] = useState(false);
+  const [archiveReason, setArchiveReason] = useState("");
   const editingLock = useRef(false);
   const pendingPick = useRef<{variationId:string; key:string} | null>(null);
   async function change(fn: () => Promise<unknown>) {
@@ -384,10 +385,13 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
       pendingPick.current = null;
     });
   }
-  return <section className="invoice-detail stack"><button className="btn invoice-back" type="button" onClick={onBack}>بازگشت به فاکتورها</button>
+  return <section className="invoice-detail stack">
+    <button className="btn invoice-back" type="button" onClick={onBack}>
+      <Icon name="chevron" size="sm" />بازگشت به فاکتورها
+    </button>
     {q.loading ? <ResultState kind="loading" title="در حال دریافت جزئیات…" /> : q.error ? <ResultState kind="error" title={errorMessage(q.error)} /> : inv && <>
       <header className="solid pad invoice-detail-head">
-        <div className="invoice-detail-heading"><div><h1>فاکتور {inv.number ?? "پیش‌نویس"}</h1>
+        <div className="invoice-detail-heading"><div><h1>فاکتور <bdi>{inv.number ?? "پیش‌نویس"}</bdi></h1>
           <span className="muted">{date(inv.occurredAt)} · {channelLabel(inv.channel)}</span></div>
           <StatusBadge state={statusTone[state] ?? "unknown"} label={statusNames[state] ?? state} /></div>
         <dl className="invoice-detail-totals">
@@ -452,33 +456,35 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
         })}
       </ul>
       </section>
-      <section className="solid pad stack"><h2>عملیات فاکتور</h2>
+      <section className="solid pad stack invoice-operations"><h2>عملیات فاکتور</h2>
       {issue && <p role="alert">{issue}</p>}
       {inv.reviewReason && <p role="status">{waiting ? "منتظر تصمیم مدیر" : "در انتظار بررسی"} · <bdi style={{overflowWrap:"anywhere"}}>{inv.reviewReason}</bdi></p>}
       {waiting && <p className="muted">{canAct
         ? "اجازهٔ ادامه، پیش‌نویس را برای صندوق‌دار باز می‌کند. برای لغو یا برگشت وجه، همان گزینه را مستقیم انتخاب کنید."
         : "تا تصمیم مدیر، امکان تغییر یا ادامهٔ این پیش‌نویس وجود ندارد."}</p>}
-      {canAct && ["draft","finalized","paid","partially_returned"].includes(inv.status) && <div className="stack">
-        <Field label="دلیل عملیات"><input value={reason} maxLength={200} onChange={e => setReason(e.target.value)} /></Field>
-        <button className="btn" disabled={pending || !reason.trim()} onClick={() => void review(!inv.reviewReason)}>{waiting ? "اجازهٔ ادامهٔ فروش" : inv.reviewReason ? "رفع تعلیق" : "تعلیق برای بررسی"}</button>
-      </div>}
-      {!q.data?.pendingExchangeId && !inv.reviewReason && (["finalized","paid","partially_returned"].includes(inv.status) || (q.data?.exchangeHistory?.length && inv.lines.length > 0)) ? <div className="invoice-actions">
-        {inv.channel === "web" ? <>
-          <button type="button" className="btn" aria-pressed={documentAction==="edit"} onClick={()=>{setTarget(null);setDocumentAction("edit");}}>تعویض اقلام سایت</button>
-          <a className="btn" href="/?page=returns&returns.tab=web">رسیدگی به درخواست مرجوعی سایت</a>
-        </> : <>
-          <button className="btn" aria-pressed={documentAction==="edit"} onClick={()=>{setTarget(null);setDocumentAction("edit");}}>ویرایش اقلام</button>
-          <button className="btn" aria-pressed={documentAction==="return"} onClick={()=>{setTarget(null);setDocumentAction("return");}}>مرجوعی و بازپرداخت</button>
-          {q.data?.canVoidTogether !== false && <button className="btn" aria-pressed={documentAction==="void"} onClick={()=>{setTarget(null);setDocumentAction("void");}}>ابطال کامل و تسویه</button>}
-        </>}
-      </div> : null}
-      {documentAction && !q.data?.pendingExchangeId && <div id="invoice-exchange" tabIndex={-1}>
+      <div className="invoice-tools">
+        {!q.data?.pendingExchangeId && !inv.reviewReason && (["finalized","paid","partially_returned"].includes(inv.status) || (q.data?.exchangeHistory?.length && inv.lines.length > 0)) ? <div className="invoice-actions">
+          {inv.channel === "web" ? <>
+            <button type="button" className="btn" aria-pressed={documentAction==="edit"} onClick={()=>{setTarget(null);setDocumentAction("edit");}}>تعویض اقلام سایت</button>
+            <a className="btn" href="/?page=returns&returns.tab=web">رسیدگی به درخواست مرجوعی سایت</a>
+          </> : <>
+            <button className="btn" aria-pressed={documentAction==="edit"} onClick={()=>{setTarget(null);setDocumentAction("edit");}}>ویرایش اقلام</button>
+            <button className="btn" aria-pressed={documentAction==="return"} onClick={()=>{setTarget(null);setDocumentAction("return");}}>مرجوعی و بازپرداخت</button>
+            {q.data?.canVoidTogether !== false && <button className="btn btn--danger" aria-pressed={documentAction==="void"} onClick={()=>{setTarget(null);setDocumentAction("void");}}>ابطال کامل و تسویه</button>}
+          </>}
+        </div> : null}
+        {canAct && ["draft","finalized","paid","partially_returned"].includes(inv.status) && <div className="invoice-review">
+          <Field label="دلیل عملیات"><input placeholder={waiting ? "علت تصمیم مدیر" : inv.reviewReason ? "علت رفع تعلیق" : "علت بررسی فاکتور"} value={reason} maxLength={200} onChange={e => setReason(e.target.value)} /></Field>
+          <button className="btn" disabled={pending || !reason.trim()} onClick={() => void review(!inv.reviewReason)}>{waiting ? "اجازهٔ ادامهٔ فروش" : inv.reviewReason ? "رفع تعلیق" : "تعلیق برای بررسی"}</button>
+          {inv.status === "draft" && outstanding.length === 0 && <button className="btn btn--danger" disabled={pending || !reason.trim()} onClick={()=>void change(()=>api.post(`/invoices/${id}/cancel`,{reason:reason.trim(),...managerDecision}))}>لغو پیش‌نویس</button>}
+        </div>}
+      </div>
+      {documentAction && !q.data?.pendingExchangeId && <div id="invoice-exchange" className="stack" tabIndex={-1}>
         <button type="button" className="btn" onClick={()=>{setTarget(null);setDocumentAction(null);}}>بستن فرم</button>
         <Returns key={documentAction+(target?.id??"")} linkedId={target?.owner??id} {...(target?{initialLine:target.id}:{})} action={documentAction} onPosted={()=>{
         setTarget(null); setDocumentAction(null); setRevision(n=>n+1);
       }}/></div>}
 
-      {canAct && inv.status === "draft" && outstanding.length === 0 && <button className="btn" disabled={pending || !reason.trim()} onClick={()=>void change(()=>api.post(`/invoices/${id}/cancel`,{reason:reason.trim(),...managerDecision}))}>لغو پیش‌نویس</button>}
       {canAct && inv.status === "draft" && q.data?.refundMode && outstanding.length > 0 &&
         (refundOpen ? <DraftRefundPanel originalOnly={q.data.refundMode==="original"} payments={outstanding} busy={pending} onCancel={()=>setRefundOpen(false)}
           onConfirm={(why,reference,payout)=>void change(async()=>{
@@ -487,11 +493,11 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
             await refundKeys.current.run(JSON.stringify(body),key=>pos.refundDraft(id,body,key));
             setRefundOpen(false);
           })}/> : <button className="btn" onClick={()=>setRefundOpen(true)}>برگشت وجه و لغو پیش‌نویس</button>)}
-      {!waiting && (q.data?.canManage || (inv.status === "draft" && editable && outstanding.length === 0)) && !q.data?.exchangeHistory?.length && ["draft","cancelled","returned"].includes(inv.status) && <div className="stack">
-        <button className="btn" onClick={()=>setArchive(!archive)}>حذف از فهرست</button>
-        {archive && <><Field label="دلیل حذف از فهرست"><input maxLength={200} value={reason} onChange={e=>setReason(e.target.value)} /></Field>
-          <button className="btn" disabled={pending || !reason.trim()} onClick={()=>void change(async()=>{
-            await api.post(`/invoices/${id}/cancel`,{reason,archive:true}); onBack();
+      {!waiting && (q.data?.canManage || (inv.status === "draft" && editable && outstanding.length === 0)) && !q.data?.exchangeHistory?.length && ["draft","cancelled","returned"].includes(inv.status) && <div className="invoice-archive">
+        <button className="btn" aria-expanded={archive} disabled={pending} onClick={()=>{setArchiveReason("");setArchive(!archive);}}>حذف از فهرست</button>
+        {archive && <><Field label="دلیل حذف از فهرست"><input maxLength={200} value={archiveReason} onChange={e=>setArchiveReason(e.target.value)} /></Field>
+          <button className="btn btn--danger" disabled={pending || !archiveReason.trim()} onClick={()=>void change(async()=>{
+            await api.post(`/invoices/${id}/cancel`,{reason:archiveReason.trim(),archive:true}); onBack();
           })}>تأیید حذف از فهرست</button></>}
       </div>}
       </section><section className="solid pad stack">
