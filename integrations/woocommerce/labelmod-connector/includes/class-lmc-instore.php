@@ -62,6 +62,13 @@ class LMC_Instore
 
     public static function init(): void
     {
+        add_action('wp_enqueue_scripts', [__CLASS__, 'styles']);
+        add_action('template_redirect', static function () {
+            if (is_account_page() || is_checkout() || is_cart()) {
+                nocache_headers();
+                if (!defined('DONOTCACHEPAGE')) { define('DONOTCACHEPAGE', true); }
+            }
+        });
         add_action('init', [__CLASS__, 'register_post_type']);
         add_action('init', [__CLASS__, 'register_endpoint']);
         add_action(LMC_INSTORE_EVENT, [__CLASS__, 'run']);
@@ -483,15 +490,83 @@ class LMC_Instore
         return $out;
     }
 
-    /** صفحه «خریدهای حضوری» در حساب کاربری. */
+    /** Only the account verified by LMSA owns the receipts. Billing fields are editable. */
+    public static function verified_mobile(): string
+    {
+        $id = get_current_user_id();
+        if (!$id || !get_user_meta($id, '_lmsa_mobile_verified', true)) {
+            return '';
+        }
+        return self::normalize_mobile((string) get_user_meta($id, '_lmsa_mobile', true));
+    }
+
+    private static function digits(string $text): string
+    {
+        return strtr($text, ['0'=>'۰','1'=>'۱','2'=>'۲','3'=>'۳','4'=>'۴','5'=>'۵','6'=>'۶','7'=>'۷','8'=>'۸','9'=>'۹']);
+    }
+
+    /** Format integer rials without rounding a receipt down to whole tomans. */
+    private static function price(string $rial): string
+    {
+        if (!preg_match('/^\d{1,18}$/D', $rial)) { return '—'; }
+        $r = (int) $rial;
+        $amount = number_format(intdiv($r, 10)) . ($r % 10 ? '.' . ($r % 10) : '');
+        return self::digits(strtr($amount, [','=>'٬','.'=>'٫'])) . ' تومان';
+    }
+
+    /** Load styles only for the account endpoint. */
+    public static function styles(): void
+    {
+        if (function_exists('is_account_page') && is_account_page()) {
+            wp_enqueue_style('lmc-receipts', plugins_url('receipts.css', __FILE__), [], LMC_VERSION);
+        }
+    }
+
+    /** Show synced receipts directly, newest first. An account created by import is not proof of ownership. */
     public static function render_account_page(): void
     {
-        if (!get_current_user_id()) {
+        $mobile = self::verified_mobile();
+        if (!$mobile) {
+            echo '<p role="status">برای نمایش خریدهای حضوری، با شمارهٔ موبایل تأییدشدهٔ خود وارد حساب شوید.</p>';
             return;
         }
-        // The billing phone in a WordPress profile is editable. The portal verifies possession.
-        echo '<p><a class="button" href="' . esc_url(add_query_arg('labelmod_receipts', '1', home_url('/'))) . '">'
-            . esc_html__('مشاهدهٔ خریدها با تأیید موبایل', 'labelmod-connector') . '</a></p>';
+        $page = max(1, min(10000, absint($_GET['lmc_page'] ?? 1)));
+        $receipts = get_posts([
+            'post_type' => self::POST_TYPE, 'post_status' => 'publish',
+            'numberposts' => 11, 'offset' => ($page - 1) * 10,
+            'meta_key' => '_lmc_occurred_at', 'orderby' => ['meta_value' => 'DESC','ID'=>'DESC'],
+            'meta_query' => [['key' => self::META_MOBILE, 'value' => $mobile]],
+        ]);
+        echo '<section class="lmc-receipts" dir="rtl"><h2>خریدهای حضوری من</h2>';
+        $shown = 0;
+        foreach (array_slice($receipts, 0, 10) as $post) {
+            $id = $post->ID;
+            if ($post->post_type !== self::POST_TYPE || $post->post_status !== 'publish'
+                || get_post_meta($id, self::META_MOBILE, true) !== $mobile) { continue; }
+            $lines = self::clean_lines(get_post_meta($id, '_lmc_lines', true));
+            $channel = get_post_meta($id, '_lmc_channel', true) === 'instagram' ? 'اینستاگرام' : 'حضوری';
+            $total = self::price((string) get_post_meta($id, '_lmc_payable_amount', true));
+            echo '<details' . ($shown++ === 0 ? ' open' : '') . '><summary><span><small>' . esc_html($channel)
+                . ' · ' . esc_html(self::digits(self::purchase_date($id))) . '</small>فاکتور <bdi>'
+                . esc_html((string) get_post_meta($id, '_lmc_number', true)) . '</bdi></span><strong>'
+                . esc_html($total) . '</strong></summary><ul>';
+            foreach ($lines as $l) {
+                $parts = array_filter([$l['color'], $l['size'], self::digits($l['qty']) . ' عدد'], 'strlen');
+                $detail = implode(' · ', array_map(static function ($part) {
+                    return '<bdi>' . esc_html($part) . '</bdi>';
+                }, $parts));
+                echo '<li><span><bdi>' . esc_html($l['name'] ?: $l['sku']) . '</bdi><small>'
+                    . $detail . '</small></span><bdi>' . esc_html(self::price($l['netAmount'])) . '</bdi></li>';
+            }
+            echo '</ul></details>';
+        }
+        if (!$shown) { echo '<p>هنوز خرید حضوری برای این شماره در این صفحه ثبت نشده است.</p>'; }
+        foreach ([$page-1 => 'خریدهای جدیدتر', $page+1 => 'خریدهای قدیمی‌تر'] as $target => $label) {
+            if ($target < 1 || ($target > $page && count($receipts) < 11)) { continue; }
+            echo '<a href="' . esc_url(add_query_arg('lmc_page', $target, wc_get_account_endpoint_url(self::ENDPOINT))) . '">'
+                . esc_html($label) . '</a>';
+        }
+        echo '</section>';
     }
 
     /** تاریخ خرید از سرور؛ تاریخ واردسازی هرگز جای تاریخ نامعلوم جا زده نمی‌شود. */

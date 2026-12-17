@@ -23,7 +23,7 @@ export function CustomerReceipts({ branches, onDone }: { branches:Branch[]; onDo
   const [customer, setCustomer] = useState<{id:string; name:string} | null>(null);
   const load = useCallback((signal:AbortSignal) => people.customers(search,{signal}),[search]);
   const q = useLatestQuery({key:search, load, enabled:!customer && search.trim().length>=2, delay:250});
-  return <section className="stack">
+  return <section className="stack customer-receipts">
     {branches.length>1 && <label>شعبه<select value={branch} onChange={e=>setBranch(e.target.value)}>
       {branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>}
     {customer ? <>

@@ -811,7 +811,9 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
    * دروازه‌های سبد را دارد: `sale.create`، دامنهٔ شعبه و مالکیت پیش‌نویس.
    * سقف اعتبار، مانده و یادداشت داخلی عمداً بیرون نمی‌روند.
    */
-  app.get("/invoices/:id/customer", async (req) => {
+  app.get("/invoices/:id/customer", async (req,reply) => {
+    reply.header("Cache-Control","private, no-store");
+    const {checkout}=z.object({checkout:z.literal("1").optional()}).parse(req.query);
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);
     await requireSaleFor(s, id);
@@ -819,10 +821,14 @@ export function registerSalesRoutes(app: FastifyInstance, deps: SalesRouteDeps):
     const row = await db
       .selectFrom("sales.invoice as i")
       .leftJoin("sales.customer as c", "c.id", "i.customer_id")
-      .select(["c.id as id", "c.full_name as fullName", "c.mobile_normalized as mobile", "c.status as status"])
+      .select(["c.id as id", "c.full_name as fullName", "c.mobile_normalized as mobile", "c.status as status", sql<string|null>`CASE WHEN ${checkout==="1" && !("apiClientId" in s)} AND i.status='draft'
+          AND i.created_by=${s.userId}::uuid AND i.channel IN ('pos','instagram')
+          THEN least(coalesce(sales.spendable_credit(c.id,NULL,ARRAY[i.branch_id]),0),
+            greatest(0,i.net_amount+i.tax_amount+i.shipping_amount-coalesce((SELECT sum(CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END)
+              FROM treasury.payment p WHERE p.invoice_id=i.id AND p.status IN ('succeeded','settled','reconciled')),0)))::text END`.as("spendableCredit")])
       .where("i.id", "=", id)
       .executeTakeFirst();
-    return { customer: row?.id ? { id: row.id, fullName: row.fullName, mobile: row.mobile, status: row.status } : null };
+    return { customer: row?.id ? { id: row.id, fullName: row.fullName, mobile: row.mobile, status: row.status, ...(row.spendableCredit!==null && {spendableCredit:row.spendableCredit}) } : null };
   });
 
   /**

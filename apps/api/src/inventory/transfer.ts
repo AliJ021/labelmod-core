@@ -122,18 +122,19 @@ export class TransferService {
    * `stock_movement`)، پس SQL خام. ثبت‌کردن یک نما در تایپ‌ها یعنی
    * روزی کسی وسوسه شود رویش بنویسد.
    */
-  async list(branchIds: string[] | "all", limit = 50): Promise<Array<Omit<Transfer, "lines">>> {
+  async list(branchIds: string[] | "all", limit = 50, offset = 0, search = ""): Promise<Array<Omit<Transfer, "lines">>> {
     // فهرست تهی یعنی «هیچ شعبه‌ای»، نه «همه». حذف شرط، برگه شعبه
     // دیگر را لو می‌داد.
     if (branchIds !== "all" && branchIds.length === 0) return [];
 
-    const rows = await sql<HeadRow>`
-      SELECT * FROM inventory.transfer_summary
+    const rows = await sql<HeadRow & {match_count:number}>`
+      SELECT *, count(*) over()::int AS match_count FROM inventory.transfer_summary
        WHERE ${branchIds === "all" ? sql`true` : sql`branch_id = ANY(${branchIds}::uuid[])`}
-       ORDER BY occurred_at DESC
-       LIMIT ${limit}
+         AND strpos(lower(concat_ws(' ',number,from_warehouse_name,to_warehouse_name,note)), lower(${search})) > 0
+       ORDER BY occurred_at DESC, id DESC
+       LIMIT ${limit} OFFSET ${offset}
     `.execute(this.#db);
-    return rows.rows.map(toHead);
+    return rows.rows.map(row => ({...toHead(row),matchCount:row.match_count}));
   }
 
   async byId(id: string): Promise<Transfer | null> {

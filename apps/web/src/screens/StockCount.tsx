@@ -1,3 +1,4 @@
+import { useWarehousePages } from "./WarehousePages.tsx";
 import { Fragment } from "react";
 import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 /**
@@ -57,7 +58,8 @@ export function StockCount() {
   const [branchId, setBranchId] = useState("");
   const [warehouseId, setWarehouseId] = useState("");
 
-  const [list, setList] = useState<StockCountSummary[]>([]);
+  const pages = useWarehousePages<StockCountSummary>("stock-counts");
+  const {list,refresh:refreshList} = pages;
   const [sheet, setSheet] = useState<Sheet | null>(null);
 
   const [barcode, setBarcode] = useState("");
@@ -82,7 +84,6 @@ export function StockCount() {
           setBranchId(first.id);
           setWarehouseId(first.warehouses[0]?.id ?? "");
         }
-        setList(await stockCounts.list());
       } catch (err) {
         setError(message(err));
       }
@@ -102,7 +103,6 @@ export function StockCount() {
     }
   }
 
-  const refreshList = async () => setList(await stockCounts.list());
 
   const start = () =>
     guarded(async () => {
@@ -112,7 +112,7 @@ export function StockCount() {
         stockCounts.create(body, { idempotencyKey: key }),
       );
       setSheet(fresh);
-      await refreshList();
+      refreshList();
     });
 
   const open = (id: string) =>
@@ -154,14 +154,14 @@ export function StockCount() {
           ? `برگه ${posted.number ?? ""} ثبت شد — هیچ تفاوتی نبود.`
           : `برگه ${posted.number ?? ""} ثبت شد — ${diffs} قلم تفاوت داشت.`,
       );
-      await refreshList();
+      refreshList();
     });
 
   const cancel = () =>
     guarded(async () => {
       if (!sheet) return;
       setSheet(await stockCounts.cancel(sheet.id));
-      await refreshList();
+      refreshList();
     });
 
   const netValue = (sheet?.lines ?? []).reduce(
@@ -176,7 +176,7 @@ export function StockCount() {
         <SectionHeader id="count-title" title="انبارگردانی"
           description="قفسه را بشمارید و عدد را وارد کنید؛ انبارگردانی برای پیدا کردن جایی است که سیستم اشتباه می‌گوید." />
 
-        <div className="stack list-card-body list-card-form" style={{ gap: "var(--s-3)" }}>
+        <div className="stack list-card-body list-card-form count-start" style={{ gap: "var(--s-3)" }}>
           {branches.length > 1 ? (
             <label className="auth-field">
               <span>شعبه</span>
@@ -374,21 +374,22 @@ export function StockCount() {
 
       <Solid as="section" className="list-card" aria-labelledby="count-recent">
         <SectionHeader id="count-recent" title="برگه‌های اخیر" />
-        {list.length === 0 ? (
+        {pages.controls(busy,()=>setSheet(null))}
+        {!pages.ready || (!pages.showEmpty && !list.length) ? null : list.length === 0 ? (
           <p className="empty">هنوز انبارگردانی‌ای ثبت نشده.</p>
         ) : (
-          <div className="scroll-x"><table className="grid">
+          <div className="scroll-x"><table className="grid record-grid">
             <caption className="sr-only">برگه‌های انبارگردانی</caption>
             <thead><tr><th>برگه</th><th>انبار</th><th>اقلام</th><th>نتیجه</th><th>وضعیت</th><th>عملیات</th></tr></thead>
             <tbody>
             {list.map((c) => (
               <Fragment key={c.id}><tr>
-                <td><span className="num">{c.number ?? "پیش‌نویس"}</span><small>{shortDate(c.startedAt)}</small></td>
-                <td>{c.warehouseName}</td>
-                <td>{c.lineCount} قلم</td>
-                <td>{c.status === "posted" ? (c.diffCount === 0 ? "بدون تفاوت" : `${c.diffCount} تفاوت`) : "—"}</td>
-                <td><StatusBadge state={c.status === "posted" ? "completed" : c.status === "draft" ? "draft" : "cancelled"} label={RECEIPT_STATUS[c.status] ?? c.status} /></td>
-                <td>
+                <td data-label="برگه"><span className="num">{c.number ?? "پیش‌نویس"}</span><small>{shortDate(c.startedAt)}</small></td>
+                <td data-label="انبار">{c.warehouseName}</td>
+                <td data-label="اقلام">{c.lineCount} قلم</td>
+                <td data-label="نتیجه">{c.status === "posted" ? (c.diffCount === 0 ? "بدون تفاوت" : `${c.diffCount} تفاوت`) : "—"}</td>
+                <td data-label="وضعیت"><StatusBadge state={c.status === "posted" ? "completed" : c.status === "draft" ? "draft" : "cancelled"} label={RECEIPT_STATUS[c.status] ?? c.status} /></td>
+                <td data-label="عملیات">
                   <button
                     type="button"
                     className="btn btn--quiet"

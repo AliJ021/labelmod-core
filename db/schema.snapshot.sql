@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict YPGWnUzS21u2oYVfj94ZSAg4G7JzVQWkRTo6aC9X2h2uS3GJCwLk6Jbq83CJITS
+\restrict FpPxF5paEQGejOQZpyoegC4Cse4jSPNqwiJ3oLMcbaSDxD4XF4gZB9fQtyGbAtD
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -6944,7 +6944,7 @@ CREATE FUNCTION sales.daily_received_split(p_branch uuid, p_date date DEFAULT pl
       LEFT JOIN sales.invoice i     ON i.id = p.invoice_id
       LEFT JOIN sales.sale_return r ON r.id = p.return_id
       LEFT JOIN sales.invoice ri    ON ri.id = r.invoice_id
-     WHERE p.status IN ('succeeded', 'settled', 'reconciled')
+     WHERE p.method_code<>'points' AND p.status IN ('succeeded', 'settled', 'reconciled')
        AND coalesce(i.branch_id, r.branch_id) = p_branch
        AND platform.business_date(p.occurred_at) = p_date
   )
@@ -7114,7 +7114,7 @@ CREATE FUNCTION sales.dashboard_events(p_branch uuid, p_from date, p_to date) RE
     LEFT JOIN sales.invoice i ON i.id=coalesce(p.invoice_id,r.invoice_id)
     LEFT JOIN sales.exchange e ON e.replacement_invoice_id=i.id
     LEFT JOIN sales.invoice root ON root.id=sales.report_root(coalesce(e.receipt_root_id,e.original_invoice_id))
-   WHERE p.status IN ('succeeded','settled','reconciled')
+   WHERE p.method_code<>'points' AND p.status IN ('succeeded','settled','reconciled')
      AND coalesce(CASE WHEN p.invoice_id IS NOT NULL THEN i.branch_id END,r.branch_id)=p_branch
      AND p.occurred_at >= platform.business_day_start(p_from)
      AND p.occurred_at < platform.business_day_start(p_to+1);
@@ -7159,7 +7159,7 @@ BEGIN
     JOIN treasury.payment_method m ON m.code = p.method_code
     LEFT JOIN sales.invoice i     ON i.id = p.invoice_id
     LEFT JOIN sales.sale_return r ON r.id = p.return_id
-   WHERE p.status IN ('succeeded', 'settled', 'reconciled')
+   WHERE p.method_code<>'points' AND p.status IN ('succeeded', 'settled', 'reconciled')
      AND (p_branch IS NULL OR coalesce(i.branch_id, r.branch_id) = p_branch)
      AND p.occurred_at >= v_start AND p.occurred_at < v_end
      AND platform.business_date(p.occurred_at) BETWEEN p_from AND p_to
@@ -7311,14 +7311,25 @@ BEGIN
  SELECT * INTO r FROM sales.sale_return WHERE id=NEW.return_id;
  SELECT * INTO i FROM sales.invoice WHERE id=NEW.replacement_invoice_id;
  SELECT * INTO o FROM sales.invoice WHERE id=NEW.original_invoice_id;
- IF r.status<>'posted' OR r.invoice_id<>NEW.original_invoice_id OR r.kind<>'exchange'
+ IF r.status<>'posted' OR r.invoice_id<>NEW.original_invoice_id
  OR i.status NOT IN ('finalized','paid','partially_returned','returned')
  OR i.payable_amount<>NEW.replacement_value OR r.net_amount+r.tax_amount<>NEW.returned_value
- OR r.refund_amount<>NEW.refund_amount OR r.receivable_applied<>NEW.debt_applied
- OR r.credit_applied<>0 OR i.paid_amount<>NEW.collect_amount
+ OR r.receivable_applied<>NEW.debt_applied
+ OR i.paid_amount<>NEW.collect_amount
  OR i.branch_id<>o.branch_id OR i.customer_id IS DISTINCT FROM o.customer_id
  OR EXISTS(SELECT 1 FROM inventory.warehouse WHERE id=i.warehouse_id AND kind IN ('defective','in_transit'))
  THEN RAISE EXCEPTION 'تعویض ناقص یا تسویه ناسازگار است'; END IF;
+ IF EXISTS (SELECT FROM sales.open_exchange c WHERE c.return_id=r.id) THEN
+   IF NOT EXISTS (SELECT FROM sales.open_exchange c
+     JOIN ledger.journal_entry j ON j.id=c.adjustment_id AND j.ref_id=c.id AND j.ref_type='exchange_close'
+     LEFT JOIN treasury.payment p ON p.id=c.refund_id AND p.return_id=r.id AND p.direction='out' AND p.status='succeeded'
+     WHERE c.return_id=r.id AND c.root_id=NEW.receipt_root_id AND c.closed_at IS NOT NULL
+       AND r.refund_amount=0 AND r.credit_applied=NEW.returned_value AND NEW.debt_applied=0
+       AND coalesce(p.amount,0)=NEW.refund_amount)
+   THEN RAISE EXCEPTION 'تسویهٔ تعویض باز ناقص است'; END IF;
+ ELSIF r.kind<>'exchange' OR r.credit_applied<>0 OR r.refund_amount<>NEW.refund_amount THEN
+   RAISE EXCEPTION 'تعویض ناقص یا تسویه ناسازگار است';
+ END IF;
  PERFORM platform.audit('exchange.post','exchange',NEW.id::text,to_jsonb(NEW),NEW.actor_id);
  RETURN NULL;
 END $$;
@@ -7411,7 +7422,7 @@ CREATE FUNCTION sales.exchanged_receipt_totals(p_root uuid) RETURNS TABLE(payabl
     sum(i.shipping_amount-r.shipping)
   FROM sales.receipt_members(p_root) member JOIN sales.invoice i ON i.id=member.id
   CROSS JOIN LATERAL (SELECT coalesce(sum(net_amount+tax_amount+shipping_amount),0) AS value,
-    coalesce(sum(receivable_applied),0) AS debt,coalesce(sum(refund_amount),0) AS refunds,
+    coalesce(sum(receivable_applied),0) AS debt,coalesce(sum(refund_amount+coalesce((SELECT p.amount FROM sales.open_exchange c JOIN treasury.payment p ON p.id=c.refund_id WHERE c.return_id=sales.sale_return.id),0)),0) AS refunds,
     coalesce(sum(shipping_amount),0) AS shipping FROM sales.sale_return WHERE invoice_id=i.id AND status='posted') r
   CROSS JOIN LATERAL (SELECT coalesce(sum(CASE WHEN p.direction='in' THEN p.amount ELSE -p.amount END),0) amount
     FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
@@ -8523,6 +8534,35 @@ END $$;
 
 
 --
+-- Name: move_exchange_loan(uuid, uuid, boolean); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.move_exchange_loan(p_id uuid, p_actor uuid, p_back boolean) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  item sales.exchange_loan%ROWTYPE;
+  c sales.open_exchange%ROWTYPE;
+  src uuid; dst uuid; moved inventory.movement_result;
+BEGIN
+  SELECT * INTO STRICT item FROM sales.exchange_loan WHERE id=p_id FOR UPDATE;
+  SELECT * INTO STRICT c FROM sales.open_exchange WHERE id=item.case_id FOR UPDATE;
+  IF c.closed_at IS NOT NULL OR item.returned_at IS NOT NULL OR
+    (NOT p_back AND EXISTS (SELECT FROM inventory.stock_movement WHERE ref_type='exchange_loan' AND ref_id=p_id))
+    THEN RAISE EXCEPTION 'این تحویل قبلاً تعیین تکلیف شده است'; END IF;
+  src:=CASE WHEN p_back THEN c.custody_id ELSE c.warehouse_id END;
+  dst:=CASE WHEN p_back THEN c.warehouse_id ELSE c.custody_id END;
+  PERFORM inventory.lock_stock(item.variation_id,src);
+  IF NOT EXISTS(SELECT FROM inventory.stock_balance WHERE variation_id=item.variation_id AND warehouse_id=src
+    AND on_hand-reserved>=1) THEN RAISE EXCEPTION 'موجودی آزاد کافی نیست'; END IF;
+  moved:=inventory.apply_movement(item.variation_id,src,-1,'transfer_out','exchange_loan',p_id,p_actor);
+  PERFORM inventory.apply_movement(item.variation_id,dst,1,'transfer_in','exchange_loan',p_id,p_actor,
+    p_unit_cost=>moved.unit_cost,p_value_delta=>-moved.value_delta);
+  IF p_back THEN UPDATE sales.exchange_loan SET returned_at=now() WHERE id=p_id; END IF;
+END $$;
+
+
+--
 -- Name: normalize_mobile(text); Type: FUNCTION; Schema: sales; Owner: -
 --
 
@@ -9321,6 +9361,7 @@ CREATE FUNCTION sales.receipt_members(p_root uuid) RETURNS TABLE(id uuid)
     SET search_path TO 'pg_catalog'
     AS $$
   SELECT p_root WHERE EXISTS (SELECT FROM sales.exchange WHERE receipt_root_id=p_root)
+    OR EXISTS (SELECT FROM sales.open_exchange WHERE root_id=p_root AND closed_at IS NOT NULL)
   UNION ALL SELECT replacement_invoice_id FROM sales.exchange WHERE receipt_root_id=p_root
 $$;
 
@@ -9516,6 +9557,7 @@ CREATE FUNCTION sales.report_events(p_from date, p_to date, p_branch uuid DEFAUL
     FROM sales.invoice i
     LEFT JOIN sales.exchange e ON e.replacement_invoice_id = i.id
     LEFT JOIN sales.sale_return r ON r.id = e.return_id AND r.status = 'posted'
+      AND platform.business_date(r.occurred_at)=platform.business_date(i.occurred_at)
     LEFT JOIN LATERAL (
       SELECT sum(round(l.qty*l.unit_price)-l.net_amount) AS discount
         FROM sales.sale_return_line l WHERE l.return_id=r.id
@@ -9533,7 +9575,8 @@ CREATE FUNCTION sales.report_events(p_from date, p_to date, p_branch uuid DEFAUL
     LEFT JOIN sales.exchange prior ON prior.replacement_invoice_id = i.id
     LEFT JOIN sales.invoice root ON root.id = sales.report_root(coalesce(prior.receipt_root_id, prior.original_invoice_id))
    WHERE r.status = 'posted'
-     AND NOT EXISTS (SELECT FROM sales.exchange e WHERE e.return_id = r.id)
+     AND NOT EXISTS (SELECT FROM sales.exchange e JOIN sales.invoice x ON x.id=e.replacement_invoice_id
+       WHERE e.return_id=r.id AND platform.business_date(x.occurred_at)=platform.business_date(r.occurred_at))
      AND (p_branch IS NULL OR r.branch_id = p_branch)
      AND r.occurred_at >= platform.business_day_start(p_from)
      AND r.occurred_at < platform.business_day_start(p_to + 1);
@@ -10411,6 +10454,34 @@ BEGIN
   NEW.receipt_customer_name := coalesce(NEW.receipt_customer_name,'');
   RETURN NEW;
 END $$;
+
+
+--
+-- Name: spendable_credit(uuid, uuid, uuid[]); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.spendable_credit(p_customer uuid, p_exclude uuid DEFAULT NULL::uuid, p_branches uuid[] DEFAULT NULL::uuid[]) RETURNS numeric
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog'
+    AS $$
+  SELECT greatest(0,
+    (SELECT coalesce(sum(l.credit-l.debit),0) FROM ledger.journal_line l
+      JOIN ledger.journal_entry j ON j.id=l.entry_id AND j.status IN ('confirmed','final')
+      JOIN ledger.posting_rule pr ON pr.account_code=l.account_code AND pr.event_type='sale_shift'
+        AND pr.leg='points_redeem' AND pr.is_active AND pr.side='debit'
+      WHERE l.party_type='customer' AND l.party_id=p_customer AND (p_branches IS NULL OR j.branch_id=ANY(p_branches)))
+    - (SELECT coalesce(sum(r.credit_applied),0) FROM sales.open_exchange c
+        JOIN sales.sale_return r ON r.id=c.return_id JOIN sales.invoice i ON i.id=r.invoice_id
+        WHERE c.closed_at IS NULL AND i.customer_id=p_customer AND (p_branches IS NULL OR i.branch_id=ANY(p_branches)))
+    - (SELECT coalesce(sum(a.amount),0) FROM sales.web_credit_use a
+        WHERE a.customer_id=p_customer AND (p_branches IS NULL OR a.branch_id=ANY(p_branches)) AND a.cancelled_at IS NULL AND a.invoice_id IS NULL)
+    - (SELECT coalesce(sum(p.amount),0) FROM treasury.payment p JOIN sales.invoice i ON i.id=p.invoice_id
+        JOIN treasury.payment_method m ON m.code=p.method_code AND m.kind='points'
+        LEFT JOIN ledger.posting_batch b ON b.id=i.posting_batch_id
+        WHERE i.customer_id=p_customer AND i.status<>'cancelled' AND (p_branches IS NULL OR i.branch_id=ANY(p_branches)) AND b.status IS DISTINCT FROM 'posted'
+          AND p.id IS DISTINCT FROM p_exclude AND p.direction='in' AND p.status IN ('succeeded','settled','reconciled'))
+  ) FROM sales.customer WHERE id=p_customer AND status='active'
+$$;
 
 
 --
@@ -11371,6 +11442,16 @@ BEGIN
   SELECT account_code INTO v_account FROM ledger.posting_rule
    WHERE event_type='sale_shift' AND leg=CASE v_kind WHEN 'points' THEN 'points_redeem' ELSE 'giftcard_redeem' END AND is_active;
   IF v_account IS NULL THEN RAISE EXCEPTION 'حساب پشتوانه اعتبار تعریف نشده است'; END IF;
+  IF v_kind='points' THEN
+    IF inv.channel='web' AND NOT EXISTS (SELECT FROM sales.web_credit_use a
+      WHERE a.invoice_id=inv.id AND a.customer_id=inv.customer_id AND a.amount=NEW.amount
+        AND NOT EXISTS (SELECT FROM treasury.payment p WHERE p.invoice_id=inv.id AND p.method_code=NEW.method_code AND p.id<>NEW.id))
+      THEN RAISE EXCEPTION 'مصرف اعتبار سایت تأیید نشده است'; END IF;
+    IF NEW.amount>coalesce(sales.spendable_credit(inv.customer_id,NEW.id,ARRAY[inv.branch_id]),0) THEN
+      RAISE EXCEPTION 'پشتوانه اعتبار قابل استفاده کافی نیست';
+    END IF;
+    RETURN NEW;
+  END IF;
   -- مصرفی که هنوز در سند دوره ننشسته نیز رزرو است؛ بستن دوره نباید دوباره از مانده کم کند.
   SELECT (SELECT coalesce(sum(credit-debit),0) FROM ledger.journal_line
      WHERE account_code=v_account AND party_type='customer' AND party_id=inv.customer_id),
@@ -14764,6 +14845,43 @@ CREATE VIEW sales.credit_balance AS
 
 
 --
+-- Name: crm_call; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.crm_call (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    invoice_id uuid NOT NULL,
+    attempt integer NOT NULL,
+    agent_id uuid NOT NULL,
+    seller_id uuid NOT NULL,
+    called_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    outcome text NOT NULL,
+    note text NOT NULL,
+    score integer,
+    next_day date,
+    CONSTRAINT crm_call_attempt_check CHECK ((attempt > 0)),
+    CONSTRAINT crm_call_check CHECK (((score IS NULL) OR (((score >= 1) AND (score <= 5)) AND (outcome = 'done'::text)))),
+    CONSTRAINT crm_call_check1 CHECK (((outcome = ANY (ARRAY['retry'::text, 'issue'::text])) = (next_day IS NOT NULL))),
+    CONSTRAINT crm_call_note_check CHECK ((length(note) <= 1500)),
+    CONSTRAINT crm_call_outcome_check CHECK ((outcome = ANY (ARRAY['done'::text, 'retry'::text, 'issue'::text, 'declined'::text, 'wrong'::text])))
+);
+
+
+--
+-- Name: crm_policy; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.crm_policy (
+    branch_id uuid NOT NULL,
+    delay_days integer NOT NULL,
+    agent_id uuid,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT crm_policy_delay_days_check CHECK (((delay_days >= 0) AND (delay_days <= 365)))
+);
+
+
+--
 -- Name: customer_branch; Type: TABLE; Schema: sales; Owner: -
 --
 
@@ -14791,6 +14909,22 @@ CREATE TABLE sales.customer_measure (
 --
 
 COMMENT ON TABLE sales.customer_measure IS 'اندازه بدن مشتری. اختیاری و قابل حذف — بند ۳ SECURITY.md.';
+
+
+--
+-- Name: exchange_loan; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.exchange_loan (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    case_id uuid NOT NULL,
+    variation_id uuid NOT NULL,
+    price platform.money NOT NULL,
+    actor_id uuid NOT NULL,
+    delivered_at timestamp with time zone DEFAULT now() NOT NULL,
+    returned_at timestamp with time zone,
+    CONSTRAINT exchange_loan_price_check CHECK (((price)::numeric > (0)::numeric))
+);
 
 
 --
@@ -15019,6 +15153,26 @@ COMMENT ON COLUMN sales.measure_key.tolerance_cm IS 'چند واحد اختلا�
 
 
 --
+-- Name: open_exchange; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.open_exchange (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    root_id uuid NOT NULL,
+    return_id uuid NOT NULL,
+    warehouse_id uuid NOT NULL,
+    custody_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    opened_at timestamp with time zone DEFAULT now() NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    closed_at timestamp with time zone,
+    adjustment_id uuid,
+    refund_id uuid,
+    CONSTRAINT open_exchange_check CHECK (((closed_at IS NULL) = (adjustment_id IS NULL)))
+);
+
+
+--
 -- Name: provider_callback_event; Type: TABLE; Schema: sales; Owner: -
 --
 
@@ -15144,6 +15298,48 @@ CREATE VIEW sales.unposted_revenue AS
    FROM (sales.invoice i
      LEFT JOIN ledger.posting_batch b ON ((b.id = i.posting_batch_id)))
   WHERE ((i.status = ANY (ARRAY['finalized'::text, 'paid'::text, 'partially_returned'::text, 'returned'::text])) AND ((b.id IS NULL) OR (b.status <> 'posted'::text)));
+
+
+--
+-- Name: web_credit_use; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.web_credit_use (
+    id uuid DEFAULT platform.uuid_v7() NOT NULL,
+    customer_id uuid NOT NULL,
+    branch_id uuid NOT NULL,
+    external_id text NOT NULL,
+    amount platform.money NOT NULL,
+    total platform.money NOT NULL,
+    transfer_ref text,
+    actor_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    cancelled_at timestamp with time zone,
+    invoice_id uuid,
+    checkout boolean DEFAULT false NOT NULL,
+    CONSTRAINT web_credit_remainder CHECK (((checkout AND (transfer_ref IS NULL)) OR ((NOT checkout) AND (((amount)::numeric = (total)::numeric) OR (length(TRIM(BOTH FROM COALESCE(transfer_ref, ''::text))) > 0))))),
+    CONSTRAINT web_credit_use_amount_check CHECK (((amount)::numeric > (0)::numeric)),
+    CONSTRAINT web_credit_use_check CHECK (((total)::numeric >= (amount)::numeric)),
+    CONSTRAINT web_credit_use_check1 CHECK (((cancelled_at IS NULL) OR (invoice_id IS NULL))),
+    CONSTRAINT web_credit_use_external_id_check CHECK ((external_id ~ '^[1-9][0-9]{0,18}$'::text))
+);
+
+
+--
+-- Name: web_customer_profile; Type: TABLE; Schema: sales; Owner: -
+--
+
+CREATE TABLE sales.web_customer_profile (
+    invoice_id uuid NOT NULL,
+    customer_id uuid NOT NULL,
+    recommendations jsonb DEFAULT '[]'::jsonb NOT NULL,
+    height_cm numeric(5,1),
+    weight_kg numeric(5,1),
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT web_customer_profile_check CHECK (((height_cm IS NOT NULL) OR (weight_kg IS NOT NULL))),
+    CONSTRAINT web_customer_profile_height_cm_check CHECK (((height_cm >= (40)::numeric) AND (height_cm <= (260)::numeric))),
+    CONSTRAINT web_customer_profile_weight_kg_check CHECK (((weight_kg >= (2)::numeric) AND (weight_kg <= (400)::numeric)))
+);
 
 
 --
@@ -16452,6 +16648,30 @@ ALTER TABLE ONLY sales.checkout_hold
 
 
 --
+-- Name: crm_call crm_call_invoice_id_attempt_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_invoice_id_attempt_key UNIQUE (invoice_id, attempt);
+
+
+--
+-- Name: crm_call crm_call_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: crm_policy crm_policy_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_policy
+    ADD CONSTRAINT crm_policy_pkey PRIMARY KEY (branch_id);
+
+
+--
 -- Name: customer_branch customer_branch_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -16481,6 +16701,14 @@ ALTER TABLE ONLY sales.customer
 
 ALTER TABLE ONLY sales.customer
     ADD CONSTRAINT customer_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: exchange_loan exchange_loan_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.exchange_loan
+    ADD CONSTRAINT exchange_loan_pkey PRIMARY KEY (id);
 
 
 --
@@ -16700,6 +16928,46 @@ ALTER TABLE ONLY sales.measure_key
 
 
 --
+-- Name: open_exchange open_exchange_adjustment_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_adjustment_id_key UNIQUE (adjustment_id);
+
+
+--
+-- Name: open_exchange open_exchange_custody_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_custody_id_key UNIQUE (custody_id);
+
+
+--
+-- Name: open_exchange open_exchange_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: open_exchange open_exchange_refund_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_refund_id_key UNIQUE (refund_id);
+
+
+--
+-- Name: open_exchange open_exchange_return_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_return_id_key UNIQUE (return_id);
+
+
+--
 -- Name: provider_callback_event provider_callback_event_intent_id_event_key_key; Type: CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -16801,6 +17069,30 @@ ALTER TABLE ONLY sales.sale_return_line
 
 ALTER TABLE ONLY sales.sale_return
     ADD CONSTRAINT sale_return_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: web_credit_use web_credit_use_invoice_id_key; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_invoice_id_key UNIQUE (invoice_id);
+
+
+--
+-- Name: web_credit_use web_credit_use_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: web_customer_profile web_customer_profile_pkey; Type: CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_customer_profile
+    ADD CONSTRAINT web_customer_profile_pkey PRIMARY KEY (invoice_id);
 
 
 --
@@ -17399,6 +17691,13 @@ CREATE INDEX checkout_due ON sales.checkout_hold USING btree (expires_at) WHERE 
 
 
 --
+-- Name: crm_seller_month; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX crm_seller_month ON sales.crm_call USING btree (called_at, seller_id) WHERE (score IS NOT NULL);
+
+
+--
 -- Name: customer_branch_branch_idx; Type: INDEX; Schema: sales; Owner: -
 --
 
@@ -17410,6 +17709,13 @@ CREATE INDEX customer_branch_branch_idx ON sales.customer_branch USING btree (br
 --
 
 CREATE UNIQUE INDEX customer_tafsili_no_idx ON sales.customer USING btree (tafsili_no);
+
+
+--
+-- Name: exchange_loan_case; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX exchange_loan_case ON sales.exchange_loan USING btree (case_id);
 
 
 --
@@ -17518,10 +17824,24 @@ CREATE INDEX invoice_workspace_recent ON sales.invoice USING btree (branch_id, o
 
 
 --
+-- Name: one_open_exchange; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE UNIQUE INDEX one_open_exchange ON sales.open_exchange USING btree (root_id) WHERE (closed_at IS NULL);
+
+
+--
 -- Name: one_open_shift_per_user; Type: INDEX; Schema: sales; Owner: -
 --
 
 CREATE UNIQUE INDEX one_open_shift_per_user ON sales.cash_shift USING btree (branch_id, user_id) WHERE ((status = 'open'::text) AND (sale_ended_at IS NULL));
+
+
+--
+-- Name: open_exchange_history; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX open_exchange_history ON sales.open_exchange USING btree (root_id);
 
 
 --
@@ -17543,6 +17863,34 @@ CREATE INDEX sale_return_shift_id_idx ON sales.sale_return USING btree (shift_id
 --
 
 CREATE INDEX shift_cutoff_due ON sales.cash_shift USING btree (sale_cutoff_at) WHERE ((status = 'open'::text) AND (sale_ended_at IS NULL));
+
+
+--
+-- Name: web_credit_customer; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX web_credit_customer ON sales.web_credit_use USING btree (customer_id) WHERE ((invoice_id IS NULL) AND (cancelled_at IS NULL));
+
+
+--
+-- Name: web_credit_order; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE UNIQUE INDEX web_credit_order ON sales.web_credit_use USING btree (external_id) WHERE (cancelled_at IS NULL);
+
+
+--
+-- Name: web_credit_transfer; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE UNIQUE INDEX web_credit_transfer ON sales.web_credit_use USING btree (branch_id, translate(TRIM(BOTH FROM transfer_ref), '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'::text, '01234567890123456789'::text)) WHERE ((cancelled_at IS NULL) AND (transfer_ref IS NOT NULL));
+
+
+--
+-- Name: web_profile_history; Type: INDEX; Schema: sales; Owner: -
+--
+
+CREATE INDEX web_profile_history ON sales.web_customer_profile USING btree (customer_id, recorded_at DESC);
 
 
 --
@@ -19654,6 +20002,54 @@ ALTER TABLE ONLY sales.checkout_hold
 
 
 --
+-- Name: crm_call crm_call_agent_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: crm_call crm_call_invoice_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES sales.invoice(id);
+
+
+--
+-- Name: crm_call crm_call_seller_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_call
+    ADD CONSTRAINT crm_call_seller_id_fkey FOREIGN KEY (seller_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: crm_policy crm_policy_agent_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_policy
+    ADD CONSTRAINT crm_policy_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: crm_policy crm_policy_branch_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_policy
+    ADD CONSTRAINT crm_policy_branch_id_fkey FOREIGN KEY (branch_id) REFERENCES platform.branch(id);
+
+
+--
+-- Name: crm_policy crm_policy_updated_by_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.crm_policy
+    ADD CONSTRAINT crm_policy_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES identity.app_user(id);
+
+
+--
 -- Name: customer_branch customer_branch_branch_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -19699,6 +20095,30 @@ ALTER TABLE ONLY sales.customer
 
 ALTER TABLE ONLY sales.exchange
     ADD CONSTRAINT exchange_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: exchange_loan exchange_loan_actor_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.exchange_loan
+    ADD CONSTRAINT exchange_loan_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: exchange_loan exchange_loan_case_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.exchange_loan
+    ADD CONSTRAINT exchange_loan_case_id_fkey FOREIGN KEY (case_id) REFERENCES sales.open_exchange(id);
+
+
+--
+-- Name: exchange_loan exchange_loan_variation_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.exchange_loan
+    ADD CONSTRAINT exchange_loan_variation_id_fkey FOREIGN KEY (variation_id) REFERENCES catalog.variation(id);
 
 
 --
@@ -20030,6 +20450,62 @@ ALTER TABLE ONLY sales.lost_sale
 
 
 --
+-- Name: open_exchange open_exchange_actor_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: open_exchange open_exchange_adjustment_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_adjustment_id_fkey FOREIGN KEY (adjustment_id) REFERENCES ledger.journal_entry(id);
+
+
+--
+-- Name: open_exchange open_exchange_custody_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_custody_id_fkey FOREIGN KEY (custody_id) REFERENCES inventory.warehouse(id);
+
+
+--
+-- Name: open_exchange open_exchange_refund_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_refund_id_fkey FOREIGN KEY (refund_id) REFERENCES treasury.payment(id);
+
+
+--
+-- Name: open_exchange open_exchange_return_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_return_id_fkey FOREIGN KEY (return_id) REFERENCES sales.sale_return(id);
+
+
+--
+-- Name: open_exchange open_exchange_root_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_root_id_fkey FOREIGN KEY (root_id) REFERENCES sales.invoice(id);
+
+
+--
+-- Name: open_exchange open_exchange_warehouse_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.open_exchange
+    ADD CONSTRAINT open_exchange_warehouse_id_fkey FOREIGN KEY (warehouse_id) REFERENCES inventory.warehouse(id);
+
+
+--
 -- Name: provider_callback_event provider_callback_event_intent_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
 --
 
@@ -20195,6 +20671,54 @@ ALTER TABLE ONLY sales.sale_return
 
 ALTER TABLE ONLY sales.sale_return
     ADD CONSTRAINT sale_return_warehouse_id_fkey FOREIGN KEY (warehouse_id) REFERENCES inventory.warehouse(id);
+
+
+--
+-- Name: web_credit_use web_credit_use_actor_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES identity.app_user(id);
+
+
+--
+-- Name: web_credit_use web_credit_use_branch_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_branch_id_fkey FOREIGN KEY (branch_id) REFERENCES platform.branch(id);
+
+
+--
+-- Name: web_credit_use web_credit_use_customer_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES sales.customer(id);
+
+
+--
+-- Name: web_credit_use web_credit_use_invoice_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_credit_use
+    ADD CONSTRAINT web_credit_use_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES sales.invoice(id);
+
+
+--
+-- Name: web_customer_profile web_customer_profile_customer_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_customer_profile
+    ADD CONSTRAINT web_customer_profile_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES sales.customer(id);
+
+
+--
+-- Name: web_customer_profile web_customer_profile_invoice_id_fkey; Type: FK CONSTRAINT; Schema: sales; Owner: -
+--
+
+ALTER TABLE ONLY sales.web_customer_profile
+    ADD CONSTRAINT web_customer_profile_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES sales.invoice(id);
 
 
 --
@@ -20897,4 +21421,4 @@ REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict YPGWnUzS21u2oYVfj94ZSAg4G7JzVQWkRTo6aC9X2h2uS3GJCwLk6Jbq83CJITS
+\unrestrict FpPxF5paEQGejOQZpyoegC4Cse4jSPNqwiJ3oLMcbaSDxD4XF4gZB9fQtyGbAtD

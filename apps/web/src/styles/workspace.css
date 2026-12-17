@@ -497,13 +497,43 @@ a[role="tab"] { display: inline-flex; align-items: center; text-decoration: none
 .operations-fields input, .operations-fields select, .operations-requeue input { inline-size: 100%; min-inline-size: 0; }
 .operations-screen .backup-confirm { border-color: var(--crit); scroll-margin-block-start: var(--s-4); }
 
-@media (max-width: 767px) {
-  .invoice-table { display:block; min-inline-size:0; white-space:normal; overflow:visible; }
-  .invoice-table thead { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden; }
-  .invoice-table tbody { display:grid; gap:12px; }
-  .invoice-table tr { display:block; padding:12px; border:1px solid var(--rule); border-radius:14px; }
-  .invoice-table td { display:block; border:0; padding:6px 0; white-space:normal; text-align:start; }
-  .invoice-table td::before { content:attr(data-label) " · "; color:var(--ink-2); font-family:var(--font-sans); font-weight:500; }
+/* Keep headers available to assistive technology; leave embedded detail tables alone. */
+@media screen and (max-width: 767px) {
+  table.grid:is(.invoice-table,.record-grid) {
+    display:block; min-inline-size:0; white-space:normal; overflow:visible;
+  }
+  :is(.invoice-table,.record-grid) > thead {
+    position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden;
+  }
+  :is(.invoice-table,.record-grid) > tbody { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--s-3); }
+  :is(.invoice-table,.record-grid) > tbody > tr:not(.ui-table-detail) {
+    display:block; padding:var(--s-3); border:1px solid var(--rule); border-radius:var(--r-md);
+    background:var(--surface-solid);
+  }
+  table.grid:is(.invoice-table,.record-grid) > tbody > tr > td[data-label] {
+    display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr); gap:4px var(--s-2);
+    align-items:center; justify-items:end; border:0; padding:6px 0; white-space:normal;
+    text-align:end; direction:rtl; overflow-wrap:anywhere;
+  }
+  :is(.invoice-table,.record-grid) > tbody > tr > td[data-label]::before {
+    content:attr(data-label); color:var(--ink-2); font:500 var(--text-xs) var(--font-sans); justify-self:start;
+    grid-column:1; grid-row:1 / span 2;
+  }
+  :is(.invoice-table,.record-grid) > tbody > tr > td[data-label] > * { grid-column:2; min-width:0; max-width:100%; }
+  table.grid:is(.invoice-table,.record-grid) > tbody > tr > td[data-label]:first-child {
+    border-block-end:1px solid var(--rule); margin-block-end:var(--s-1); padding-block-end:var(--s-2); font-weight:700;
+  }
+  .record-grid > tbody > .ui-table-detail, .record-grid > tbody > .ui-table-detail > td { display:block; padding:0; }
+  table.grid.invoice-table > tbody > tr > td.invoice-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s-2); }
+  .invoice-table .invoice-actions::before { margin-inline-end:auto; }
+  .invoice-table tfoot, .invoice-table tfoot tr, .invoice-table tfoot th { display:block; white-space:normal; }
+  .invoice-table tfoot td[data-label] { display:flex; justify-content:space-between; direction:rtl; }
+  .invoice-table tfoot td::before { content:attr(data-label); color:var(--ink-2); }
+  .invoice-table tfoot td:empty { display:none; }
+  .record-grid td > .row { flex-wrap:wrap; justify-content:flex-end; }
+  .record-grid td > .row select { min-width:0; max-width:100%; }
+  .record-grid td > .row .btn { flex:1 1 auto; }
+
 }
 
 /* Saved desktop preference; mobile bottom navigation remains unchanged. */
@@ -526,3 +556,21 @@ a[role="tab"] { display: inline-flex; align-items: center; text-decoration: none
 .excel-export { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
 .excel-export [role="alert"] { color: var(--crit); }
 @media print { .excel-export { display: none; } }
+
+.stock-story, .btn.stock-source { white-space: normal; text-align: start; padding: 1rem; }
+.btn.stock-source { display:grid; gap:.3rem; height:auto; justify-content:stretch; }
+.stock-story { inline-size:min(100%, 64rem, 76vw); margin-inline-start:0; border-inline-start:3px solid var(--accent); }
+.stock-entry { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem 1rem; padding-block:.8rem; border-block-end:1px solid color-mix(in srgb,currentColor 14%,transparent); }
+.stock-entry > :first-child { font-weight:700; }
+.stock-entry time { margin-inline-start:auto; font-size:.875rem; }
+
+.loan-box { min-inline-size:0; padding:var(--s-4); overflow-wrap:anywhere; }
+.loan-box summary { cursor:pointer; padding-block:.7rem; font-weight:700; }
+.loan-card { border-block-start:1px solid var(--line); padding-block:.5rem; }
+.loan-summary { display:flex; flex-wrap:wrap; width:100%; align-items:center; justify-content:space-between; gap:.75rem; white-space:normal; text-align:start; }
+.loan-card fieldset { margin: .75rem 0 0; border:1px solid var(--line); border-radius:1rem; }
+.loan-box [role=alert] { color:var(--crit); }
+
+.loan-box > label.auth-field { inline-size:min(100%,26rem); }
+.loan-card .loan-summary { gap:var(--s-2) var(--s-4); padding:var(--s-3); text-align:start; }
+.loan-summary > :last-child { color:var(--accent); }

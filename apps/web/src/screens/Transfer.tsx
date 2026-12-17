@@ -1,3 +1,4 @@
+import { useWarehousePages } from "./WarehousePages.tsx";
 /**
  * انتقال بین انبارها.
  *
@@ -18,7 +19,7 @@
  * **پیش‌نویس شماره نمی‌گیرد.** شماره در لحظه ثبت تخصیص می‌یابد، پس
  * برگه رهاشده شماره‌ای نمی‌سوزاند. صفحه هم همین را می‌نویسد.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { SectionHeader } from "../components/ui/PageHeader.tsx";
 import { StatusBadge } from "../components/ui/Status.tsx";
 import { Solid } from "../components/Glass.tsx";
@@ -52,7 +53,8 @@ export function Transfer() {
   const [fromId, setFromId] = useState("");
   const [toId, setToId] = useState("");
 
-  const [list, setList] = useState<TransferHead[]>([]);
+  const pages = useWarehousePages<TransferHead>("transfers");
+  const {list,refresh:refreshList} = pages;
   const [sheet, setSheet] = useState<Sheet | null>(null);
 
   const [barcode, setBarcode] = useState("");
@@ -66,10 +68,6 @@ export function Transfer() {
   const branch = branches.find((b) => b.id === branchId) ?? null;
   const warehouses: Warehouse[] = branch?.warehouses ?? [];
   const editable = sheet !== null && sheet.status === "draft";
-
-  const reload = useCallback(async () => {
-    setList((await transfers.list()).transfers);
-  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -86,12 +84,11 @@ export function Transfer() {
           setFromId(store?.id ?? first.warehouses[0]?.id ?? "");
           setToId(back?.id ?? "");
         }
-        await reload();
       } catch (err) {
         setError(message(err));
       }
     })();
-  }, [reload]);
+  }, []);
 
   async function guarded(fn: () => Promise<void>) {
     if (busy) return;
@@ -115,7 +112,7 @@ export function Transfer() {
         toWarehouseId: toId,
       });
       setSheet(await transfers.byId(id));
-      await reload();
+      refreshList();
     });
 
   const openSheet = (id: string) =>
@@ -149,7 +146,7 @@ export function Transfer() {
       if (!sheet) return;
       await transfers.discard(sheet.id);
       setSheet(null);
-      await reload();
+      refreshList();
     });
 
   const post = () =>
@@ -167,7 +164,7 @@ export function Transfer() {
           ? "این برگه قبلاً ثبت شده بود؛ چیزی دوباره جابه‌جا نشد."
           : `برگه ${out.number ?? ""} ثبت شد — ${out.lines} قلم جابه‌جا شد.`,
       );
-      await reload();
+      refreshList();
     });
 
   return (
@@ -245,11 +242,12 @@ export function Transfer() {
 
           <Solid as="section" className="list-card" aria-labelledby="transfer-recent">
             <SectionHeader id="transfer-recent" title="برگه‌های اخیر" />
-            {list.length === 0 ? (
+            {pages.controls(busy,()=>setSheet(null))}
+        {!pages.ready || (!pages.showEmpty && !list.length) ? null : list.length === 0 ? (
               <p className="empty">هنوز برگه‌ای ثبت نشده است.</p>
             ) : (
               <div className="scroll-x">
-                <table className="grid">
+                <table className="grid record-grid">
                   <thead>
                     <tr>
                       <th scope="col">شماره</th>
@@ -265,16 +263,16 @@ export function Transfer() {
                   <tbody>
                     {list.map((t) => (
                       <tr key={t.id}>
-                        <td className="num">
+                        <td data-label="شماره" className="num">
                           {t.number ?? <span className="muted">—</span>}
                         </td>
-                        <td className="num">{shortDate(t.occurredAt)}</td>
-                        <td>{t.fromWarehouseName}</td>
-                        <td>{t.toWarehouseName}</td>
-                        <td className="num">{t.lineCount}</td>
-                        <td className="num">{Number(t.totalQty)}</td>
-                        <td><StatusBadge state={t.status === "posted" ? "completed" : t.status === "draft" ? "draft" : "cancelled"} label={TRANSFER_STATUS[t.status] ?? t.status} /></td>
-                        <td>
+                        <td data-label="تاریخ" className="num">{shortDate(t.occurredAt)}</td>
+                        <td data-label="از">{t.fromWarehouseName}</td>
+                        <td data-label="به">{t.toWarehouseName}</td>
+                        <td data-label="اقلام" className="num">{t.lineCount}</td>
+                        <td data-label="تعداد" className="num">{Number(t.totalQty)}</td>
+                        <td data-label="وضعیت"><StatusBadge state={t.status === "posted" ? "completed" : t.status === "draft" ? "draft" : "cancelled"} label={TRANSFER_STATUS[t.status] ?? t.status} /></td>
+                        <td data-label="عملیات">
                           <button
                             type="button"
                             className="btn btn--quiet"
@@ -359,7 +357,7 @@ export function Transfer() {
               <p className="muted" style={{ margin: 0 }}>هنوز قلمی اضافه نشده است.</p>
             ) : (
               <div className="grid-wrap">
-                <table className="grid">
+                <table className="grid record-grid">
                   <caption className="sr-only">اقلام برگه انتقال</caption>
                   <thead>
                     <tr>
@@ -374,12 +372,12 @@ export function Transfer() {
                   <tbody>
                     {sheet.lines.map((l) => (
                       <tr key={l.id}>
-                        <td>
+                        <td data-label="کالا">
                           {l.productName}
                           <span className="muted small"> · {l.color} {l.size}</span>
                         </td>
-                        <td className="num">{l.sku}</td>
-                        <td className="num">
+                        <td data-label="SKU" className="num">{l.sku}</td>
+                        <td data-label="تعداد" className="num">
                           {editable ? (
                             <input
                               type="text"
@@ -403,14 +401,14 @@ export function Transfer() {
                           از لایه‌های انبار مبدأ حساب می‌شود و هر عددی
                           پیش از آن حدس است.
                         */}
-                        <td>
+                        <td data-label="بهای واحد">
                           {l.unitCost === null ? (
                             <span className="muted">—</span>
                           ) : (
                             <span className="num">{toman(parseRial(l.unitCost))}</span>
                           )}
                         </td>
-                        <td>
+                        <td data-label="ارزش">
                           {l.valueDelta === null ? (
                             <span className="muted">—</span>
                           ) : (
@@ -418,7 +416,7 @@ export function Transfer() {
                           )}
                         </td>
                         {editable ? (
-                          <td>
+                          <td data-label="عملیات">
                             <button
                               type="button"
                               className="link"

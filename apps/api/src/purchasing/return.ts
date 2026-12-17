@@ -201,7 +201,7 @@ export class PurchaseReturnService {
    * فهرست برگه‌ها، تازه‌ترین اول، در دامنهٔ شعبه. مبلغ‌ها همان ستون‌هایی‌اند که تابع ثبت نوشته؛
    * این لایه هیچ مبلغی حساب نمی‌کند (جمع تعداد فقط شمارش است).
    */
-  async list(branchIds: string[] | "all", limit: number): Promise<PurchaseReturnSummaryJson[]> {
+  async list(branchIds: string[] | "all", limit: number, offset = 0, search = ""): Promise<PurchaseReturnSummaryJson[]> {
     if (branchIds !== "all" && branchIds.length === 0) return [];
     let q = this.#db
       .selectFrom("purchasing.purchase_return as pr")
@@ -224,13 +224,16 @@ export class PurchaseReturnService {
                               JOIN catalog.product p ON p.id = v.product_id
                              WHERE l.return_id = pr.id ORDER BY l.id LIMIT 1)`.as("first_item"),
       ])
+      .select(sql<number>`count(*) over()::int`.as("match_count"))
+      .offset(offset)
       .orderBy("pr.occurred_at", "desc")
       .orderBy("pr.id", "desc")
       .limit(limit);
     if (branchIds !== "all") q = q.where("pr.branch_id", "in", branchIds);
+    if (search) q = q.where(sql<boolean>`strpos(lower(concat_ws(' ',pr.number,r.number,s.name,w.name)), lower(${search})) > 0`);
     const rows = await q.execute();
     return rows.map((r) => ({
-      id: r.id,
+      id: r.id, matchCount: r.match_count,
       number: r.number,
       status: r.status,
       occurredAt: new Date(r.occurred_at).toISOString(),

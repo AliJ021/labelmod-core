@@ -19,6 +19,7 @@ import { Note } from "../components/ui/Note.tsx";
 import { StatusBadge } from "../components/ui/Status.tsx";
 import { Ltr } from "../components/ui/Bidi.tsx";
 import { formatJalaliMoment, formatQty } from "../lib/format.ts";
+import { OpenExchanges, SuspendExchange } from "../components/OpenExchanges.tsx";
 import { ExchangePanel } from "../components/ExchangePanel.tsx";
 import { useRefundSplit, type RefundPlan } from "../components/RefundSplit.tsx";
 import { TodayReturns } from "../components/TodayReturns.tsx";
@@ -64,7 +65,7 @@ const RETURN_TABS = [
 const RETURN_TAB_ITEMS = RETURN_TABS.map(t => ({ ...t, icon: <Icon name={t.key === "returns" ? "return" : t.key === "exchanges" ? "swap" : "external"} size="sm" /> }));
 
 type LinkedAction = "edit" | "return" | "void";
-export function Returns({ linkedId, action, onPosted }: { linkedId?:string; action?:LinkedAction; onPosted?:()=>void } = {}) {
+export function Returns({ linkedId, action, onPosted,initialLine }: { initialLine?:string;linkedId?:string; action?:LinkedAction; onPosted?:()=>void } = {}) {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchId, setBranchId] = useState("");
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
@@ -105,6 +106,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
+  const [activeCase,setActiveCase]=useState("");
   const [todayVersion, setTodayVersion] = useState(0);
   const operation = useReturnOperation((postedNumber) => {
     onPosted?.();
@@ -113,9 +115,11 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
     setInvoice(null); setView(null); setSelection(new Map()); setRefund("");
   });
 
-  const loadInvoice = useCallback(async (initial: Invoice, full = false) => {
+  const loadInvoice = useCallback(async (initial: Invoice, full = false,focusLine?:string) => {
       let inv = initial;
       let returnable = await pos.returnable(initial.id);
+      const selected=focusLine && returnable.lines.find(l=>l.invoiceLineId===focusLine && Number(l.remainingQty)>0);
+      if(focusLine&&!selected) {setError("این قلم دیگر قابل تعویض نیست. فاکتور را دوباره بررسی کنید.");return;}
       const sourcesWithGoods = returnable.receiptSources ?? [];
       if (sourcesWithGoods.length && !sourcesWithGoods.some(source => source.id === initial.id)) {
         const activeId = sourcesWithGoods[0]!.id;
@@ -133,7 +137,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
       setMethods(current => [...current.filter(m => m.code !== "snappay" && m.code !== "digipay"), ...[...new Set(sources.payments.map(p => p.methodCode ?? "snappay"))].map(code => ({code, name: `${code === "digipay" ? "دیجی‌پی" : "اسنپ‌پی"} — برگشت تأییدشده`, kind: "gateway", requiresRef: true}))]);
       setInvoice(inv);
       setView(returnable);
-      setSelection(full ? new Map(returnable.lines.filter(l => Number(l.remainingQty)>0).map(l => [l.invoiceLineId,Number(l.remainingQty)])) : new Map());
+      setSelection(selected?new Map([[selected.invoiceLineId,Math.min(1,Number(selected.remainingQty))]]):full ? new Map(returnable.lines.filter(l => Number(l.remainingQty)>0).map(l => [l.invoiceLineId,Number(l.remainingQty)])) : new Map());
       setQuality({});
       setRefund("");
   }, []);
@@ -157,16 +161,19 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
         );
         const params = new URLSearchParams(window.location.search);
         const linked = linkedId ?? params.get("returns.invoice");
-        if (linked) {
+        const selectedBranch=b.branches.find(branch=>branch.id===params.get("returns.branch"));
+        if (!linked && selectedBranch && params.has("returns.pending")) {
+          setBranchId(selectedBranch.id);setActiveCase(params.get("returns.pending")??"");
+        } else if (linked) {
           const inv = await pos.invoice(linked);
           setNumber(inv.number ?? ""); setBranchId(inv.branchId);
-          await loadInvoice(inv, linkedId ? action === "void" : params.get("returns.full") === "1");
+          await loadInvoice(inv, linkedId ? action === "void" : params.get("returns.full") === "1",initialLine);
         } else if (b.branches.length === 1) setBranchId(b.branches[0]?.id ?? "");
       } catch (err) {
         setError(message(err));
       }
     })();
-  }, [linkedId,action,loadInvoice]);
+  }, [linkedId,action,loadInvoice,initialLine]);
 
   async function guarded(fn: () => Promise<void>) {
     if (busy) return;
@@ -233,10 +240,10 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
       invoiceId: invoice.id, reasonCode: reason, refundAmount: typedRefund.toString(),
       lines: selectedLines, confirmed: true, ...(fullCancellation && {fullCancellation:true}),
       ...(note.trim() ? { reasonNote: note.trim() } : {}),
-      ...(split ? {splitRefund:split.payload} : method ? { refundMethod: method } : {}),
-      ...(!split && chosen?.requiresRef && refundReference.trim() && {refundReference:refundReference.trim()}),
-      ...(!split && (method === "snappay" || method === "digipay") ? { refundReference: refundReference.trim(), refundPaymentId } : {}),
-      ...((split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawerId ? { shiftId: drawerId } : {}),
+      ...(typedRefund>0n && (split ? {splitRefund:split.payload} : method ? { refundMethod: method } : {})),
+      ...(typedRefund>0n && !split && chosen?.requiresRef && refundReference.trim() && {refundReference:refundReference.trim()}),
+      ...(typedRefund>0n && !split && (method === "snappay" || method === "digipay") && refundReference.trim() && refundPaymentId ? { refundPaymentId } : {}),
+      ...(typedRefund>0n && (split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawerId ? { shiftId: drawerId } : {}),
       ...(destWh ? { warehouseId: destWh } : {}),
     };
     await operation.run("returns", body);
@@ -249,6 +256,10 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
   }
 
   const chosen = methods.find((m) => m.code === method) ?? null;
+  const incompleteRefund=typedRefund!==null && typedRefund>0n && (split ? !split.ready :
+    (receivedMethods.length>0 && (!method || (!receivedMethods.includes(method) && !note.trim()))) ||
+    (method && !chosen) || (chosen?.requiresRef && !refundReference.trim()) ||
+    ((method==="snappay" || method==="digipay") && (!refundPaymentId || !refundReference.trim())));
   const ready = invoice !== null && hasSelection(selection) && reason !== "";
 
   return (
@@ -265,6 +276,8 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
           </select>
         </label>}
         <FullReturnApprovals branchId={branchId}/><WebRefundRequests branchId={branchId} /></div> : <>
+      {mode==="exchanges" && branchId && !linkedId && <OpenExchanges key={branchId+activeCase} branchId={branchId} initialId={activeCase}
+        refresh={()=>{setTodayVersion(v=>v+1);setInvoice(null);setView(null);setSelection(new Map());}}/>}
       {error ? (
         <p className="solid pos-alert" role="alert">
           <span className="dot dot--crit" aria-hidden="true">●</span> {error}
@@ -376,12 +389,26 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
                   </span><span className="muted small">{max === 0 ? "کاملاً برگشته" : `حداکثر ${max}`}</span></span>; } },
                 { key: "condition", header: "وضعیت کالا", cell: (l: ReturnableLine) => {
                   const picked = selection.get(l.invoiceLineId) ?? 0; const info = nameOf(l.invoiceLineId);
-                  return picked > 0 ? <select className="returns-condition" aria-label={`وضعیت برگشتی ${info.name}`}
-                    value={quality[l.invoiceLineId]?.restock === false ? "no_restock" : quality[l.invoiceLineId]?.condition ?? "sellable"}
-                    onChange={e => setQuality(current => ({ ...current, [l.invoiceLineId]: { restock: e.target.value !== "no_restock", condition: e.target.value === "defective" ? "defective" : "sellable" } }))}>
-                    <option value="sellable">سالم — بازگشت به انبار انتخاب‌شده</option><option value="defective">معیوب — انبار معیوب</option>
-                    <option value="no_restock">بدون بازگشت موجودی</option>
-                  </select> : <span className="muted" aria-label="انتخاب نشده">—</span>; } },
+                  if (!picked) return <span className="muted" aria-label="انتخاب نشده">—</span>;
+                  const current = quality[l.invoiceLineId];
+                  const condition = current?.restock === false ? "no_restock" : current?.condition ?? "sellable";
+                  const description = `return-condition-${l.invoiceLineId}`;
+                  return <span className="returns-disposition">
+                    <select className="returns-condition" aria-label={`وضعیت برگشتی ${info.name}`}
+                      aria-describedby={description} value={condition}
+                      onChange={e => {
+                        const value = e.currentTarget.value;
+                        setQuality(previous => ({ ...previous, [l.invoiceLineId]: {
+                          restock: value !== "no_restock", condition: value === "defective" ? "defective" : "sellable",
+                        } }));
+                      }}>
+                      <option value="sellable">سالم</option>
+                      <option value="defective">معیوب</option>
+                      <option value="no_restock">بدون ورود</option>
+                    </select>
+                    <small id={description}>{condition === "sellable" ? "بازگشت به انبار انتخاب‌شده"
+                      : condition === "defective" ? "ورود به انبار معیوب" : "موجودی تغییر نمی‌کند"}</small>
+                  </span>; } },
               ]} />
             <Note>بهای برگشتی همان قیمت و بهای تمام‌شدهٔ همان فروش است، نه میانگین جاری انبار. فاکتور بیرون از مهلت مجوز «مرجوعی خارج از مهلت» می‌خواهد.</Note>
           </fieldset>
@@ -445,7 +472,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
               />
             </label>
 
-            {split ? split.editor : <><div className="stack" style={{ gap: "var(--s-2)" }}>
+            {typedRefund!==null && typedRefund>0n && (split ? split.editor : <><div className="stack" style={{ gap: "var(--s-2)" }}>
               <span className="muted small">روش بازپرداخت</span>
               {receivedMethods.length > 0 && <span className="small">روش دریافت اولیه‌ · {receivedMethods.map(code => methods.find(m=>m.code===code)?.name ?? code).join("، ")}</span>}
               {methods.map((m) => (
@@ -470,8 +497,8 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
             </div>}
             {chosen?.requiresRef && !["digipay","snappay"].includes(method) && <label className="auth-field">پیگیری بازپرداخت بانکی
               <input value={refundReference} maxLength={200} onChange={e=>setRefundReference(e.target.value)} /></label>}
-            </>}
-            {(split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawers.length > 1 ? (
+            </>)}
+            {typedRefund!==null && typedRefund>0n && (split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawers.length > 1 ? (
               <label className="auth-field">
                 <span>صندوق بازپرداخت</span>
                 <select value={drawerId} onChange={(e) => setDrawerId(e.target.value)} disabled={busy || draft !== null}>
@@ -523,7 +550,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
               </dl> : <p>بازپرداخت: <Money rial={typedRefund} /></p>}
               consequence="فقط اقلام و تعداد انتخاب‌شده به انبار برمی‌گردند و تسویه مالی هم‌زمان ثبت می‌شود."
               confirmLabel={fullCancellation ? "ابطال و تسویهٔ همهٔ اقلام باقی‌مانده" : "اقلام و مبلغ را تأیید می‌کنم؛ ثبت مرجوعی"} pendingLabel="در حال ثبت مرجوعی…"
-              disabled={busy || !!operation.pending || !operation.ready || !ready || (split ? !split.ready : typedRefund !== null && typedRefund > 0n && receivedMethods.length > 0 && (!method || (!receivedMethods.includes(method) && !note.trim()) || (chosen?.requiresRef && !refundReference.trim()))) || typedRefund === null || !account.data || !!account.data.problem || (!split && (method === "snappay" || method === "digipay") && (!refundPaymentId || !refundReference.trim())) || (typedRefund > 0n && (split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawers.length > 1 && drawerId === "")}
+              disabled={busy || !!operation.pending || !operation.ready || !ready || !!incompleteRefund || typedRefund === null || !account.data || !!account.data.problem || (typedRefund > 0n && (split ? split.hasCash : chosen?.kind === "cash" || method === "") && drawers.length > 1 && drawerId === "")}
               run={submit} verify={operation.verify} onDone={() => undefined} /> : null}
             </div>
           </Solid>
@@ -532,6 +559,10 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
       </div>
       {view && invoice && mode === "exchanges" ? (
         <fieldset className="stack" disabled={!!operation.pending} style={{ border: 0, padding: 0, minWidth: 0 }}>
+          {!busy && <SuspendExchange key={invoice.id} invoiceId={invoice.id} number={invoice.number??""}
+            lines={selectedLines} warehouseId={destWh || invoice.warehouseId} reasonCode={reason} reasonNote={note}
+            onDone={id=>{if(linkedId){onPosted?.();return;}setActiveCase(id);setInvoice(null);setView(null);setSelection(new Map());setRefund("");
+              setTodayVersion(v=>v+1);setDone("برگشت ثبت شد. ادامه از تعویض‌های باز بالای صفحه.");}}/>}
           <ExchangePanel key={invoice.id} invoice={invoice} lines={selectedLines} reasonCode={reason} reasonNote={note}
             returnWarehouseId={destWh || invoice.warehouseId} warehouses={branches.find(b => b.id === invoice.branchId)?.warehouses ?? []}
             methods={methods} locked={busy || !!operation.pending || !operation.ready}

@@ -74,3 +74,20 @@ test("partial pages without totals cannot be mistaken for full results", async (
   await expect(page.getByText("پاسخ گزارش موجودی کامل نیست.")).toBeVisible();
   await expect(page.locator(".stock-valuation, .csv-link, [data-full-xlsx]")).toHaveCount(0);
 });
+
+test("a full account ledger keeps debit, credit and balance in view on a phone", async ({ page, api }) => {
+  Object.assign(api.defaults, REPORT_DATA);
+  api.defaults["GET /reports/account-ledger"] = { rows: Array.from({ length: 20 }, (_, i) => ({
+    entryDate: "2026-09-10", entryNumber: String(2800 + i), description: "ثبت خرید پوشاک و هزینه باربری",
+    partyName: "تولیدی پوشاک زمستانه تهران شعبه بازار بزرگ", debit: "230000000", credit: "0", running: String(230000000 * (i + 1)),
+  })) };
+  await page.goto("/?page=reports&reports.tab=ledger");
+  await page.getByLabel("کد حساب").first().fill("1101");
+  await page.getByRole("button", { name: "نمایش", exact: true }).click();
+  const ledger = page.getByRole("table", { name: "گردش حساب 1101" });
+  await expect(ledger.locator("tbody tr")).toHaveCount(20);
+  await expect(ledger.locator('td[data-label="مانده"]').last()).toContainText("460٬000٬000");
+  if (page.viewportSize()!.width <= 640) {
+    expect(await ledger.evaluate(el => el.parentElement!.scrollWidth - el.parentElement!.clientWidth)).toBeLessThanOrEqual(1);
+  }
+});

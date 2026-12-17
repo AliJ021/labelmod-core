@@ -67,6 +67,17 @@ function wp_safe_remote_request($url, $args) {
     $GLOBALS['stock_requests'] = ($GLOBALS['stock_requests'] ?? 0) + 1;
     $GLOBALS['stock_http_calls'][] = [$url, $args['method']];
     if (str_contains($url, '/web/connection')) { throw new RuntimeException('Unexpected preflight'); }
+    if (str_contains($url, '/web/store-credit')) {
+        $request = json_decode($args['body'], true);
+        $GLOBALS['credit_requests'][] = $request;
+        if ($request['action'] === 'reserve' && !empty($GLOBALS['lost_response'])) {
+            $GLOBALS['lost_response'] = false;
+            return ['code'=>503,'body'=>'{}'];
+        }
+        return ['body'=>json_encode(['available'=>$GLOBALS['available'], 'hold'=>'hold-1','released'=>true,
+            'amount'=>$request['amount'] ?? '0'])];
+    }
+    if (str_contains($url, '/web/credit-orders')) { return ['body' => json_encode(['invoiceId' => 'credit-id', 'number' => 'CR-1'])]; }
     if (!empty($GLOBALS['missing_discount_route']) && str_contains($url, '/web/discounted-orders')) { return ['code' => 404, 'body' => '{}']; }
     if (str_contains($url, '/web/discounted-orders')) { return ['body' => json_encode(['invoiceId' => 'free-invoice', 'number' => 'TEST-1', 'payableAmount' => '0'])]; }
     return ['body' => json_encode(['items' => $GLOBALS['stock_items'] ?? [[
@@ -173,3 +184,29 @@ LMC_Order_Sync::retry($blocked_order);
 assert_eq('ارسال تخفیف مستقیم است', array_column($GLOBALS['stock_http_calls'], 1), ['POST']);
 assert_eq('تخفیف هرگز به مسیر قدیمی ارسال نمی‌شود', str_ends_with($GLOBALS['stock_http_calls'][0][0], '/web/discounted-orders'), true);
 assert_eq('پاسخ مسیر سازگار ثبت می‌شود', $blocked_order->get_meta(LMC_Order_Sync::META_INVOICE), 'free-invoice');
+
+$credit = new WC_Order();
+$credit->id = 2101;
+$credit->status = 'on-hold';
+$credit->method = 'lmc_credit';
+$credit->items = [1 => new WC_Order_Item_Product('CREDIT-SKU', 1, '100000')];
+$credit->total = '100000';
+$credit->phone = '09120000000';
+$GLOBALS['lmc_test_orders'][2101] = $credit;
+$GLOBALS['stock_http_calls'] = [];
+LMC_Order_Sync::send(2101);
+assert_eq('درخواست اعتبار در انتظار بررسی', count($GLOBALS['stock_http_calls']), 0);
+$credit->update_meta_data('_lmc_credit_requested', 'yes');
+$changed = clone $credit;
+$changed->id = 2102;
+LMC_Order_Sync::snapshot($changed);
+$changed->phone = '09129999999';
+$GLOBALS['lmc_test_orders'][2102] = $changed;
+LMC_Order_Sync::send(2102);
+assert_eq('تغییر شماره پس از درخواست نمی‌تواند از اعتبار قبلی استفاده کند', count($GLOBALS['stock_http_calls']), 0);
+assert_eq('سفارش تغییر یافته در انتظار تطبیق می‌ماند', $changed->get_meta(LMC_Order_Sync::META_STOPPED), 'yes');
+LMC_Order_Sync::send(2101);
+LMC_Order_Sync::send(2101);
+assert_eq('اعتبار تنها از مسیر مجاز', str_ends_with($GLOBALS['stock_http_calls'][0][0], '/web/credit-orders'), true);
+assert_eq('ارسال یک بار', count($GLOBALS['stock_http_calls']), 1);
+assert_eq('تکمیل پرداخت پس از دریافت شناسه فاکتور', [$credit->status, $credit->get_meta(LMC_Order_Sync::META_INVOICE)], ['processing', 'credit-id']);

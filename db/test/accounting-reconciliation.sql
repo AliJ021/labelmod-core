@@ -90,8 +90,15 @@ BEGIN
    jsonb_build_array(jsonb_build_object('leg','expense','amount',200000),
    jsonb_build_object('leg','liability','amount',200000,'party_type','customer','party_id',c)),'test',c,u);
  i:=pg_temp.invoice(c,v,u,200000);
+ -- A web order needs independent checkout authorization before testing its funding.
+ PERFORM pg_temp.reject('F10 funded wallet without checkout authorization',
+   format('INSERT INTO treasury.payment(invoice_id,method_code,amount) VALUES(%L,''points'',200000)',i),'مصرف اعتبار سایت تأیید نشده است');
+ INSERT INTO sales.web_credit_use(customer_id,branch_id,external_id,amount,total,actor_id,invoice_id,checkout)
+ VALUES(c,br,'700000000000001',200000,200000,u,i,true);
  INSERT INTO treasury.payment(invoice_id,method_code,amount) VALUES(i,'points',200000);
  i2:=pg_temp.invoice(c,v,u,200000);
+ INSERT INTO sales.web_credit_use(customer_id,branch_id,external_id,amount,total,actor_id,invoice_id,checkout)
+ VALUES(c,br,'700000000000002',200000,200000,u,i2,true);
  PERFORM pg_temp.reject('F10 reserved wallet cannot be spent twice',format('INSERT INTO treasury.payment(invoice_id,method_code,amount) VALUES(%L,''points'',200000)',i2),'پشتوانه');
  UPDATE treasury.payment SET status='settled' WHERE invoice_id=i;
  PERFORM pg_temp.eq('F10 funded status transition works',(SELECT count(*) FROM treasury.payment WHERE invoice_id=i AND status='settled'),1);

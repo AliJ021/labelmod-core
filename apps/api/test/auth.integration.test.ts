@@ -147,6 +147,7 @@ describe("احراز هویت روی دیتابیس واقعی", { skip }, () =>
       url: "/auth/login",
       payload: { username, password: PASSWORD, deviceFingerprint: fp },
     });
+    assert.match(String(r.headers["cache-control"]),/no-store/);
     assert.deepEqual(r.json().device, {
       registered: true,
       approved: false,

@@ -28,9 +28,9 @@ test("credit, prepaid funds and settlement serialize competing financial writes"
     const variation = (await sql<{ id: string }>`INSERT INTO catalog.variation(product_id,sku,color,size)
       VALUES(${product}::uuid,'RACE-FIN','black','M') RETURNING id`.execute(db)).rows[0]!.id;
     await sql`SELECT inventory.apply_movement(${variation}::uuid,${wh}::uuid,20,'opening',NULL,NULL,${actor}::uuid,100000)`.execute(db);
-    async function invoice() {
+    async function invoice(channel="web") {
       const id = (await sql<{ id: string }>`INSERT INTO sales.invoice(branch_id,warehouse_id,channel,customer_id,created_by)
-        VALUES(${br}::uuid,${wh}::uuid,'web',${customer}::uuid,${actor}::uuid) RETURNING id`.execute(db)).rows[0]!.id;
+        VALUES(${br}::uuid,${wh}::uuid,${channel},${customer}::uuid,${actor}::uuid) RETURNING id`.execute(db)).rows[0]!.id;
       await sql`INSERT INTO sales.invoice_line(invoice_id,line_no,variation_id,qty,unit_price,net_amount)
         VALUES(${id}::uuid,1,${variation}::uuid,1,200000,200000)`.execute(db);
       return id;
@@ -68,7 +68,10 @@ test("credit, prepaid funds and settlement serialize competing financial writes"
       jsonb_build_array(jsonb_build_object('leg','expense','amount',200000),
       jsonb_build_object('leg','liability','amount',200000,'party_type','customer','party_id',${customer}::text)),
       'test',${customer}::uuid,${actor}::uuid)`.execute(db);
-    const wallets = [await invoice(), await invoice()];
+    const unauthorized=await invoice();
+    await assert.rejects(sql`INSERT INTO treasury.payment(invoice_id,method_code,amount)
+      VALUES(${unauthorized}::uuid,'points',200000)`.execute(db),/مصرف اعتبار سایت تأیید نشده/);
+    const wallets = [await invoice("phone"), await invoice("phone")];
     const walletFailure = await collide("SELECT id FROM sales.customer WHERE id=$1 FOR UPDATE", customer,
       wallets.map(id => () => sql`INSERT INTO treasury.payment(invoice_id,method_code,amount)
         VALUES(${id}::uuid,'points',200000)`.execute(db)));

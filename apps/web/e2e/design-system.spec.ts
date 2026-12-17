@@ -8,7 +8,7 @@
 import { test, expect, fontsReady, hourlyDay } from "./fixtures";
 import type { Page, Route } from "@playwright/test";
 
-const ZONE_LABELS = ["داشبورد", "صندوق", "فاکتورها", "مرجوعی و تعویض", "سفارش‌های سایت", "کالا و قیمت", "انبار و خرید", "خزانه و چک", "مشتریان", "برداشت و پاداش", "گزارش‌ها", "تنظیمات"];
+const ZONE_LABELS = ["داشبورد", "صندوق", "فاکتورها", "مرجوعی و تعویض", "سفارش‌های سایت", "کالا و قیمت", "انبار و خرید", "خزانه و چک", "پیگیری مشتریان · CRM", "مشتریان", "برداشت و پاداش", "گزارش‌ها", "تنظیمات"];
 const GROUPS = ["کار روزانه", "کالا و انبار", "مالی و گزارش", "اشخاص", "سامانه"];
 
 async function noOverflow(page: Page, what: string) {
@@ -213,7 +213,7 @@ test("navigation hides server-denied destinations but keeps the open section and
   await expect(list.getByRole("tab", { name: "صندوق", includeHidden: true })).toHaveCount(1);
   await expect(list.locator(".tab-pending")).toHaveCount(0);
   await expect(list.getByRole("tab", { name: "خزانه و چک", includeHidden: true })).toHaveCount(0);
-  await expect(list.getByRole("tab", { name: "مشتریان", includeHidden: true })).toHaveCount(0);
+  await expect(list.getByRole("tab", { name: "مشتریان", exact:true, includeHidden: true })).toHaveCount(0);
   await expect(list.getByRole("tab", { name: "گزارش‌ها", includeHidden: true })).toHaveCount(0);
   // PIN و ورود دومرحله‌ای شخصی در تنظیمات‌اند؛ داشبورد امروز برای همه باز است.
   await expect(list.getByRole("tab", { name: "تنظیمات", includeHidden: true })).toHaveCount(1);

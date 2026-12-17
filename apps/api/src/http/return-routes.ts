@@ -79,7 +79,7 @@ const createReturnBody = z.object({
   reasonNote: z.string().max(500).optional(),
   refundAmount: moneyString.default("0"),
   refundMethod: dataCode.optional(),
-  refundReference: z.string().trim().min(1).max(200).optional(),
+  refundReference: z.preprocess(v=>typeof v==="string" && !v.trim()?undefined:v,z.string().trim().min(1).max(200).optional()),
   refundPaymentId: uuid.optional(),
   /**
    * کدام کشو؟ — فقط وقتی **چند** کشو در شعبه باز است.
@@ -327,7 +327,9 @@ export function registerReturnRoutes(app: FastifyInstance, deps: ReturnRouteDeps
       firstItem: string | null; lineCount: number; totalQty: string; sellable: number; defective: number; notRestocked: number;
       netAmount: string; refundAmount: string; refundMethod: string | null; drawerName: string | null;
     }>`
-      SELECT r.id, r.number, r.kind, r.occurred_at AS "occurredAt", u.full_name AS "createdByName",
+      SELECT r.id, r.number, CASE WHEN pending.id IS NULL THEN r.kind WHEN pending.closed_at IS NULL THEN 'pending'
+               WHEN EXISTS (SELECT FROM sales.exchange e WHERE e.return_id=r.id) THEN 'exchange' ELSE 'return' END kind,
+             pending.id AS "pendingCase", r.occurred_at AS "occurredAt", u.full_name AS "createdByName",
              sales.invoice_display_number(r.invoice_id) AS "invoiceNumber",
              (SELECT concat_ws(' · ', p.name_internal, v.size) || ' × ' || trim(trailing '.' FROM trim(trailing '0' FROM l.qty::text))
                 FROM sales.sale_return_line l
@@ -340,7 +342,7 @@ export function registerReturnRoutes(app: FastifyInstance, deps: ReturnRouteDeps
              (SELECT count(*)::int FROM sales.sale_return_line l WHERE l.return_id = r.id AND l.restock AND l.condition = 'sellable') AS sellable,
              (SELECT count(*)::int FROM sales.sale_return_line l WHERE l.return_id = r.id AND l.restock AND l.condition = 'defective') AS defective,
              (SELECT count(*)::int FROM sales.sale_return_line l WHERE l.return_id = r.id AND NOT l.restock) AS "notRestocked",
-             r.net_amount::text AS "netAmount", r.refund_amount::text AS "refundAmount",
+             r.net_amount::text AS "netAmount", coalesce(payout.amount,r.refund_amount)::text AS "refundAmount",
              coalesce((SELECT string_agg(m.name || ' (' || p.amount::text || ' ریال)', ' + ' ORDER BY p.method_code,p.id)
                FROM treasury.payment p JOIN treasury.payment_method m ON m.code=p.method_code
                WHERE p.return_id=r.id AND p.direction='out' AND p.status IN ('succeeded','settled','reconciled') HAVING count(*)>1),
@@ -349,7 +351,9 @@ export function registerReturnRoutes(app: FastifyInstance, deps: ReturnRouteDeps
         FROM sales.sale_return r
         LEFT JOIN identity.app_user u ON u.id = r.created_by
         LEFT JOIN treasury.payment_method pm ON pm.code = r.refund_method
-        LEFT JOIN sales.cash_shift cs ON cs.id = r.shift_id
+        LEFT JOIN sales.open_exchange pending ON pending.return_id=r.id
+        LEFT JOIN treasury.payment payout ON payout.id=pending.refund_id AND payout.status IN ('succeeded','settled','reconciled')
+        LEFT JOIN sales.cash_shift cs ON cs.id = coalesce(payout.shift_id,r.shift_id)
         LEFT JOIN identity.app_user su ON su.id = cs.user_id
        WHERE r.status = 'posted'
          AND platform.business_date(r.occurred_at) = platform.business_date()

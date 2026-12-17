@@ -183,8 +183,8 @@ type ChannelRow = PeriodSales & { channel: string; deltaSales: string };
 
 function PeriodNet({ row }: { row: PeriodSales }) {
   const exchangeDelta = BigInt(row.salesAmount) - BigInt(row.grossAmount) + BigInt(row.returnAmount);
-  return <><Money rial={row.salesAmount} exact />{exchangeDelta !== 0n &&
-    <small className="cell-sub">از تعویض <Money rial={exchangeDelta} size="sm" exact /></small>}</>;
+  return <span className="period-net"><Money rial={row.salesAmount} exact />{exchangeDelta !== 0n &&
+    <small className="cell-sub">از تعویض <Money rial={exchangeDelta} size="sm" exact /></small>}</span>;
 }
 
 function ChannelTable({ data }: { data: PeriodData }) {

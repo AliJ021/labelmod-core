@@ -15,37 +15,46 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-internal sealed class ReceiptStation : Form {
+internal sealed partial class ReceiptStation : Form {
+#if STATION_TEST
+    const string Origin = "https://station.invalid";
+#else
     const string Origin = "https://hesab.labelmod.com";
-    readonly string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabelMod", "ReceiptStation");
-    readonly WebView2 login = new WebView2(), receipt = new WebView2();
+#endif
+    readonly string folder;
+    readonly WebView2 receipt = new WebView2();
+    readonly Label standby = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleCenter,
+        Text="چاپ صندوق فعال است. می‌توانید این پنجره را کوچک کنید.", Visible=false };
+    Uri allowedPage;
     readonly ComboBox branches = new ComboBox(), printers = new ComboBox();
     readonly Button refresh = new Button(), toggle = new Button();
     readonly Label status = new Label();
     readonly Timer timer = new Timer { Interval = 1500 };
     readonly JavaScriptSerializer json = new JavaScriptSerializer();
-    readonly HttpClient http = new HttpClient(new HttpClientHandler { UseCookies=false, AllowAutoRedirect=false }) {
-        Timeout = TimeSpan.FromSeconds(5)
-    };
+    readonly HttpClient http;
     bool running, busy, rememberRunning;
     string branch, printer;
 
-    [STAThread] static void Main() {
+    internal ReceiptStation(string folder,HttpMessageHandler handler=null) {
+        this.folder=folder;
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-        Application.EnableVisualStyles();
-        Application.Run(new ReceiptStation());
-    }
-    ReceiptStation() {
-        Text="لیبل مد | چاپگر صندوق"; Size=new Size(1040,720);
-        var bar=new FlowLayoutPanel {Dock=DockStyle.Top, Height=78, RightToLeft=RightToLeft.Yes, AutoScroll=true};
+        http=new HttpClient(handler ?? new HttpClientHandler { UseCookies=false, AllowAutoRedirect=false }) {
+            Timeout=TimeSpan.FromSeconds(5)
+        };
+        FormClosed+=delegate {timer.Dispose();http.Dispose();};
+        Font=SystemFonts.MessageBoxFont;
+        Text="لیبل مد | چاپگر صندوق"; Size=new Size(930,640);
+        MinimumSize=new Size(480,340);
+        var bar=new FlowLayoutPanel {Dock=DockStyle.Top, AutoSize=true, Padding=new Padding(6), RightToLeft=RightToLeft.Yes};
         refresh.Text="۱. خواندن شعبه‌ها"; toggle.Text="۲. فعال‌کردن چاپ";
-        refresh.AutoSize=toggle.AutoSize=status.AutoSize=true;
+        refresh.AutoSize=toggle.AutoSize=true;
+        status.Dock=DockStyle.Top;status.Height=48;status.RightToLeft=RightToLeft.Yes;
+        status.Padding=new Padding(8,2,8,2);status.Text="در حال آماده‌سازی چاپ صندوق…";
         printers.DropDownStyle=branches.DropDownStyle=ComboBoxStyle.DropDownList;
-        printers.Width=210; branches.Width=150;
-        bar.Controls.AddRange(new Control[]{refresh, branches, printers, toggle, status});
-        login.Dock=receipt.Dock=DockStyle.Fill;
-        Controls.Add(login); Controls.Add(receipt); Controls.Add(bar);
-        login.BringToFront(); bar.BringToFront();
+        printers.Width=240; branches.Width=165;
+        bar.Controls.AddRange(new Control[]{refresh, branches, printers, toggle});
+        receipt.Dock=DockStyle.Fill;
+        Controls.Add(receipt); Controls.Add(standby); Controls.Add(status); Controls.Add(bar);
         toggle.Enabled=refresh.Enabled=false;
         refresh.Click += async delegate { await LoadChoices(); };
         toggle.Click += delegate {
@@ -55,29 +64,51 @@ internal sealed class ReceiptStation : Form {
                 SetRunning(false); return;
             }
             var choice=branches.SelectedItem as Branch;
-            if(choice==null || printers.SelectedItem==null) return;
+            if(choice==null || printers.SelectedItem==null) {
+                status.Text="برای شروع، شعبه و چاپگر را انتخاب کنید."; return;
+            }
             branch=choice.id; printer=printers.SelectedItem.ToString();
             try { File.WriteAllLines(Path.Combine(folder,"selection.txt"),new[]{branch,printer,"active"}); }
             catch(IOException) { status.Text="ذخیره انتخاب ممکن نشد."; return; }
             SetRunning(true);
         };
-        timer.Tick += async delegate { if(!busy && running) await Tick(); };
-        Shown += async delegate {
-            try {
-                Directory.CreateDirectory(folder);
-                var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(folder,"Profile"));
-                await Init(login,env); await Init(receipt,env);
-                login.Source=new Uri(Origin);
-                refresh.Enabled=true; status.Text="وارد حساب مسئول شعبه شوید و «خواندن شعبه‌ها» را بزنید.";
-                if(File.Exists(Path.Combine(folder,"selection.txt"))) {
-                    await LoadChoices();
-                    if(rememberRunning && branches.SelectedItem!=null && printers.SelectedItem!=null) {
-                        branch=((Branch)branches.SelectedItem).id; printer=printers.SelectedItem.ToString();
-                        SetRunning(true);
-                    }
+        timer.Tick += async delegate { if(!busy && running) await Tick(Available,receipt.CoreWebView2.PrintAsync); };
+        Shown += Start;
+    }
+    async void Start(object sender,EventArgs args) {
+        try {
+            Directory.CreateDirectory(folder);
+            var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(folder,"Profile"));
+            await Init(receipt,env);
+            refresh.Enabled=true; status.Text="وارد حساب مسئول شعبه شوید و «خواندن شعبه‌ها» را بزنید.";
+            if(File.Exists(Path.Combine(folder,"selection.txt"))) {
+                await LoadChoices();
+                if(rememberRunning && branches.SelectedItem!=null && printers.SelectedItem!=null) {
+                    branch=((Branch)branches.SelectedItem).id; printer=printers.SelectedItem.ToString();
+                    SetRunning(true);
                 }
-            } catch(Exception) { status.Text="راه‌اندازی Microsoft Edge WebView2 ممکن نشد."; }
-        };
+            }
+            if(!running) ShowLogin();
+        } catch(Exception ex) {
+            status.Text="راه‌اندازی WebView2 ممکن نشد. "+ex.GetType().Name+" 0x"+ex.HResult.ToString("X8");
+        }
+    }
+    void SetIdleMemory(bool idle) {
+        try {
+            receipt.CoreWebView2.MemoryUsageTargetLevel=idle
+                ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+        } catch(NotImplementedException) { } // Optional on older WebView2 runtimes.
+        catch(System.Runtime.InteropServices.COMException) { }
+    }
+    void ShowLogin() {
+        SetIdleMemory(false);
+        allowedPage=null; standby.Visible=false; receipt.Visible=true;
+        receipt.CoreWebView2.Navigate(Origin);
+    }
+    void Park() {
+        allowedPage=null; receipt.Visible=false; standby.Visible=true;
+        receipt.CoreWebView2.Navigate("about:blank");
+        SetIdleMemory(true);
     }
     async Task Init(WebView2 view,CoreWebView2Environment env) {
         await view.EnsureCoreWebView2Async(env);
@@ -85,8 +116,9 @@ internal sealed class ReceiptStation : Form {
         view.CoreWebView2.Settings.IsWebMessageEnabled=false;
         view.CoreWebView2.NewWindowRequested+=(o,e)=>e.Handled=true;
         view.CoreWebView2.NavigationStarting+=(o,e)=>{
+            if(e.Uri=="about:blank" && allowedPage==null) return;
             Uri u;
-            if(!Uri.TryCreate(e.Uri,UriKind.Absolute,out u) || u.GetLeftPart(UriPartial.Authority)!=Origin) e.Cancel=true;
+            if(!Uri.TryCreate(e.Uri,UriKind.Absolute,out u) || u.GetLeftPart(UriPartial.Authority)!=Origin || (running && u!=allowedPage)) e.Cancel=true;
         };
     }
     sealed class Branch {
@@ -99,7 +131,7 @@ internal sealed class ReceiptStation : Form {
     }
     sealed class Job { public Guid id {get;set;} public Guid invoiceId {get;set;} }
     async Task<Reply> Api(string path,object body) {
-        var cookies=await login.CoreWebView2.CookieManager.GetCookiesAsync(Origin+"/api/"+path);
+        var cookies=await receipt.CoreWebView2.CookieManager.GetCookiesAsync(Origin+"/api/"+path);
         using(var req=new HttpRequestMessage(body==null ? HttpMethod.Get : HttpMethod.Post,Origin+"/api/"+path)) {
             req.Headers.Add("Origin",Origin);
             req.Headers.Add("Cookie",string.Join("; ",cookies.Where(c=>c.Name.StartsWith("labelmod_")).Select(c=>c.Name+"="+c.Value)));
@@ -117,12 +149,12 @@ internal sealed class ReceiptStation : Form {
         }
     }
     async Task LoadChoices() {
-        refresh.Enabled=false;
+        refresh.Enabled=toggle.Enabled=false;
         try {
             var res=await Api("branches",null);
             branches.Items.Clear(); printers.Items.Clear();
             foreach(var b in res.branches) branches.Items.Add(b);
-            foreach(string p in PrinterSettings.InstalledPrinters) printers.Items.Add(p);
+            foreach(string p in await Task.Run(()=>PrinterSettings.InstalledPrinters.Cast<string>().ToArray())) printers.Items.Add(p);
             if(branches.Items.Count==1) branches.SelectedIndex=0;
             string file=Path.Combine(folder,"selection.txt");
             if(File.Exists(file)) {
@@ -141,7 +173,7 @@ internal sealed class ReceiptStation : Form {
         running=on; branches.Enabled=printers.Enabled=refresh.Enabled=!on;
         toggle.Text=on?"توقف دریافت":"فعال‌کردن چاپ";
         status.Text=on?"آمادهٔ دریافت رسید":"دریافت متوقف است";
-        if(on) timer.Start(); else timer.Stop();
+        if(on) {Park();timer.Interval=1500;timer.Start();} else {timer.Stop();ShowLogin();}
     }
     // An explicit offline/error flag is useful before handing paper to the spooler.
     // Some LAN drivers do not report one. PrintAsync remains authoritative for submission.
@@ -159,8 +191,17 @@ internal sealed class ReceiptStation : Form {
     }
     async Task Prepare(Guid invoiceId) {
         var target=new Uri(Origin+"/api/invoices/"+invoiceId+"/print");
-        var complete=new TaskCompletionSource<bool>();
-        EventHandler<CoreWebView2NavigationCompletedEventArgs> handler=(o,e)=>complete.TrySetResult(e.IsSuccess);
+        SetIdleMemory(false);
+        allowedPage=target;
+        ulong? navigation=null;
+        var complete=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler<CoreWebView2NavigationStartingEventArgs> started=(o,e)=>{
+            if(e.Uri==target.AbsoluteUri) navigation=e.NavigationId;
+        };
+        EventHandler<CoreWebView2NavigationCompletedEventArgs> handler=(o,e)=>{
+            if(navigation==e.NavigationId) complete.TrySetResult(e.IsSuccess && e.HttpStatusCode==200);
+        };
+        receipt.CoreWebView2.NavigationStarting+=started;
         receipt.CoreWebView2.NavigationCompleted+=handler;
         try {
             receipt.CoreWebView2.Navigate(target.AbsoluteUri);
@@ -175,22 +216,35 @@ internal sealed class ReceiptStation : Form {
                 await Task.Delay(100);
             }
             throw new TimeoutException();
-        } finally { receipt.CoreWebView2.NavigationCompleted-=handler; }
+        } finally {
+            receipt.CoreWebView2.NavigationStarting-=started;
+            receipt.CoreWebView2.NavigationCompleted-=handler;
+        }
     }
-    async Task Tick() {
+    delegate Task<CoreWebView2PrintStatus> PrintReceipt(CoreWebView2PrintSettings settings);
+    async Task Tick(Func<string,bool> available, PrintReceipt submit) {
         busy=true; toggle.Enabled=false;
-        try {await ProcessNext();}
-        finally {busy=false;toggle.Enabled=true;}
+        try {await ProcessNext(available,submit);}
+        finally {
+            if(!IsDisposed && running && allowedPage!=null) {
+                try {Park();}
+                catch(Exception) {timer.Stop();status.Text="لطفاً برنامهٔ چاپ را دوباره باز کنید.";}
+            }
+            busy=false;toggle.Enabled=true;
+        }
     }
-    async Task ProcessNext() {
+    async Task ProcessNext(Func<string,bool> available, PrintReceipt submit) {
         string path=null; bool enteredSpooler=false;
         try {
             string root="receipt-station/"+Guid.Parse(branch);
             var next=await Api(root+"/next",new{});
+            if(timer.Interval!=1500) {timer.Interval=1500;status.Text="آمادهٔ دریافت رسید";}
             if(next.job==null) return;
             path=root+"/jobs/"+next.job.id;
             var device=printer;
-            if(!await Task.Run(()=>Available(device))) throw new InvalidOperationException();
+            var check=Task.Run(()=>available(device));
+            if(await Task.WhenAny(check,Task.Delay(3000))!=check || !await check)
+                throw new InvalidOperationException();
             await Prepare(next.job.invoiceId);
             var settings=receipt.CoreWebView2.Environment.CreatePrintSettings();
             settings.PrinterName=device;
@@ -203,8 +257,9 @@ internal sealed class ReceiptStation : Form {
             while(watch.ElapsedMilliseconds<12000) {
                 var claim=await Api(path,new{action="start"});
                 if(claim.granted) {
+                    if(receipt.Source!=allowedPage || allowedPage==null) throw new InvalidOperationException();
                     enteredSpooler=true;
-                    var result=await receipt.CoreWebView2.PrintAsync(settings);
+                    var result=await submit(settings);
                     string action=result==CoreWebView2PrintStatus.Succeeded ? "done" :
                         result==CoreWebView2PrintStatus.PrinterUnavailable ? "unavailable" : "unknown";
                     // Never call PrintAsync again to recover a lost acknowledgement.
@@ -223,6 +278,7 @@ internal sealed class ReceiptStation : Form {
         } catch(UnauthorizedAccessException) {
             SetRunning(false);status.Text="با حساب دارای دسترسی گزارش شعبه دوباره وارد شوید.";
         } catch(Exception) {
+            if(path==null) timer.Interval=Math.Min(timer.Interval*2,12000);
             status.Text=enteredSpooler?"نتیجهٔ ارسال نامعلوم است؛ صف چاپ را بررسی کنید.":"ارتباط یا چاپگر آماده نیست.";
         }
         if(path!=null) try {await Api(path,new{action=enteredSpooler?"unknown":"unavailable"});} catch(Exception) { }

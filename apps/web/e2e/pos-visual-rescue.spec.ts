@@ -110,7 +110,7 @@ test("layout: card reader alone full width, then SnapPay | transfer side by side
   await shot(page, "more-open");
   await expect(moreToggle(page)).toHaveAttribute("aria-expanded", "true");
   await expect(morePanel(page).locator(".pay-chip")).toHaveText(["نقدی", "درگاه پرداخت"]);
-  for (const name of ["امتیاز باشگاه", "کارت هدیه", "لینک پرداخت"]) await expect(method(page, name), `${name} انتخاب‌شدنی نیست`).toHaveCount(0);
+  for (const name of ["اعتبار مشتری", "کارت هدیه", "لینک پرداخت"]) await expect(method(page, name), `${name} انتخاب‌شدنی نیست`).toHaveCount(0);
   const overflow = await morePanel(page).evaluate((el) => getComputedStyle(el).overflowY);
   expect(["visible", "clip"], "بخش بیشتر اسکرول تودرتو ندارد").toContain(overflow);
   await noOverflow(page, "layout");
@@ -167,7 +167,7 @@ test("unavailable: DigiPay tile is disabled with its reason on the tile; the res
   await expect(off.locator(".pay-unavailable-head")).toHaveText("ناموجود (4)");
   await expect(off.getByRole("listitem").filter({hasText:"دیجی‌پی"})).toContainText("برای این شعبه تنظیم نشده");
   await expect(off.getByRole("listitem").filter({ hasText: "لینک پرداخت" })).toContainText("ساخت لینک پرداخت هنوز در سرور پیاده نشده است");
-  for (const name of ["امتیاز باشگاه", "کارت هدیه"]) await expect(off.getByRole("listitem").filter({ hasText: name })).toContainText("ابتدا مشتری را به فاکتور وصل کنید.");
+  for (const name of ["اعتبار مشتری", "کارت هدیه"]) await expect(off.getByRole("listitem").filter({ hasText: name })).toContainText("ابتدا مشتری را به فاکتور وصل کنید.");
   await expect(off.getByRole("button"), "در بخش ناموجود هیچ دکمه یا گزینهٔ انتخابی نیست").toHaveCount(0);
   await expect(off.getByRole("radio")).toHaveCount(0);
   await expect(page.getByLabel("مبلغ (تومان)", { exact: true })).toHaveCount(0);

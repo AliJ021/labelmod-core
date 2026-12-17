@@ -345,3 +345,17 @@ test("money grouping preserves caret, exact payment payload, and collapsed navig
   await expect.poll(()=>payment).toMatchObject({methodCode:"cash",amount:"120000"});
   await expect(page.getByRole("complementary",{name:"پرداخت",exact:true}).locator(".checkout-lines--state")).toContainText("8٬000");
 });
+
+test("login clears and masks the password after failure",async({page,api})=>{
+  api.handlers.set("GET /auth/me",async route=>route.fulfill({status:401,json:{error:{code:"no_session",message:"وارد شوید"}}}));
+  api.handlers.set("POST /auth/login",async route=>route.fulfill({status:401,json:{error:{code:"invalid_credentials",message:"اطلاعات ورود صحیح نیست"}}}));
+  await page.goto("/");
+  await page.getByLabel("نام کاربری",{exact:true}).fill("test-user");
+  const password=page.getByLabel("رمز عبور",{exact:true});
+  await password.fill("test-password");
+  await page.getByRole("button",{name:"نمایش رمز"}).click();
+  await page.getByRole("button",{name:"ورود",exact:true}).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(password).toHaveValue("");
+  await expect(password).toHaveAttribute("type","password");
+});

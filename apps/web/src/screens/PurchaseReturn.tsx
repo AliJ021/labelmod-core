@@ -1,3 +1,4 @@
+import { useWarehousePages } from "./WarehousePages.tsx";
 /**
  * برگشت از خرید — کالایی که به تأمین‌کننده پس فرستاده می‌شود.
  *
@@ -31,7 +32,7 @@ import { Note } from "../components/ui/Note.tsx";
 import { StatusBadge } from "../components/ui/Status.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { formatJalaliMoment, formatQty } from "../lib/format.ts";
-import { ApiError } from "../lib/api.ts";
+import { api, ApiError } from "../lib/api.ts";
 import { useLatestQuery } from "../lib/use-latest-query.ts";
 import { ActionKeys, actionFor } from "../lib/action-key.ts";
 import { parseRial, tomanExact } from "../lib/money.ts";
@@ -66,16 +67,9 @@ const RETURN_COLUMNS: readonly Column<PurchaseReturnSummary>[] = [
 ];
 
 export function PurchaseReturn() {
-  const [list, setList] = useState<PurchaseReturnSummary[] | null>(null);
-  const [listError, setListError] = useState<string | null>(null);
-  const [listVersion, setListVersion] = useState(0);
-  const [formOpen, setFormOpen] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    setListError(null);
-    purchaseReturns.list().then((r) => { if (alive) setList(r.returns); }, (err: unknown) => { if (alive) setListError(message(err)); });
-    return () => { alive = false; };
-  }, [listVersion]);
+  const pages = useWarehousePages<PurchaseReturnSummary>("purchase-returns");
+  const {list,refresh:refreshList} = pages;
+  const [formOpen,setFormOpen] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchId, setBranchId] = useState("");
   const [reasons, setReasons] = useState<ReturnReason[]>([]);
@@ -124,10 +118,24 @@ export function PurchaseReturn() {
    * دارد و فقط تازه‌ترین‌ها را می‌دهد. برگشت از خریدی که سه ماه پیش
    * رسید شده، با فیلتر مرورگر هرگز پیدا نمی‌شد.
    */
-  const lookup = () =>
+  const [query, setQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [focusLine, setFocusLine] = useState("");
+  type Match = { lineId?:string;unitPrice?:string;id:string; number:string; occurredAt:string; warehouse:string; supplier:string; sku:string;
+    color:string|null; size:string|null; product:string; remaining:string };
+  const loadSources = useCallback((signal:AbortSignal) =>
+    api.get<{rows:Match[]; more:boolean}>(`/purchase-returns/sources?${new URLSearchParams({
+      branchId,search:query.trim(),offset:String(offset)
+    })}`,{signal}),[branchId,query,offset]);
+  const matches = useLatestQuery({key:JSON.stringify([branchId,query,offset]),load:loadSources,delay:260,
+    enabled:formOpen && !!branchId && query.trim().length>=2});
+  const lookup = (match?:Match) =>
     guarded(async () => {
       setPosted(null);
-      const receipt = await purchasing.receiptByNumber(number.trim(), branchId);
+      setSource(null);
+      const receipt = match ?? await purchasing.receiptByNumber(number.trim(), branchId);
+      setFocusLine(match?.lineId??match?.sku??"");
+      if (match) { setNumber(match.number); setQuery(""); setOffset(0); }
       const view = await purchaseReturns.returnable(receipt.id);
       setSource(view);
       setPicked(new Map());
@@ -178,7 +186,7 @@ export function PurchaseReturn() {
         purchaseReturns.create(body, { idempotencyKey: key }),
       );
       setPosted(sheet);
-      setListVersion((v) => v + 1);
+      refreshList();
       setSource(null);
       setPicked(new Map());
       setNumber("");
@@ -204,7 +212,7 @@ export function PurchaseReturn() {
                 key={b.id}
                 type="button"
                 className={b.id === branchId ? "btn btn--primary" : "btn"}
-                onClick={() => setBranchId(b.id)}
+                disabled={busy} onClick={() => {setBranchId(b.id);setSource(null);setOffset(0);setPicked(new Map());}}
               >
                 {b.name}
               </button>
@@ -212,6 +220,24 @@ export function PurchaseReturn() {
           </div>
         ) : null}
 
+        <div className="stack">
+          <label htmlFor="source-product">پیدا کردن رسید با نام یا کد کالا</label>
+          <input id="source-product" type="search" value={query} disabled={busy}
+            placeholder="مثلاً جکت جین" onChange={e=>{setQuery(e.target.value); setOffset(0);}} />
+          {query.trim().length>=2 && <div role="status" className="muted">{matches.loading ? "در حال یافتن رسیدها…" :
+            matches.error ? "جست‌وجو انجام نشد. دوباره تلاش کنید." :
+            matches.data && !matches.data.rows.length ? "رسیدی با تعداد قابل برگشت پیدا نشد." : null}</div>}
+          {matches.data?.rows.map((m,i)=><button key={i} type="button" className="btn stock-source" disabled={busy}
+            onClick={()=>void lookup(m)}>
+            <strong>{m.product} · {[m.color,m.size].filter(Boolean).join(" · ")} · قابل برگشت {formatQty(m.remaining)}</strong>
+            {m.unitPrice&&<small>قیمت خرید هر عدد {tomanExact(parseRial(m.unitPrice))} تومان</small>}
+            <small>{m.supplier} · {m.warehouse} · رسید <bdi>{m.number}</bdi> · {formatJalaliMoment(m.occurredAt)}</small>
+          </button>)}
+          {matches.data && (offset>0 || matches.data.more) ? <div>
+            <button type="button" className="btn" disabled={!offset} onClick={()=>setOffset(offset-20)}>قبلی</button>
+            <button type="button" className="btn" disabled={!matches.data.more} onClick={()=>setOffset(offset+20)}>بعدی</button>
+          </div>:null}
+        </div>
         <form
           className="stack list-card-form"
           style={{ gap: "var(--s-3)" }}
@@ -239,8 +265,8 @@ export function PurchaseReturn() {
           </button>
         </form>
         </div> : null}
-        {listError ? <p className="list-card-body" role="alert">{listError}</p>
-          : <DataTable<PurchaseReturnSummary> caption="برگه‌های برگشت از خرید؛ مبلغ‌ها به تومان" stack loading={list === null}
+        {pages.controls(busy)}
+        {pages.ready && (pages.showEmpty||list.length>0) && <DataTable<PurchaseReturnSummary> caption="برگه‌های برگشت از خرید؛ مبلغ‌ها به تومان" stack loading={list === null}
               rows={list ?? []} rowKey={(r) => r.id} columns={RETURN_COLUMNS}
               empty={{ title: "هنوز برگشتی ثبت نشده.", description: "برای برگشت کالا به تأمین‌کننده، «برگشت تازه» را بزنید و شمارهٔ رسید خرید را وارد کنید." }} />}
         {list?.length ? <div className="list-card-body"><Note>بهای فاکتور بدهی تأمین‌کننده را کم می‌کند و ارزش دفتری از موجودی خارج می‌شود؛ تفاوتشان حملی است که برای کالای پس‌فرستاده پرداخت شده و برنمی‌گردد و زیان ثبت می‌شود.</Note></div> : null}
@@ -287,7 +313,7 @@ export function PurchaseReturn() {
               انبار {source.warehouseName}
             </p>
             <ul className="lines">
-              {source.lines.map((l) => {
+              {[...source.lines].sort((a,b)=>Number(b.receiptLineId===focusLine||b.sku===focusLine)-Number(a.receiptLineId===focusLine||a.sku===focusLine)).map((l) => {
                 const max = Math.floor(Number(l.remainingQty));
                 const qty = picked.get(l.receiptLineId) ?? 0;
                 return (

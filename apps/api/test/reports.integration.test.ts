@@ -594,7 +594,7 @@ describe("گزارش‌ها", { skip }, () => {
 
   // ── خلاصه روز به تفکیک کانال (مهاجرت ۱۰۸) ─────────────────────────
 
-  type ChannelRow = { channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number; exchangeCount: number };
+  type ChannelRow = { breakdown: { sales: string; returns: string; difference: string }; channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number; exchangeCount: number };
   const channelsOf = async (username: string, query = "") => {
     const r = await get(username, `/reports/daily/channels?branchId=${BRANCH}${query}`);
     assert.equal(r.statusCode, 200, r.body);
@@ -623,7 +623,12 @@ describe("گزارش‌ها", { skip }, () => {
       assert.equal(own.profitVisible, false);
       assert.ok(own.channels.every(c => c.profitAmount === null), "null، نه \"0\"");
       for (const c of own.channels) assert.deepEqual(Object.keys(c).sort(),
-        ["channel", "exchangeCount", "invoiceCount", "profitAmount", "receivedAmount", "returnCount", "salesAmount", "salesShare"]);
+        ["breakdown", "channel", "exchangeCount", "invoiceCount", "profitAmount", "receivedAmount", "returnCount", "salesAmount", "salesShare"]);
+      for (const c of own.channels) {
+        assert.deepEqual(Object.keys(c.breakdown).sort(), ["difference", "returns", "sales"]);
+        const {sales, returns, difference} = c.breakdown;
+        assert.equal(BigInt(sales) - BigInt(returns) + BigInt(difference), BigInt(c.salesAmount));
+      }
     }
     const yesterday = (await sql<{ y: string }>`SELECT (platform.business_date()-1)::text AS y`.execute(handle.db)).rows[0]!.y;
     for (const user of [admin, supervisor, cashier, marketing]) for (const v of ["", `&date=${yesterday}`, "&date=2026-02-30"]) {

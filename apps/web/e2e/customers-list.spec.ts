@@ -68,7 +68,10 @@ test.describe("فهرست مشتریان (طرح ۱۰)", () => {
 
   test("the row action still opens the customer file", async ({ page, api }) => {
     api.defaults["GET /customers"] = { customers: ROWS, totals: { owed: "21500000", credit: "3200000" } };
-    api.defaults["GET /customers/c1"] = { customer: ROWS[0], invoices: [] };
+    api.defaults["GET /customers/c1"] = { customer: ROWS[0], invoices: Array.from({ length: 15 }, (_, i) => ({
+      id: "invoice-" + i, number: String(2500 + i), occurredAt: "2026-09-10T12:00:00Z", channel: "instagram",
+      netAmount: "235000000", paidAmount: "235000000", status: i ? "finalized" : "partially_returned",
+    })) };
     // پرونده اندازه‌های مشتری را هم می‌خواند؛ پاسخ ماک شده تا آزمون پیش از رسیدنشان تمام نشود.
     api.defaults["GET /measure-keys"] = { keys: [] };
     api.defaults["GET /customers/c1/measures"] = { measures: [] };
@@ -77,6 +80,12 @@ test.describe("فهرست مشتریان (طرح ۱۰)", () => {
     await expect(page.getByRole("heading", { name: /سارا احمدی/ }).last()).toBeVisible();
     await expect.poll(() => api.calls).toContain("GET /customers/c1/measures");
     expect(api.calls).toContain("GET /customers/c1");
+    const history = page.locator(".record-grid");
+    await expect(history.locator("tbody tr")).toHaveCount(15);
+    await expect(history.locator("tr").last()).toContainText("قطعی");
+    await expect(history).toContainText("مرجوعی جزئی");
+    await expect(history.locator("tr").last()).toContainText("اینستاگرام");
+    expect(await history.evaluate(el => el.parentElement!.scrollWidth - el.parentElement!.clientWidth)).toBeLessThanOrEqual(1);
   });
 
   test("the third card shows the unposted effect from the server; an older response without it shows no third card", async ({ page, api }) => {
@@ -131,4 +140,31 @@ test("عنوان مشتری شمارش کل و فیلتر سمت سرور دار
   await expect(filter.locator('option[value="ms"]')).toContainText("13");
   await filter.selectOption("ms");
   await expect.poll(()=>seen.at(-1)).toBe("ms");
+});
+
+test("customer page two retains its filters and resets on a new search", async ({page, api}) => {
+  const people = Array.from({length: 51}, (_, i) => ({...customer, id: "c" + i, fullName: "پوشاک مشتری " + (i + 1)}));
+  api.handlers.set("GET /customers", async (route, url) => {
+    const next = url.searchParams.get("page") === "2";
+    const filtered = url.searchParams.get("q") === "جدید";
+    const customers = filtered ? [{...customer, fullName: "مشتری جدید"}] : next ? people.slice(50) : people.slice(0, 50);
+    await route.fulfill({ json: { customers, hasMore: !filtered && !next,
+      totals: { owed: next ? "4300000" : "5300000", credit: "0" } } });
+  });
+  await page.goto("/?page=customers");
+  await page.getByLabel("عنوان مشتری").selectOption("ms");
+  const table = page.getByRole("table", { name: /فهرست مشتریان/ });
+  await expect(table.locator("tbody tr")).toHaveCount(50);
+  const bottom = page.getByRole("navigation", { name: "صفحه‌بندی مشتریان پایین فهرست" });
+  await bottom.getByRole("button", { name: "صفحهٔ بعد" }).click();
+  await expect(table.getByText("پوشاک مشتری 51")).toBeVisible();
+  expect(api.calls.some(c => c.includes("/customers?") && c.includes("title=ms") && c.includes("page=2"))).toBe(true);
+  await expect(table.locator("tfoot")).toContainText("430٬000");
+  await expect(bottom.getByRole("button", { name: "صفحهٔ بعد" })).toBeDisabled();
+  const search = page.getByRole("search", { name: "جست‌وجوی مشتری" }).getByRole("searchbox");
+  await search.fill("جدید");
+  await search.press("Enter");
+  await expect(table.getByText("مشتری جدید", {exact:true})).toBeVisible();
+  await expect(bottom).toHaveCount(0);
+  expect(api.calls.filter(c => c.includes("/customers?")).at(-1)).not.toContain("page=2");
 });

@@ -40,6 +40,9 @@ export interface Role {
 }
 
 export interface Customer {
+  spendableCredit?:string;
+  canReserve?:boolean;
+  guide?:{height:string;weight:string;number:string;recommendations:{sku:string;size:string}[]};
   salutation?: "mr" | "ms" | null;
   birthDate?: string | null;
   id: string;
@@ -129,6 +132,10 @@ export interface CustomerInvoice {
 export type RoleAssignment = { roleCode: string; branchId: string | null };
 
 export const people = {
+  webCredit:(id:string,input:{action:"list"}|{action:"cancel";branchId:string;reservationId:string}|
+    {action:"reserve";branchId:string;externalId:string;amount:string;total:string;transferRef:string})=>
+    api.post<{branches:{id:string;name:string}[];holds:{id:string;externalId:string;branchId:string;amount:string}[];available:string}>(
+      `/customers/${id}/web-credit`,input),
   users: (includeInactive = false) =>
     api.get<{ users: AppUser[] }>(`/users?includeInactive=${includeInactive}`),
 
@@ -161,9 +168,9 @@ export const people = {
   setPin: (id: string, pin: string | null) =>
     api.put<{ ok: boolean; hasPin: boolean }>(`/users/${id}/pin`, { pin }),
 
-  customers: (q = "", opts?: RequestOptions, title = "all", audience = "all") =>
-    api.get<{ customers: Customer[]; titleCounts?: Record<string, number>; totals?: CustomerLedgerTotals }>(
-      `/customers?${new URLSearchParams({ q: q.trim(), title, ...(audience !== "all" && { audience }) })}`,
+  customers: (q = "", opts?: RequestOptions, title = "all", audience = "all", page = 1) =>
+    api.get<{ customers: Customer[]; hasMore?: boolean; titleCounts?: Record<string, number>; totals?: CustomerLedgerTotals }>(
+      `/customers?${new URLSearchParams({ q: q.trim(), title, ...(audience !== "all" && { audience }), ...(page > 1 && { page: String(page) }) })}`,
       opts,
     ),
 

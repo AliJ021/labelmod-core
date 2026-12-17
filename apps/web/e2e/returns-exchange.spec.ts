@@ -334,3 +334,134 @@ for (const hasOriginal of [false,true]) test(`original receipt number opens repl
   expect((await quote).postDataJSON().lines[0]).toEqual({invoiceLineId:"l2",qty:"1"});
   await expect(page.getByRole("button",{name:"اضافه کردن پیراهن آزمایشی",exact:true})).toHaveCount(0);
 });
+
+test("pending exchange remains accessible after the original is returned",async({page,api})=>{
+  fixture(api);
+  let open=false;
+  api.handlers.set("GET /open-exchanges",async route=>{await route.fulfill({json:{cases:open?[{
+    id:"case1",version:1,number:invoice.number,invoiceId:"i1",original:"پالتو",warehouseId:"w1",
+    openedAt:invoice.occurredAt,customer:"مشتری تست",credit:"1000000",items:[]
+  }]:[]}});});
+  api.handlers.set("POST /open-exchanges",async route=>{
+    const body=route.request().postDataJSON();
+    expect(body).toMatchObject({action:"open",invoiceId:"i1",confirmed:true,lines:[{invoiceLineId:"l1",qty:"1"}]});
+    open=true;
+    await route.fulfill({json:{id:"case1"}});
+  });
+  await choose(page);
+  await page.getByRole("tab",{name:"تعویض",exact:true}).click();
+  await page.getByText("تعویض در چند نوبت",{exact:false}).click();
+  await page.getByRole("button",{name:"ثبت برگشت و باز نگه داشتن تعویض"}).click();
+  await page.getByRole("button",{name:"کالا را تحویل گرفتم؛ ثبت برگشت"}).click();
+  await expect(page.getByText("هنوز کالایی نزد مشتری نیست.")).toBeVisible();
+  const refund=page.getByRole("button",{name:"بازپرداخت کامل و بستن تعویض",exact:true});
+  await expect(refund).toBeVisible();
+  await expect(page.getByText("برگشت به فروشگاه",{exact:false})).toContainText("پالتو");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+  let closes=0;
+  api.handlers.set("POST /open-exchanges",async route=>{
+    const key=route.request().headers()["idempotency-key"];
+    expect(route.request().postDataJSON()).toMatchObject({action:"close",id:"case1",version:1,difference:"-1000000",method:"transfer",reference:"128119"});
+    closes++;
+    open=false;
+    api.defaults[`GET /open-exchanges/status/${key}`]={id:"case1"};
+    await route.fulfill({status:503,json:{error:{message:"نتیجه نامعلوم",code:"timeout"}}});
+  });
+  await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("transfer");
+  await expect(refund).toBeDisabled();
+  await page.getByLabel("شماره پیگیری").fill("   ");
+  await expect(refund).toBeDisabled();
+  await page.getByLabel("شماره پیگیری").fill("123");
+  await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("cash");
+  await expect(page.getByLabel("شماره پیگیری")).toHaveCount(0);
+  await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("card");
+  await expect(page.getByLabel("شماره پیگیری")).toHaveValue("");
+  await expect(refund).toBeDisabled();
+  await page.getByLabel("روش بازپرداخت انجام‌شده").selectOption("transfer");
+  await page.getByLabel("شماره پیگیری").fill("128119");
+  await refund.click();
+  await page.getByRole("button",{name:"مبلغ را پس دادم؛ ثبت تسویه"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:/بررسی وضعیت/}).click();
+  await expect(page.getByText(/تعویض فاکتور .* تسویه شد/)).toBeVisible();
+  expect(closes).toBe(1);
+});
+
+test("invoice starts exchange with a single eligible line and no write",async({page,api},info)=>{
+  fixture(api);
+  const unit = {...invoice.lines[0]!,qty:"1",netAmount:"1000000"};
+  const items=[unit,{...unit,id:"l2",lineNo:2,variationId:"v2",sku:"TEST-XL"}];
+  api.defaults["GET /invoices/i1/overview"]={invoice:{...invoice,lines:items,sellerName:"فروشندهٔ نمونه",createdByName:"صندوق‌دار نمونه"},remaining:"0",received:"2000000",
+    payments:[{id:"p1",amount:"2000000",status:"succeeded",direction:"in",kind:"cash",name:"نقد",settlement_id:null,settled_at:null,fee_amount:"0"}],
+    variants:[{id:"l1",size:"M",color:"مشکی"},{id:"l2",size:"XL",color:"سفید"}],exchangeLines:[{id:"l1",owner:"i1",qty:"1"}]};
+  await page.goto("/?page=invoices&invoices.id=i1");
+  const action=page.locator(".exchange-line");
+  await expect(action).toHaveCount(1);
+  await expect(action).toHaveAccessibleName(/TEST-M/);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  const mobile = page.viewportSize()!.width < 700;
+  await page.screenshot({path:info.outputPath("invoice.png"),fullPage:!mobile});
+  if (mobile) {
+    await page.locator(".invoice-operations").scrollIntoViewIfNeeded();
+    const hold = page.getByRole("button",{name:"تعلیق برای بررسی"});
+    await expect(hold).toBeInViewport({ratio:1});
+    await expect.poll(() => hold.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2));
+    })).toBe(true);
+    await page.screenshot({path:info.outputPath("invoice-operations.png")});
+  }
+  await action.click();
+  await expect(page.getByRole("button",{name:"کم کردن پیراهن آزمایشی",exact:true})).toBeEnabled();
+  await page.getByRole("button",{name:"بستن فرم",exact:true}).click();
+  expect(api.calls.some(c=>c.startsWith("POST /exchanges/")&&!c.startsWith("POST /exchanges/quote"))).toBe(false);
+});
+
+test("invoice layout separates the back link, cards and review controls", async ({page, api}) => {
+  fixture(api);
+  api.defaults["GET /invoices/i1/overview"] = {invoice, payments:[], remaining:"0", received:"2000000"};
+  await page.goto("/?page=invoices&invoices.id=i1");
+  const field = page.getByLabel("دلیل عملیات", {exact:true});
+  await expect(field).toBeVisible();
+  await fontsReady(page);
+  const detail = page.locator(".invoice-detail");
+  // Measure the resting layout, not the header's entrance transform.
+  await detail.locator(".invoice-detail-head").evaluate(async header => {
+    await Promise.allSettled(header.getAnimations().map(animation => animation.finished));
+  });
+  const cards = await detail.locator(":scope > .solid, :scope > .invoice-back").evaluateAll(nodes =>
+    nodes.map(el => { const {top, bottom} = el.getBoundingClientRect(); return {top, bottom}; }));
+  expect(cards.length).toBeGreaterThanOrEqual(5);
+  for (const [i, card] of cards.entries()) {
+    if (i) expect.soft(card.top - cards[i-1]!.bottom, "gap before card " + i).toBeGreaterThanOrEqual(12);
+  }
+  const input = (await field.boundingBox())!;
+  const hold = (await page.getByRole("button",{name:"تعلیق برای بررسی"}).boundingBox())!;
+  const width = (await detail.boundingBox())!.width;
+  if (width >= 700) {
+    expect.soft(input.width).toBeLessThanOrEqual(440);
+    expect.soft(hold.width).toBeLessThanOrEqual(240);
+    expect.soft(Math.abs(input.y - hold.y)).toBeLessThan(5);
+    expect(input.x - hold.x - hold.width).toBeGreaterThanOrEqual(8);
+  } else {
+    expect(hold.y - input.y - input.height).toBeGreaterThanOrEqual(8);
+  }
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test("archiving a draft never borrows or changes the review reason", async ({page,api}) => {
+  api.defaults["GET /invoices/i1/overview"] = {invoice:{...invoice,status:"draft"}, payments:[],canManage:true};
+  await page.goto("/?page=invoices&invoices.id=i1");
+  const hold = page.getByLabel("دلیل عملیات",{exact:true});
+  await hold.fill("بررسی شیفت");
+  const toggle = page.getByRole("button",{name:"حذف از فهرست",exact:true});
+  await toggle.click();
+  const archive = page.getByLabel("دلیل حذف از فهرست");
+  await expect(archive).toHaveValue("");
+  await expect(page.getByRole("button",{name:"تأیید حذف از فهرست"})).toBeDisabled();
+  await archive.fill("تکراری");
+  await expect(hold).toHaveValue("بررسی شیفت");
+  await toggle.click();
+  await toggle.click();
+  await expect(archive).toHaveValue("");
+  expect(api.calls.filter(c=>c.startsWith("POST /invoices/"))).toEqual([]);
+});

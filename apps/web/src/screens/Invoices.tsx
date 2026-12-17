@@ -1,3 +1,4 @@
+import { statusNames } from "../lib/invoice-status.ts";
 import { CreditSettlement } from "../components/CreditSettlement.tsx";
 import { printReceipt } from "../lib/receipt-print.ts";
 import { isMobileRegister } from "../lib/mobile-receipt.ts";
@@ -38,6 +39,7 @@ interface Row {
   channel?: string; remainingAmount?: string;
   /** تراشهٔ طرح ۱۰ از SQL: settled/open/returns برای فاکتور قطعی، وگرنه همان وضعیت. */
   chip?: string;
+  pendingExchangeId?: string|null;
   /** موبایل پوشیده (۴ رقم اول و آخر) از SQL؛ شمارهٔ کامل هرگز در فهرست نمی‌آید. */
   customerMobile?: string | null;
   waitingForManager?: boolean; canResume: boolean; needsReview: boolean | null;
@@ -55,8 +57,6 @@ interface ListResponse { rows: Row[]; total: number; pageSize: number; summary?:
  */
 const STATUS_KEYS: readonly StatusKey[] = ["all", "settled", "open", "exchanged", "returns", "cancelled"];
 const LEGACY_KEYS: readonly StatusKey[] = ["finalized", "returned"];
-const statusNames: Record<string, string> = { draft: "پیش‌نویس", finalized: "قطعی", paid: "پرداخت‌شده", cancelled: "لغوشده", returned: "مرجوع‌شده", partially_returned: "مرجوعی جزئی",
-  exchanged: "تعویض", settled: "تسویه‌شده", open: "مانده‌دار", returns: "مرجوعی" };
 /** نشان وضعیت ردیف (طرح ۱۰): آیکون + برچسب، نه فقط رنگ. وضعیت ناشناخته «نامعلوم» است. */
 const statusTone: Record<string, StatusState> = { draft: "draft", finalized: "active", paid: "completed", cancelled: "cancelled", returned: "warning", partially_returned: "warning",
   exchanged: "completed", settled: "completed", open: "active" };
@@ -269,7 +269,8 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
         <div className="scroll-x"><table className="grid invoice-table"><caption className="sr-only">فهرست فاکتورها؛ مبلغ‌ها به تومان</caption>
           <thead><tr><th>شمارهٔ فاکتور</th><th>مشتری</th><th>کانال</th><th>روش دریافت</th><th className="num">مبلغ (تومان)</th><th className="num">مانده</th><th>وضعیت</th><th>عملیات</th></tr></thead>
           <tbody>{query.data.rows.map(row => <tr key={row.id}>
-            <td data-label="شمارهٔ فاکتور"><span className="num invoice-no">{row.number ?? "بدون شماره"}</span><small>{date(row.occurredAt)} · {row.creatorName ?? "ثبت‌کنندهٔ نامعلوم"}</small></td>
+            <td data-label="شمارهٔ فاکتور"><span className="num invoice-no">{row.number ?? "بدون شماره"}</span><small>{date(row.occurredAt)} · {row.creatorName ?? "ثبت‌کنندهٔ نامعلوم"}</small>
+              {row.pendingExchangeId && <a className="btn" href={`/?page=returns&returns.tab=exchanges&returns.pending=${row.pendingExchangeId}&returns.branch=${row.branchId}`}>ادامهٔ تعویض باز</a>}</td>
             <td data-label="مشتری">{row.customerName ?? "مشتری عمومی"}{row.customerMobile ? <small><bdi dir="ltr" className="num">{row.customerMobile}</bdi></small> : null}</td>
             <td data-label="کانال">{row.channel ? channelLabel(row.channel) : "—"}<small>{row.branchName}</small></td>
             <td data-label="روش دریافت">{row.paymentMethods || "بدون دریافت"}</td>
@@ -286,8 +287,8 @@ export function Invoices({ access }: { access?: NavAccess } = {}) {
           {/* ردیف جمع (طرح ۱۰): همان جمع‌های SQL کل این فیلتر، نه جمع این صفحه در مرورگر. */}
           {summary && tab === "list" ? <tfoot><tr>
             <th scope="row" colSpan={4}>جمع {formatCount(summary.count)} فاکتور این فیلتر</th>
-            <td className="num">{toman(BigInt(summary.payableAmount))}</td>
-            <td className="num">{toman(BigInt(summary.remainingAmount))}</td>
+            <td data-label="مبلغ (تومان)" className="num">{toman(BigInt(summary.payableAmount))}</td>
+            <td data-label="مانده (تومان)" className="num">{toman(BigInt(summary.remainingAmount))}</td>
             <td colSpan={2} />
           </tr></tfoot> : null}</table></div>
         <nav className="row between" aria-label="صفحه‌بندی فاکتورها"><button type="button" className="btn" disabled={Number(page) <= 1} onClick={() => setPage(String(Number(page)-1))}>قبلی</button>
@@ -331,7 +332,7 @@ const reviewActions = {
 type ReviewEvent = {id:string; at:string; actor:string|null; reason:string; action:keyof typeof reviewActions};
 
 function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBack: () => void; onResume: (row:Pick<Row,"id"|"branchId">)=>Promise<void>; resumeError:string }) {
-  const load = useCallback((signal: AbortSignal) => api.get<{ invoice: Invoice; canSettle?:boolean; linkedReceipts?:Array<{number:string;amount:string;at:string}>; smsReceipt?: InvoiceSms|null; payments: DraftPayment[]; exchanges?: {id:string; number:string; source:boolean; transfer:string}[]; canManage?:boolean; canDecide?:boolean; refundMode?:"original"|"managed"|null; reviewHistory?: ReviewEvent[]; canEditLines?:boolean; canVoidTogether?:boolean; exchangeHistory?: {id:string; at:string; removed:string; added:string; collect:string; refund:string}[]; exchangesOnly?:boolean; remaining?:string }>(`/invoices/${encodeURIComponent(id)}/overview`, { signal }), [id]);
+  const load = useCallback((signal: AbortSignal) => api.get<{ invoice: Invoice; received?:string;pendingExchangeId?:string|null;variants?:{id:string;color:string|null;size:string|null}[];exchangeLines?:{id:string;owner:string;qty:string}[];canSettle?:boolean; linkedReceipts?:Array<{number:string;amount:string;at:string}>; smsReceipt?: InvoiceSms|null; payments: DraftPayment[]; exchanges?: {id:string; number:string; source:boolean; transfer:string}[]; canManage?:boolean; canDecide?:boolean; refundMode?:"original"|"managed"|null; reviewHistory?: ReviewEvent[]; canEditLines?:boolean; canVoidTogether?:boolean; exchangeHistory?: {id:string; at:string; removed:string; added:string; collect:string; refund:string}[]; exchangesOnly?:boolean; remaining?:string }>(`/invoices/${encodeURIComponent(id)}/overview`, { signal }), [id]);
   const [settling,setSettling] = useState(false);
   const [settledNote,setSettledNote] = useState("");
   const [revision,setRevision] = useState(0);
@@ -344,11 +345,13 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
     try { await api.patch(`/invoices/${id}/review`,{hold,reason:reason.trim(),...managerDecision}); setReason(""); setRevision(n => n+1); }
     catch(err) { setIssue(errorMessage(err)); } finally { setPending(false); }
   }
+  const [target,setTarget]=useState<{id:string;owner:string}|null>(null);
   const [documentAction,setDocumentAction] = useState<"edit"|"return"|"void"|null>(null);
   const [editing, setEditing] = useState(false);
   const refundKeys = useRef(new ActionKeys());
   const [refundOpen, setRefundOpen] = useState(false);
   const [archive, setArchive] = useState(false);
+  const [archiveReason, setArchiveReason] = useState("");
   const editingLock = useRef(false);
   const pendingPick = useRef<{variationId:string; key:string} | null>(null);
   async function change(fn: () => Promise<unknown>) {
@@ -381,17 +384,27 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
       pendingPick.current = null;
     });
   }
-  return <section className="invoice-detail stack"><button className="btn invoice-back" type="button" onClick={onBack}>بازگشت به فاکتورها</button>
+  return <section className="invoice-detail stack">
+    <button className="btn invoice-back" type="button" onClick={onBack}>
+      <Icon name="chevron" size="sm" />بازگشت به فاکتورها
+    </button>
     {q.loading ? <ResultState kind="loading" title="در حال دریافت جزئیات…" /> : q.error ? <ResultState kind="error" title={errorMessage(q.error)} /> : inv && <>
       <header className="solid pad invoice-detail-head">
-        <div className="invoice-detail-heading"><div><h1>فاکتور {inv.number ?? "پیش‌نویس"}</h1>
+        <div className="invoice-detail-heading"><div><h1>فاکتور <bdi>{inv.number ?? "پیش‌نویس"}</bdi></h1>
           <span className="muted">{date(inv.occurredAt)} · {channelLabel(inv.channel)}</span></div>
           <StatusBadge state={statusTone[state] ?? "unknown"} label={statusNames[state] ?? state} /></div>
         <dl className="invoice-detail-totals">
           <div><dt>قابل پرداخت</dt><dd><Money rial={inv.payableAmount} size="lg" /></dd></div>
-          {q.data?.remaining !== undefined && inv.status !== "draft" && <div><dt>ماندهٔ فاکتور</dt><dd><Money rial={q.data.remaining} size="lg" /></dd></div>}
+          {q.data?.received !== undefined && <div><dt>دریافتی</dt><dd><Money rial={q.data.received} size="lg"/></dd></div>}
+          {q.data?.remaining !== undefined && inv.status !== "cancelled" && <div><dt>ماندهٔ فاکتور</dt><dd><Money rial={q.data.remaining} size="lg" /></dd></div>}
           <div><dt>فروشنده</dt><dd>{inv.sellerName ?? inv.createdByName ?? "نامشخص"}</dd></div>
         </dl>
+        <div className="invoice-next" data-state={state}>
+          {q.data?.pendingExchangeId?<a className="btn btn--primary" href={`/?page=returns&returns.tab=exchanges&returns.pending=${q.data.pendingExchangeId}&returns.branch=${inv.branchId}`}>ادامهٔ تعویض باز</a>:
+           <strong>{waiting?"منتظر بررسی مدیر":state==="open"?"ماندهٔ فاکتور را بررسی کنید":state==="settled"?"تسویه شده":state==="cancelled"?"فاکتور لغو شده":state==="exchanged"?"سابقهٔ تعویض در این فاکتور ثبت شده":null}</strong>}
+      {!waiting && inv.status==="draft" && inv.channel==="pos" && <button type="button" className="btn" disabled={pending} onClick={()=>void onResume(inv)}>ادامه در صندوق برای ویرایش یا لغو</button>}
+      {["finalized", "paid", "partially_returned", "returned"].includes(inv.status) && <>{isMobileRegister() && <MobileReceiptButton id={inv.id}/>}<a className="btn" href={`/api/invoices/${inv.id}/print`} target="_blank" rel="noopener">چاپ فاکتور / ذخیره PDF</a></>}
+        </div>
         {q.data?.reviewHistory?.length ? <details>
           <summary>سابقهٔ تعلیق و تصمیم‌ها</summary>
           <ol className="stack">{q.data.reviewHistory.map(event => <li key={event.id}>
@@ -413,7 +426,7 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
           <span>رسید <bdi>{r.number}</bdi> · {date(r.at)}</span><Money rial={r.amount} />
         </div>)}
       </section>}
-      {inv.customerId && q.data?.canSettle && q.data.remaining && BigInt(q.data.remaining)>0n &&
+      {inv.customerId && !q.data?.pendingExchangeId && !waiting && ["paid","finalized","partially_returned"].includes(inv.status) && q.data?.canSettle && q.data.remaining && BigInt(q.data.remaining)>0n &&
         <section className="solid pad stack">
           <button type="button" className="btn btn--primary" aria-expanded={settling}
             onClick={()=>{setSettling(v=>!v);setSettledNote("");}}>{settling ? "بستن فرم تسویه" : "تسویه فاکتور"}</button>
@@ -423,32 +436,54 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
       <section className="solid pad stack"><h2>اقلام فاکتور</h2>
       {editable && <button className="btn" onClick={()=>setEditing(!editing)}>{editing ? "پایان ویرایش" : "ویرایش اقلام"}</button>}
       {editable && editing && <PosProductPicker warehouseId={inv.warehouseId} busy={pending} onPick={pick} />}
-      <div className="scroll-x"><table className="grid"><thead><tr><th>کالا</th><th>تعداد</th><th>قیمت واحد (تومان)</th><th>مبلغ (تومان)</th></tr></thead>
-        <tbody>{inv.lines.map(l => <tr key={l.id}><td>{l.productName}<small><bdi>{l.sku}</bdi></small>{editing && editable &&
-          <button className="btn" disabled={pending} onClick={()=>void change(()=>pos.removeLine(id,l.id))}>حذف قلم</button>}</td><td>{l.qty}</td><td>{toman(BigInt(l.listPrice ?? l.unitPrice))}</td><td>{toman(BigInt(l.netAmount))}</td></tr>)}</tbody></table></div>
+      <ul className="invoice-goods">
+        {inv.lines.map(l=>{
+          const match=q.data?.exchangeLines?.find(x=>x.id===l.id);
+          const variant=q.data?.variants?.find(x=>x.id===l.id)??l;
+          return <li key={l.id}>
+            <div><strong>{l.productName}</strong><small><bdi>{l.sku}</bdi>{(variant.color || variant.size) && <> · {variant.color} <bdi>{variant.size}</bdi></>}</small></div>
+            <div><small>تعداد</small><bdi>{l.qty}</bdi></div>
+            <div><small>قیمت واحد</small><Money rial={l.listPrice??l.unitPrice}/></div>
+            <div><small>مبلغ نهایی</small><Money rial={l.netAmount}/></div>
+            {editing && editable && <button className="btn" disabled={pending} onClick={()=>void change(()=>pos.removeLine(id,l.id))}>حذف قلم</button>}
+            {match && !q.data?.pendingExchangeId && <button className="btn exchange-line" type="button" aria-label={"تعویض "+l.productName+" "+l.sku}
+              aria-pressed={target?.id===l.id} onClick={()=>{
+                setTarget(match);setDocumentAction("edit");
+                requestAnimationFrame(()=>document.getElementById("invoice-exchange")?.focus());
+              }}>تعویض</button>}
+          </li>;
+        })}
+      </ul>
       </section>
-      <section className="solid pad stack"><h2>عملیات فاکتور</h2>
+      <section className="solid pad stack invoice-operations"><h2>عملیات فاکتور</h2>
       {issue && <p role="alert">{issue}</p>}
       {inv.reviewReason && <p role="status">{waiting ? "منتظر تصمیم مدیر" : "در انتظار بررسی"} · <bdi style={{overflowWrap:"anywhere"}}>{inv.reviewReason}</bdi></p>}
       {waiting && <p className="muted">{canAct
         ? "اجازهٔ ادامه، پیش‌نویس را برای صندوق‌دار باز می‌کند. برای لغو یا برگشت وجه، همان گزینه را مستقیم انتخاب کنید."
         : "تا تصمیم مدیر، امکان تغییر یا ادامهٔ این پیش‌نویس وجود ندارد."}</p>}
-      {canAct && ["draft","finalized","paid","partially_returned"].includes(inv.status) && <div className="stack">
-        <Field label="دلیل عملیات"><input value={reason} maxLength={200} onChange={e => setReason(e.target.value)} /></Field>
-        <button className="btn" disabled={pending || !reason.trim()} onClick={() => void review(!inv.reviewReason)}>{waiting ? "اجازهٔ ادامهٔ فروش" : inv.reviewReason ? "رفع تعلیق" : "تعلیق برای بررسی"}</button>
-      </div>}
-      {(["finalized","paid","partially_returned"].includes(inv.status) || (q.data?.exchangeHistory?.length && inv.lines.length > 0)) ? <div className="invoice-actions">
-        {inv.channel === "web" ? <a className="btn" href="/?page=returns&returns.tab=web">رسیدگی به درخواست مرجوعی سایت</a> : <>
-          <button className="btn" aria-pressed={documentAction==="edit"} onClick={()=>setDocumentAction("edit")}>ویرایش اقلام</button>
-          <button className="btn" aria-pressed={documentAction==="return"} onClick={()=>setDocumentAction("return")}>مرجوعی و بازپرداخت</button>
-          {q.data?.canVoidTogether !== false && <button className="btn" aria-pressed={documentAction==="void"} onClick={()=>setDocumentAction("void")}>ابطال کامل و تسویه</button>}
-        </>}
-      </div> : null}
-      {documentAction && <Returns key={documentAction} linkedId={id} action={documentAction} onPosted={()=>{
-        setDocumentAction(null); setRevision(n=>n+1);
-      }}/>}
-      {!waiting && inv.status==="draft" && inv.channel==="pos" && <button type="button" className="btn" disabled={pending} onClick={()=>void onResume(inv)}>ادامه در صندوق برای ویرایش یا لغو</button>}
-      {canAct && inv.status === "draft" && outstanding.length === 0 && <button className="btn" disabled={pending || !reason.trim()} onClick={()=>void change(()=>api.post(`/invoices/${id}/cancel`,{reason:reason.trim(),...managerDecision}))}>لغو پیش‌نویس</button>}
+      <div className="invoice-tools">
+        {!q.data?.pendingExchangeId && !inv.reviewReason && (["finalized","paid","partially_returned"].includes(inv.status) || (q.data?.exchangeHistory?.length && inv.lines.length > 0)) ? <div className="invoice-actions">
+          {inv.channel === "web" ? <>
+            <button type="button" className="btn" aria-pressed={documentAction==="edit"} onClick={()=>{setTarget(null);setDocumentAction("edit");}}>تعویض اقلام سایت</button>
+            <a className="btn" href="/?page=returns&returns.tab=web">رسیدگی به درخواست مرجوعی سایت</a>
+          </> : <>
+            <button className="btn" aria-pressed={documentAction==="edit"} onClick={()=>{setTarget(null);setDocumentAction("edit");}}>ویرایش اقلام</button>
+            <button className="btn" aria-pressed={documentAction==="return"} onClick={()=>{setTarget(null);setDocumentAction("return");}}>مرجوعی و بازپرداخت</button>
+            {q.data?.canVoidTogether !== false && <button className="btn btn--danger" aria-pressed={documentAction==="void"} onClick={()=>{setTarget(null);setDocumentAction("void");}}>ابطال کامل و تسویه</button>}
+          </>}
+        </div> : null}
+        {canAct && ["draft","finalized","paid","partially_returned"].includes(inv.status) && <div className="invoice-review">
+          <Field label="دلیل عملیات"><input placeholder={waiting ? "علت تصمیم مدیر" : inv.reviewReason ? "علت رفع تعلیق" : "علت بررسی فاکتور"} value={reason} maxLength={200} onChange={e => setReason(e.target.value)} /></Field>
+          <button className="btn" disabled={pending || !reason.trim()} onClick={() => void review(!inv.reviewReason)}>{waiting ? "اجازهٔ ادامهٔ فروش" : inv.reviewReason ? "رفع تعلیق" : "تعلیق برای بررسی"}</button>
+          {inv.status === "draft" && outstanding.length === 0 && <button className="btn btn--danger" disabled={pending || !reason.trim()} onClick={()=>void change(()=>api.post(`/invoices/${id}/cancel`,{reason:reason.trim(),...managerDecision}))}>لغو پیش‌نویس</button>}
+        </div>}
+      </div>
+      {documentAction && !q.data?.pendingExchangeId && <div id="invoice-exchange" className="stack" tabIndex={-1}>
+        <button type="button" className="btn" onClick={()=>{setTarget(null);setDocumentAction(null);}}>بستن فرم</button>
+        <Returns key={documentAction+(target?.id??"")} linkedId={target?.owner??id} {...(target?{initialLine:target.id}:{})} action={documentAction} onPosted={()=>{
+        setTarget(null); setDocumentAction(null); setRevision(n=>n+1);
+      }}/></div>}
+
       {canAct && inv.status === "draft" && q.data?.refundMode && outstanding.length > 0 &&
         (refundOpen ? <DraftRefundPanel originalOnly={q.data.refundMode==="original"} payments={outstanding} busy={pending} onCancel={()=>setRefundOpen(false)}
           onConfirm={(why,reference,payout)=>void change(async()=>{
@@ -457,11 +492,11 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
             await refundKeys.current.run(JSON.stringify(body),key=>pos.refundDraft(id,body,key));
             setRefundOpen(false);
           })}/> : <button className="btn" onClick={()=>setRefundOpen(true)}>برگشت وجه و لغو پیش‌نویس</button>)}
-      {!waiting && (q.data?.canManage || (inv.status === "draft" && editable && outstanding.length === 0)) && !q.data?.exchangeHistory?.length && ["draft","cancelled","returned"].includes(inv.status) && <div className="stack">
-        <button className="btn" onClick={()=>setArchive(!archive)}>حذف از فهرست</button>
-        {archive && <><Field label="دلیل حذف از فهرست"><input maxLength={200} value={reason} onChange={e=>setReason(e.target.value)} /></Field>
-          <button className="btn" disabled={pending || !reason.trim()} onClick={()=>void change(async()=>{
-            await api.post(`/invoices/${id}/cancel`,{reason,archive:true}); onBack();
+      {!waiting && (q.data?.canManage || (inv.status === "draft" && editable && outstanding.length === 0)) && !q.data?.exchangeHistory?.length && ["draft","cancelled","returned"].includes(inv.status) && <div className="invoice-archive">
+        <button className="btn" aria-expanded={archive} disabled={pending} onClick={()=>{setArchiveReason("");setArchive(!archive);}}>حذف از فهرست</button>
+        {archive && <><Field label="دلیل حذف از فهرست"><input maxLength={200} value={archiveReason} onChange={e=>setArchiveReason(e.target.value)} /></Field>
+          <button className="btn btn--danger" disabled={pending || !archiveReason.trim()} onClick={()=>void change(async()=>{
+            await api.post(`/invoices/${id}/cancel`,{reason:archiveReason.trim(),archive:true}); onBack();
           })}>تأیید حذف از فهرست</button></>}
       </div>}
       </section><section className="solid pad stack">
@@ -469,7 +504,7 @@ function InvoiceDetail({ id, onBack, onResume, resumeError }: { id: string; onBa
       {q.data?.smsReceipt && <ReceiptStatus receipt={q.data.smsReceipt} />}
       <h2>گردش پرداخت</h2>
       <p className="muted">کاربر صادرکننده · {inv.createdByName ?? "نامشخص"}</p>{q.data?.payments.length ? q.data.payments.map(p => <p key={p.id}>{p.name} · {toman(BigInt(p.amount))} تومان · {p.direction === "in" ? "دریافت" : "برگشت"} · {({succeeded:"موفق",settled:"تسویه‌شده",reconciled:"تطبیق‌شده",reversed:"برگشت‌خورده",failed:"ناموفق",pending:"در انتظار",unknown:"نامشخص"} as Record<string,string>)[p.status] ?? p.status}</p>) : q.data?.linkedReceipts?.length ? <p>وصول این فاکتور در بخش دریافت‌های خزانه آمده است.</p> : <p>پرداختی ثبت نشده است.</p>}
-      {["finalized", "paid", "partially_returned", "returned"].includes(inv.status) && <>{isMobileRegister() && <MobileReceiptButton id={inv.id}/>}<a className="btn" href={`/api/invoices/${inv.id}/print`} target="_blank" rel="noopener">چاپ فاکتور / ذخیره PDF</a></>}</section>
+</section>
     </>}
   </section>;
 }

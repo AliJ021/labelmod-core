@@ -414,7 +414,7 @@ function CashMoves({matchReceipts}: {matchReceipts:boolean}) {
           <p className="empty">هنوز حرکتی ثبت نشده.</p>
         ) : (
           <div className="scroll-x">
-            <table className="grid">
+            <table className="grid record-grid">
               <thead>
                 <tr>
                   <th>تاریخ</th>
@@ -428,15 +428,15 @@ function CashMoves({matchReceipts}: {matchReceipts:boolean}) {
               <tbody>
                 {rows.map((t) => (
                   <tr key={t.id}>
-                    <td>{when(t.occurredAt)}</td>
-                    <td>{PURPOSE_LABEL[t.purpose] ?? t.purpose}</td>
-                    <td>
+                    <td data-label="تاریخ">{when(t.occurredAt)}</td>
+                    <td data-label="نوع">{PURPOSE_LABEL[t.purpose] ?? t.purpose}</td>
+                    <td data-label="از / به">
                       {t.fromAccountName ?? "—"}
                       {t.toAccountName !== null ? ` ← ${t.toAccountName}` : ""}
                     </td>
-                    <td>{t.partyName ?? t.expenseAccountName ?? "—"}</td>
-                    <td className="num">{toman(BigInt(t.amount))}</td>
-                    <td>{t.note ?? "—"}</td>
+                    <td data-label="طرف">{t.partyName ?? t.expenseAccountName ?? "—"}</td>
+                    <td data-label="مبلغ (تومان)" className="num">{toman(BigInt(t.amount))}</td>
+                    <td data-label="شرح">{t.note ?? "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -526,7 +526,7 @@ function Cheques() {
         ) : shown.length === 0 ? (
           <p className="empty">{rows.length === 0 ? "هنوز چکی ثبت نشده." : "چکی با این جهت نیست."}</p>
         ) : (
-          <div className="scroll-x"><table className="grid cheque-table">
+          <div className="scroll-x"><table className="grid record-grid cheque-table">
             <caption className="sr-only">چک‌ها؛ مبلغ‌ها به تومان</caption>
             <thead><tr><th>شمارهٔ چک</th><th>جهت</th><th>طرف</th><th>سررسید</th><th className="num">مبلغ (تومان)</th><th>وضعیت</th><th>عملیات</th></tr></thead>
             <tbody>
@@ -534,15 +534,15 @@ function Cheques() {
               const actions = actionsFor(c);
               return (
                 <tr key={c.id}>
-                  <td><span className="num">{c.chequeNo}</span><small>{c.bankName}</small></td>
-                  <td>{c.direction === "received" ? "دریافتی" : "پرداختی"}</td>
-                  <td>{c.partyName ?? "—"}{c.depositAccountName !== null ? <small>{c.depositAccountName}</small> : null}</td>
+                  <td data-label="شمارهٔ چک"><span className="num">{c.chequeNo}</span><small>{c.bankName}</small></td>
+                  <td data-label="جهت">{c.direction === "received" ? "دریافتی" : "پرداختی"}</td>
+                  <td data-label="طرف">{c.partyName ?? "—"}{c.depositAccountName !== null ? <small>{c.depositAccountName}</small> : null}</td>
                   {/* طرح ۱۰: «سررسیدگذشته» / «نزدیک سررسید» از `urgency` سرور، نه مقایسه با ساعت مرورگر. */}
-                  <td>{when(c.dueOn)}{c.urgency === "overdue" ? <small className="cheque-urgency" data-urgency="overdue">سررسیدگذشته</small>
+                  <td data-label="سررسید">{when(c.dueOn)}{c.urgency === "overdue" ? <small className="cheque-urgency" data-urgency="overdue">سررسیدگذشته</small>
                     : c.urgency === "due_soon" ? <small className="cheque-urgency" data-urgency="due_soon">نزدیک سررسید</small> : null}</td>
-                  <td className="num">{toman(BigInt(c.amount))}</td>
-                  <td><StatusBadge state={CHEQUE_TONE[c.status] ?? "unknown"} label={CHEQUE_STATUS[c.status] ?? c.status} /></td>
-                  <td>
+                  <td data-label="مبلغ (تومان)" className="num">{toman(BigInt(c.amount))}</td>
+                  <td data-label="وضعیت"><StatusBadge state={CHEQUE_TONE[c.status] ?? "unknown"} label={CHEQUE_STATUS[c.status] ?? c.status} /></td>
+                  <td data-label="عملیات">
                   {acting !== null && acting.id === c.id ? (
                     <form
                       className="row"

@@ -20,3 +20,4 @@ createRoot(root).render(
 
 import "./styles/workspace.css";
 import "./styles/signature.css";
+import "./styles/atelier.css";

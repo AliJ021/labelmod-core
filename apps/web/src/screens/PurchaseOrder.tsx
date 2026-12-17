@@ -1,5 +1,6 @@
+import { useWarehousePages } from "./WarehousePages.tsx";
 import { HelpHint } from "../components/ui/HelpHint.tsx";
-import { AmountInput } from "../components/ui/AmountInput.tsx";
+import { ReceiptBulkAdd } from "./ReceiptBulkAdd.tsx";
 /**
  * سفارش خرید — تعهد به تأمین‌کننده.
  *
@@ -32,7 +33,7 @@ import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 import { DataTable, type Column } from "../components/ui/DataTable.tsx";
 import { ApiError } from "../lib/api.ts";
 import { ActionKeys, actionFor } from "../lib/action-key.ts";
-import { parseRial, rialFromTomanInput, toman } from "../lib/money.ts";
+import { parseRial, toman } from "../lib/money.ts";
 import { pos, type Branch } from "../lib/pos.ts";
 import {
   ORDER_STATUS,
@@ -92,13 +93,11 @@ export function PurchaseOrder() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierId, setSupplierId] = useState("");
 
-  const [list, setList] = useState<OrderSummary[]>([]);
+  const pages = useWarehousePages<OrderSummary>("purchase-orders");
+  const {list,refresh:refreshList} = pages;
   const [order, setOrder] = useState<Order | null>(null);
   const inline = useInlineDetail(order?.id);
 
-  const [barcode, setBarcode] = useState("");
-  const [qty, setQty] = useState("1");
-  const [price, setPrice] = useState("");
   const [closeReason, setCloseReason] = useState("");
 
   const [busy, setBusy] = useState(false);
@@ -122,9 +121,8 @@ export function PurchaseOrder() {
           setBranchId(first.id);
           setWarehouseId(first.warehouses[0]?.id ?? "");
         }
-        const [s, l] = await Promise.all([purchasing.suppliers(), purchaseOrders.list()]);
+        const s = await purchasing.suppliers();
         setSuppliers(s);
-        setList(l);
       } catch (err) {
         setError(message(err));
       }
@@ -144,7 +142,6 @@ export function PurchaseOrder() {
     }
   }
 
-  const refreshList = async () => setList(await purchaseOrders.list());
 
   const start = () =>
     guarded(async () => {
@@ -155,29 +152,13 @@ export function PurchaseOrder() {
       );
       setOrder(fresh);
       setFormOpen(false);
-      await refreshList();
+      refreshList();
     });
 
   const load = (id: string) =>
     guarded(async () => {
       setDone(null);
       setOrder(await purchaseOrders.get(id));
-    });
-
-  const addLine = () =>
-    guarded(async () => {
-      if (!order) return;
-      const rial = rialFromTomanInput(price);
-      if (rial === null) throw new ApiError(400, "bad_price", "قیمت توافقی معتبر نیست.", null);
-      setOrder(
-        await purchaseOrders.setLine(order.id, {
-          barcode: barcode.trim(),
-          qty: qty.trim(),
-          unitPrice: rial.toString(),
-        }),
-      );
-      setBarcode("");
-      setQty("1");
     });
 
   const removeLine = (lineId: string) =>
@@ -194,21 +175,21 @@ export function PurchaseOrder() {
       );
       setOrder(sent);
       setDone(`سفارش ${sent.number ?? ""} فرستاده شد. هیچ سندی زده نشد — سفارش یک تعهد است.`);
-      await refreshList();
+      refreshList();
     });
 
   const makeReceipt = () =>
     guarded(async () => {
       if (!order) return;
-      const receipt = await keys.run(
+      await keys.run(
         actionFor(`order-receipt:${order.id}`, order.lines.map((l) => l.remainingQty)),
         (key) => purchaseOrders.makeReceipt(order.id, { idempotencyKey: key }),
       );
       setDone(
-        `پیش‌نویس رسید ساخته شد با ${receipt.lines.length} قلم. ` +
+        `پیش‌نویس رسید سفارش ${order.number} با شمارش صفر ساخته شد. ` +
           `در زبانه «رسید خرید» بازش کنید، با فاکتور تأمین‌کننده تطبیق دهید و ثبت کنید.`,
       );
-      await refreshList();
+      refreshList();
     });
 
   const close = () =>
@@ -216,7 +197,7 @@ export function PurchaseOrder() {
       if (!order) return;
       setOrder(await purchaseOrders.close(order.id, closeReason.trim() || undefined));
       setCloseReason("");
-      await refreshList();
+      refreshList();
     });
 
   const pending = (order?.lines ?? []).filter((l) => Number(l.remainingQty) > 0).length;
@@ -281,7 +262,8 @@ export function PurchaseOrder() {
             {busy ? "…" : "ساخت پیش‌نویس سفارش"}
           </button>
         </div> : null}
-        {list.length === 0 ? (
+        {pages.controls(busy,()=>setOrder(null))}
+        {!pages.ready || (!pages.showEmpty && !list.length) ? null : list.length === 0 ? (
           <p className="empty">هنوز سفارشی ثبت نشده.</p>
         ) : (
           <div className="po-table"><DataTable<OrderSummary> expandedRow={inline.expandedRow}
@@ -336,52 +318,17 @@ export function PurchaseOrder() {
             </p>
           ) : null}
 
-          {editable ? (
-            <form
-              className="stack"
-              style={{ gap: "var(--s-2)" }}
-              onSubmit={(e) => {
-                e.preventDefault();
-                void addLine();
-              }}
-            >
-              <span className="muted small">افزودن قلم — بارکد، تعداد، قیمت توافقی</span>
-              <div className="rcpt-add">
-                <input
-                  value={barcode}
-                  onChange={(e) => setBarcode(e.target.value)}
-                  placeholder="بارکد"
-                  autoComplete="off"
-                  aria-label="بارکد"
-                />
-                <input
-                  value={qty}
-                  onChange={(e) => setQty(e.target.value)}
-                  inputMode="decimal"
-                  placeholder="تعداد"
-                  aria-label="تعداد"
-                />
-                <AmountInput
-                  value={price}
-                  onChange={(e) => setPrice(e.target.value)}
-                  inputMode="numeric"
-                  placeholder="قیمت توافقی (تومان)"
-                  aria-label="قیمت توافقی به تومان"
-                />
-                <button
-                  type="submit"
-                  className="btn btn--primary"
-                  disabled={busy || barcode.trim() === "" || price.trim() === ""}
-                >
-                  افزودن
-                </button>
-              </div>
-              <p className="muted small" style={{ margin: 0 }}>
-                قیمت توافقی فقط برای مقایسه است. بهای واقعی را{" "}
-                <strong>فاکتور تأمین‌کننده</strong> تعیین می‌کند، نه این عدد.
-              </p>
-            </form>
-          ) : null}
+          {editable && <ReceiptBulkAdd key={order.id} order={order} disabled={busy} runOrder={async send=>{
+            if(busy)return false;
+            setBusy(true);
+            try {
+              const next=await send();
+              setOrder(next);
+              setDone("تعداد و قیمت توافقی در سفارش ذخیره شدند.");
+              refreshList();
+              return true;
+            } finally {setBusy(false);}
+          }}/>}
 
           {order.lines.length === 0 ? (
             <p className="empty">هنوز قلمی اضافه نشده.</p>

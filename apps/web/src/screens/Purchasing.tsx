@@ -1,3 +1,5 @@
+import {parseQty} from "../lib/receipt-bulk.ts";
+import { useWarehousePages } from "./WarehousePages.tsx";
 import { HelpHint } from "../components/ui/HelpHint.tsx";
 import { ExcelButton } from "../components/ExcelExport.tsx";
 import { ReceiptLabels } from "../components/ReceiptLabels.tsx";
@@ -97,7 +99,8 @@ export function Purchasing() {
   const [payAccounts, setPayAccounts] = useState<PayAccount[]>([]);
   const [expenseAccounts, setExpenseAccounts] = useState<ExpenseAccount[]>([]);
 
-  const [list, setList] = useState<ReceiptSummary[]>([]);
+  const pages = useWarehousePages<ReceiptSummary>("receipts");
+  const {list,refresh:refreshList} = pages;
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const inline = useInlineDetail(receipt?.id);
 
@@ -108,9 +111,7 @@ export function Purchasing() {
   const [invoiceNo, setInvoiceNo] = useState("");
 
   // فرم قلم
-  const [barcode, setBarcode] = useState("");
-  const [qty, setQty] = useState("1");
-  const [price, setPrice] = useState("");
+
 
   // فرم هزینه
   const [chargeOpen, setChargeOpen] = useState(false);
@@ -132,7 +133,12 @@ export function Purchasing() {
    */
   const [bulkPending, setBulkPending] = useState(false);
   const bulkPendingRef = useRef(false);
-  const busyAll = busy || bulkPending;
+  const [scanning,setScanning] = useState(false);
+  const [edits,setEdits]=useState(new Map<string,string>());
+  const [unverified,setUnverified]=useState(false);
+  const dirty=edits.size>0;
+  const busyAll = busy || bulkPending || scanning || unverified;
+  const clearEdit=(id:string)=>setEdits(prev=>{const next=new Map(prev);next.delete(id);return next;});
   /**
    * نسخهٔ رسید نمایش‌داده‌شده: هر تغییر رسید (باز کردن، ثبت، ابطال، ویرایش) از
    * `showReceipt` می‌گذرد و نسخه را جلو می‌برد. پاسخ گروهی فقط وقتی نشانده می‌شود که
@@ -157,16 +163,14 @@ export function Purchasing() {
           setBranchId(first.id);
           setWarehouseId(first.warehouses[0]?.id ?? "");
         }
-        const [s, p, e, l] = await Promise.all([
+        const [s, p, e] = await Promise.all([
           purchasing.suppliers(),
           purchasing.payAccounts(),
           purchasing.expenseAccounts(),
-          purchasing.receipts(),
         ]);
         setSuppliers(s);
         setPayAccounts(p);
         setExpenseAccounts(e);
-        setList(l);
       } catch (err) {
         setError(message(err));
       }
@@ -174,6 +178,7 @@ export function Purchasing() {
   }, []);
 
   function showReceipt(next: Receipt | null) {
+    if(next?.id!==receiptIdRef.current || next?.status!=="draft")setEdits(new Map());
     receiptGen.current += 1;
     receiptIdRef.current = next?.id ?? null;
     setReceipt(next);
@@ -214,7 +219,6 @@ export function Purchasing() {
     }
   }
 
-  const refreshList = async () => setList(await purchasing.receipts());
 
   const addSupplier = () => guarded(async () => {
     const body = { code: supplierCode.trim(), name: supplierName.trim() };
@@ -246,7 +250,7 @@ export function Purchasing() {
       showReceipt(draft);
       setInvoiceNo("");
       setFormOpen(false);
-      await refreshList();
+      refreshList();
     });
 
   const open = (id: string) =>
@@ -255,37 +259,18 @@ export function Purchasing() {
       showReceipt(await purchasing.receipt(id));
     });
 
-  const addLine = () =>
-    guarded(async () => {
-      if (!receipt) return;
-      const rial = rialFromTomanInput(price);
-      if (rial === null) throw new ApiError(400, "bad_price", "قیمت خرید معتبر نیست.", null);
-
-      const body = {
-        barcode: barcode.trim(),
-        qty: qty.trim(),
-        unitPrice: rial.toString(),
-      };
-      const next = await keys.run(actionFor(`line:${receipt.id}`, body), (key) =>
-        purchasing.addLine(receipt.id, body, { idempotencyKey: key }),
-      );
-      showReceipt(next);
-      setBarcode("");
-      setQty("1");
-      // قیمت عمداً پاک نمی‌شود: یک محموله معمولاً چند قلم با یک نرخ
-      // دارد و پاک‌کردنش یعنی تایپ دوباره در هر اسکن.
-    });
-
   const setLineQty = (lineId: string, nextQty: string) =>
     guarded(async () => {
       if (!receipt) return;
       showReceipt(await purchasing.setLine(receipt.id, lineId, { qty: nextQty }));
+      clearEdit(lineId);
     });
 
   const removeLine = (lineId: string) =>
     guarded(async () => {
       if (!receipt) return;
       showReceipt(await purchasing.removeLine(receipt.id, lineId));
+      clearEdit(lineId);
     });
 
   const addCharge = () =>
@@ -324,19 +309,25 @@ export function Purchasing() {
   const post = () =>
     guarded(async () => {
       if (!receipt) return;
-      const posted = await keys.run(`receipt-post:${receipt.id}`, (key) =>
-        purchasing.post(receipt.id, { idempotencyKey: key }),
-      );
+      if(dirty||unverified||scanning)return;
+      const expected=receipt.linkedOrder?.lines.map(l=>({id:l.id,qty:l.remainingQty}));
+      const posted = await keys.run(actionFor(`receipt-post:${receipt.id}`,expected??[]), (key) =>
+        purchasing.post(receipt.id, { idempotencyKey: key },expected),
+      ).catch(async err=>{
+        if(!(err instanceof ApiError)||err.status===0||err.status>=500)setUnverified(true);
+        if(err instanceof ApiError && err.code==="order_changed") showReceipt(await purchasing.receipt(receipt.id));
+        throw err;
+      });
       showReceipt(posted);
       setDone(`رسید ${posted.number ?? ""} ثبت شد — کالا وارد انبار و سند به دفتر رفت.`);
-      await refreshList();
+      refreshList();
     });
 
   const cancel = () =>
     guarded(async () => {
       if (!receipt) return;
       showReceipt(await purchasing.cancel(receipt.id));
-      await refreshList();
+      refreshList();
     });
 
   const goods = receipt ? parseRial(receipt.goodsAmount) : 0n;
@@ -421,13 +412,14 @@ export function Purchasing() {
             {busy ? "…" : "رسید خرید تازه"}
           </button>
         </div> : null}
-        {list.length === 0 ? (
+        {pages.controls(busyAll||dirty,()=>showReceipt(null))}
+        {!pages.ready || (!pages.showEmpty && !list.length) ? null : list.length === 0 ? (
           <p className="empty">هنوز رسیدی ثبت نشده.</p>
         ) : (
           <DataTable<ReceiptSummary> expandedRow={inline.expandedRow} caption="رسیدهای خرید؛ مبلغ‌ها به تومان" stack rows={list} rowKey={(r) => r.id} columns={RECEIPT_COLUMNS}
             rowActions={(r) => (
               <button type="button" className="icon-button invoice-icon" aria-label={`باز کن ${r.number ?? "پیش‌نویس"}`} title="باز کن"
-                aria-expanded={receipt?.id === r.id} onClick={() => receipt?.id === r.id ? showReceipt(null) : void open(r.id)} disabled={busyAll}>
+                aria-expanded={receipt?.id === r.id} onClick={() => receipt?.id === r.id ? showReceipt(null) : void open(r.id)} disabled={busyAll||dirty}>
                 <Icon name="chevron" size="sm" />
               </button>
             )} />
@@ -464,61 +456,35 @@ export function Purchasing() {
             rows:receipt.lines.map(l=>[l.sku,l.barcode,l.productName,l.color,l.size,l.qty,l.unitPrice,l.lineAmount,l.chargeAlloc]),
           }]} />}
           {receipt.status !== "cancelled" && receipt.lines.length > 0 && <ReceiptLabels key={JSON.stringify([receipt.id, receipt.lines.map(l => [l.id,l.qty])])} receipt={receipt} />}
-          {editable ? (
-            <form
-              className="stack"
-              style={{ gap: "var(--s-2)" }}
-              onSubmit={(e) => {
-                e.preventDefault();
-                void addLine();
-              }}
-            >
-              <span className="muted small">افزودن قلم — بارکد را اسکن کنید</span>
-              <div className="rcpt-add">
-                <input
-                  value={barcode}
-                  onChange={(e) => setBarcode(e.target.value)}
-                  placeholder="بارکد"
-                  autoComplete="off"
-                  aria-label="بارکد"
-                />
-                {/*
-                  `type="text"` نه `type="number"`: صفحه‌کلید فارسی «۴۸»
-                  می‌فرستد و ورودی عددی مرورگر آن را دور می‌اندازد.
-                */}
-                <input
-                  value={qty}
-                  onChange={(e) => setQty(e.target.value)}
-                  inputMode="decimal"
-                  placeholder="تعداد"
-                  aria-label="تعداد"
-                />
-                <AmountInput
-                  value={price}
-                  onChange={(e) => setPrice(e.target.value)}
-                  inputMode="numeric"
-                  placeholder="قیمت خرید (تومان)"
-                  aria-label="قیمت خرید به تومان"
-                />
-                <button
-                  type="submit"
-                  className="btn btn--primary"
-                  disabled={busyAll || barcode.trim() === "" || price.trim() === ""}
-                >
-                  افزودن
-                </button>
-              </div>
-              <p className="muted small" style={{ margin: 0 }}>
-                همان کالا با همان قیمت روی یک سطر جمع می‌شود؛ با قیمت متفاوت، سطر تازه.
-              </p>
-            </form>
-          ) : null}
+          {unverified&&<div role="alert">نتیجهٔ ثبت مشخص نیست. وضعیت رسید را دوباره بخوانید.
+            <button type="button" className="btn" disabled={busy} onClick={()=>void guarded(async()=>{
+              const updated=await purchasing.receipt(receipt.id);
+              showReceipt(updated);setUnverified(false);refreshList();
+              setDone(updated.status==="posted"?"این رسید قبلاً ثبت شده است.":"وضعیت فعلی رسید به‌روز شد.");
+            })}>بررسی نتیجهٔ ثبت</button></div>}
+          {dirty&&<p role="status">ابتدا تعداد اصلاح‌شده را ذخیره یا لغو کنید.</p>}
+          {editable && receipt.linkedOrder && <section className="delivery-card stack">
+            <h4>محصولات سفارش <bdi>{receipt.linkedOrder.number}</bdi></h4>
+            {receipt.linkedOrder.lines.map(l=>{
+              const actual = receipt.lines.filter(r=>r.orderLineId===l.id).reduce((sum,r)=>sum+Math.round(Number(r.qty)*1000),0)/1000;
+              const extra = actual-Number(l.remainingQty);
+              return <div key={l.id} className="delivery-line"><strong>{l.productName} · {l.color} <bdi>{l.size}</bdi></strong>
+                <span>مانده {formatQty(l.remainingQty)} · در این رسید {formatQty(String(actual))}</span>
+                {extra>0 && <strong role="status" className="over-delivery">{formatQty(extra.toFixed(3))} عدد اضافه بر سفارش</strong>}
+              </div>;
+            })}
+            <button type="button" className="btn" disabled={busyAll||dirty} onClick={()=>void guarded(async()=>{
+              showReceipt(await keys.run(`fill:${receipt.id}`,key=>purchasing.fillOrder(receipt.id,{idempotencyKey:key})));
+            })}>دریافت همهٔ اقلام</button>
+            <small>فقط کسری تا ماندهٔ فعلی اضافه می‌شود. تعداد بیشتر و قیمت اصلاح‌شده حفظ می‌شود.</small>
+          </section>}
           {editable ? (
             <ReceiptBulkAdd
               // کلید رسید: انتخاب رنگ/سایز و نرخ مال همین رسید است و با رسید دیگر از نو ساخته می‌شود.
               key={receipt.id}
-              receiptId={receipt.id}
-              disabled={busyAll}
+              receipt={receipt}
+              setScanning={setScanning}
+              disabled={busyAll||dirty}
               runBulk={runBulk}
             />
           ) : null}
@@ -545,16 +511,20 @@ export function Purchasing() {
                       <button
                         type="button"
                         onClick={() => void setLineQty(l.id, String(Number(l.qty) - 1))}
-                        disabled={busyAll || Number(l.qty) <= 1}
+                        disabled={busyAll || edits.has(l.id) || Number(l.qty) <= 1}
                         aria-label={`کم کردن ${l.productName}`}
                       >
                         −
                       </button>
-                      <span className="num">{Number(l.qty)}</span>
+                      <DraftQuantity key={l.id+l.qty} label={l.productName+" "+(l.color??"")+" "+(l.size??"")} qty={l.qty}
+                        raw={edits.get(l.id)??String(Number(l.qty))}
+                        setRaw={value=>{if(parseQty(value)&&Number(parseQty(value))===Number(l.qty))clearEdit(l.id);
+                          else setEdits(prev=>new Map(prev).set(l.id,value));}}
+                        disabled={busyAll} save={value=>void setLineQty(l.id,value)}/>
                       <button
                         type="button"
                         onClick={() => void setLineQty(l.id, String(Number(l.qty) + 1))}
-                        disabled={busyAll}
+                        disabled={busyAll||edits.has(l.id)}
                         aria-label={`اضافه کردن ${l.productName}`}
                       >
                         +
@@ -748,7 +718,7 @@ export function Purchasing() {
               <button
                 type="button"
                 className="btn btn--primary"
-                disabled={busyAll || receipt.lines.length === 0}
+                disabled={busyAll || dirty || receipt.lines.length === 0}
                 onClick={() => void post()}
               >
                 {busy ? "…" : "ثبت رسید"}
@@ -774,4 +744,18 @@ export function Purchasing() {
 
     </div>
   );
+}
+
+function DraftQuantity({qty,label,save,disabled,raw,setRaw}:{raw:string;setRaw:(s:string)=>void;qty:string;label:string;save:(v:string)=>void;disabled:boolean}) {
+  const parsed=parseQty(raw);
+  return <div className="draft-quantity">
+    <input aria-label={"شمارش "+label} value={raw} inputMode="decimal" disabled={disabled}
+      onChange={e=>setRaw(e.target.value)} aria-invalid={!parsed} onKeyDown={e=>{
+        if(e.key==="Enter"){e.preventDefault();if(parsed)save(parsed);}
+        if(e.key==="Escape")setRaw(String(Number(qty)));
+      }}/>
+    {(!parsed||Number(parsed)!==Number(qty))&&<button type="button" disabled={disabled} onClick={()=>setRaw(String(Number(qty)))}>لغو</button>}
+    {!parsed?<small role="alert">تعداد معتبر وارد کنید</small>:Number(parsed)!==Number(qty)?
+      <button type="button" className="btn" disabled={disabled} onClick={()=>save(parsed)}>ذخیره تعداد</button>:null}
+  </div>;
 }

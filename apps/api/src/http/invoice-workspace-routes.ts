@@ -1,3 +1,4 @@
+import { ReturnService } from "../sales/return.ts";
 import { readExchangeReceipt } from "../sales/exchange-receipt.ts";
 import type { FastifyInstance } from "fastify";
 import { sql } from "kysely";
@@ -6,7 +7,7 @@ import type { Db } from "../db/client.ts";
 import { AuthError, type ResolvedSession } from "../auth/service.ts";
 import { can, requireForSession } from "../auth/permission.ts";
 import { assertBranch, branchesOf } from "../sales/scope.ts";
-import { requireInvoiceRead, requireInvoiceReadOf } from "../sales/invoice-access.ts";
+import { canListBranch, requireInvoiceRead, requireInvoiceReadOf } from "../sales/invoice-access.ts";
 import { InvoiceError, InvoiceService, invoiceToJson } from "../sales/invoice.ts";
 import { invoicePage, INVOICE_PAGE_CSP, receiptFooterFromSettings, latinDigits } from "../sales/invoice-page.ts";
 import { visibleDraftRefundMode } from "../sales/draft-refund-access.ts";
@@ -26,7 +27,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     await requireInvoiceRead(db, s);
     const { branchId, date } = z.object({ branchId: z.uuid(), date: z.iso.date() }).parse(req.query);
     await assertBranch(db, s.userId, branchId);
-    const all = (await can(db, { userId: s.userId, operation: "report.view", viaPin: s.pinUnlocked })).verdict === "allow";
+    const all = await canListBranch(db,s);
     const result = await sql`
       WITH recent AS (
         SELECT i.* FROM sales.invoice i
@@ -41,11 +42,12 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
         CASE WHEN e.id IS NULL THEN i.status ELSE 'exchanged' END AS status,
         coalesce(root.channel,i.channel) AS channel, i.occurred_at AS "occurredAt",
         actor.full_name AS "creatorName", c.full_name AS "customerName",
-        coalesce(e.replacement_value-e.returned_value,i.payable_amount)::text AS "payableAmount",
+        (CASE WHEN platform.business_date(sr.occurred_at)=platform.business_date(i.occurred_at) THEN e.replacement_value-e.returned_value ELSE i.payable_amount END)::text AS "payableAmount",
         coalesce(pay.methods,'') AS "paymentMethods",
         greatest(0,i.payable_amount-i.paid_amount-sales.receipt_allocated(i.id)-coalesce(e.transfer_amount,0)
           -coalesce((SELECT sum(r.receivable_applied) FROM sales.sale_return r WHERE r.invoice_id=i.id AND r.status='posted'),0))::text AS "remainingAmount"
       FROM recent i LEFT JOIN sales.exchange e ON e.replacement_invoice_id=i.id
+      LEFT JOIN sales.sale_return sr ON sr.id=e.return_id
       LEFT JOIN sales.invoice root ON root.id=sales.report_root(coalesce(e.receipt_root_id,e.original_invoice_id))
       LEFT JOIN sales.customer c ON c.id=i.customer_id
       LEFT JOIN identity.app_user actor ON actor.id=coalesce(e.actor_id,i.seller_id,i.created_by)
@@ -77,7 +79,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const numberSearch = latinDigits(q.search);
     const scope = await branchesOf(db, s.userId);
     if (q.branchId) await assertBranch(db, s.userId, q.branchId);
-    const all = (await can(db, { userId: s.userId, operation: "report.view", viaPin: s.pinUnlocked })).verdict === "allow";
+    const all = await canListBranch(db,s);
     // یک تعریف برای ردیف، فیلتر، شمارش تراشه و جمع (طرح ۱۰). پایه بدون وضعیت است تا شمارش هر تراشه
     // بگوید «اگر مرا بزنی چند تا می‌بینی».
     //   دریافتی  ورود موفق (succeeded/settled/reconciled).
@@ -99,7 +101,8 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
              WHEN i.status IN ('finalized','paid') THEN CASE WHEN i.payable_amount-(CASE WHEN i.status='draft' THEN coalesce(pay.amount,0) ELSE i.paid_amount END)-coalesce(ex.transfer_amount,0)-ret.debt-sales.receipt_allocated(i.id) > 0 THEN 'open' ELSE 'settled' END
              ELSE i.status END AS chip
       FROM sales.invoice i LEFT JOIN sales.customer c ON c.id=i.customer_id
-      LEFT JOIN (SELECT DISTINCT receipt_root_id FROM sales.exchange WHERE receipt_root_id IS NOT NULL) roots ON roots.receipt_root_id=i.id
+      LEFT JOIN (SELECT receipt_root_id FROM sales.exchange WHERE receipt_root_id IS NOT NULL
+        UNION SELECT root_id FROM sales.open_exchange WHERE closed_at IS NOT NULL) roots ON roots.receipt_root_id=i.id
       LEFT JOIN LATERAL sales.exchanged_receipt_totals(roots.receipt_root_id) family ON true
       LEFT JOIN sales.exchange ex ON ex.replacement_invoice_id=i.id
       LEFT JOIN LATERAL (SELECT coalesce(sum(r.receivable_applied),0) AS debt,
@@ -119,7 +122,8 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const filter = sql`(${q.status}='all' OR i.status=${q.status} OR i.chip=${q.status}
       OR (${q.status}='finalized' AND i.status IN ('paid','partially_returned')))`;
     const result = await sql`WITH i AS (${scoped})
-      SELECT i.id,sales.invoice_display_number(i.id) AS number,i.status,i.chip,i.channel,i.branch_id AS "branchId",b.name AS "branchName",
+      SELECT i.id,sales.invoice_display_number(i.id) AS number,i.status,i.chip,
+        (SELECT id FROM sales.open_exchange c WHERE c.root_id=i.id AND c.closed_at IS NULL) AS "pendingExchangeId",i.channel,i.branch_id AS "branchId",b.name AS "branchName",
       i.shift_id AS "shiftId",i.created_by AS "createdBy",creator.full_name AS "creatorName",
       i.finalized_by AS "finalizedBy",finisher.full_name AS "finalizerName",i.customer_name AS "customerName",
       i.customer_mobile_masked AS "customerMobile",
@@ -242,7 +246,7 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
     const inv = await invoices.byId(id);
     if (!inv) throw new InvoiceError("invoice_not_found", "فاکتور یافت نشد", 404);
     await assertBranch(db, s.userId, inv.branchId);
-    if (inv.createdBy !== s.userId && inv.sellerId !== s.userId) await requireForSession(db, s, "report.view");
+    if (inv.createdBy !== s.userId && inv.sellerId !== s.userId && !await canListBranch(db,s)) await requireForSession(db, s, "invoice.view_branch");
     const exchanges = await sql<{ id: string; number: string; source: boolean; transfer: string }>`
       SELECT other.id,sales.invoice_display_number(other.id) AS number,e.original_invoice_id=${id}::uuid AS source,
         e.transfer_amount::text AS transfer FROM sales.exchange e JOIN sales.invoice other ON
@@ -260,11 +264,15 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       && (await can(db,{userId:s.userId,operation:"report.view",viaPin:s.pinUnlocked})).verdict === "allow";
     const canEditLines = !inv.reviewReason && inv.status === "draft" && (inv.createdBy === s.userId || canManage)
       && (inv.channel === "pos" || inv.channel === "instagram");
-    const accounting = (await sql<{remaining:string; exchanged:boolean}>`
-      SELECT greatest(i.payable_amount-i.paid_amount-sales.exchange_in(i.id)-sales.receipt_allocated(i.id)-coalesce(sum(r.receivable_applied),0),0)::text AS remaining,
+    const accounting = (await sql<{remaining:string; exchanged:boolean; received:string}>`
+      SELECT (pay.received+sales.receipt_allocated(i.id))::text AS received,
+        greatest(i.payable_amount-(CASE WHEN i.status='draft' THEN pay.received ELSE i.paid_amount END)
+          -sales.exchange_in(i.id)-sales.receipt_allocated(i.id)-coalesce(sum(r.receivable_applied),0),0)::text AS remaining,
         coalesce(bool_and(r.kind='exchange') FILTER (WHERE r.id IS NOT NULL),false) AS exchanged
       FROM sales.invoice i LEFT JOIN sales.sale_return r ON r.invoice_id=i.id AND r.status='posted'
-      WHERE i.id=${id}::uuid GROUP BY i.id`.execute(db)).rows[0]!;
+      CROSS JOIN LATERAL (SELECT coalesce(sum(amount),0) AS received FROM treasury.payment
+        WHERE invoice_id=i.id AND direction='in' AND status IN ('succeeded','settled','reconciled')) pay
+      WHERE i.id=${id}::uuid GROUP BY i.id,pay.received`.execute(db)).rows[0]!;
     const dispatch = (await sql<{ state:string; reference:string | null; rendered:string|null; pattern:number|null; provider:string|null; reason:string|null }>`
       SELECT CASE WHEN state='sending' AND updated_at < now()-interval '2 minutes' THEN 'unknown' ELSE state END AS state,
         provider,reason,provider_ref AS reference,rendered,pattern_id AS pattern
@@ -280,7 +288,28 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       (await can(db,{userId:s.userId,operation:"report.view",viaPin:s.pinUnlocked})).verdict==="allow";
     const payments = await invoices.draftPayments(id,db,family?.root);
     const refundMode = await visibleDraftRefundMode(db,s,inv,payments);
-    return { linkedReceipts:linked.rows, canSettle, invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments, refundMode, exchanges: family ? [] : exchanges.rows,
+    const root=family?.root??inv.id;
+    const pendingExchangeId=(await sql<{id:string}>`SELECT id FROM sales.open_exchange
+      WHERE root_id=${root}::uuid AND closed_at IS NULL`.execute(db)).rows[0]?.id??null;
+    const availableLines = (await sql<{id:string;owner:string;qty:string;color:string|null;size:string|null}>`
+      SELECT l.id,l.invoice_id AS owner,(l.qty-l.returned_qty)::text AS qty,v.color,v.size
+      FROM sales.invoice_line l JOIN sales.invoice i ON i.id=l.invoice_id
+      JOIN catalog.variation v ON v.id=l.variation_id
+      WHERE l.invoice_id IN (SELECT id FROM sales.receipt_members(${root}::uuid))
+        AND i.branch_id=${inv.branchId}::uuid`.execute(db)).rows;
+    const exchangeLines:{id:string;owner:string;qty:string}[]=[];
+    if(!pendingExchangeId && !inv.reviewReason && !("apiClientId" in s)
+      && ["finalized","paid","partially_returned","returned"].includes(inv.status)
+      && (await can(db,{userId:s.userId,operation:"sale.create",viaPin:s.pinUnlocked})).verdict==="allow"){
+      const returns=new ReturnService(db);
+      for(const owner of new Set(availableLines.filter(l=>Number(l.qty)>0).map(l=>l.owner))){
+        const window=await returns.returnWindow(owner);
+        if((await can(db,{userId:s.userId,operation:window.late?"return.late":"return.same_day",viaPin:s.pinUnlocked})).verdict==="allow")
+          exchangeLines.push(...availableLines.filter(l=>l.owner===owner&&Number(l.qty)>0));
+      }
+    }
+    const variants=availableLines.map(({id,color,size})=>({id,color,size}));
+    return { received:family?.paidAmount.toString()??accounting.received,exchangeLines,variants,pendingExchangeId, linkedReceipts:linked.rows, canSettle, invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments, refundMode, exchanges: family ? [] : exchanges.rows,
       remaining: family?.remaining ?? accounting.remaining, exchangesOnly: family ? family.lines.length > 0 : accounting.exchanged, canManage, canEditLines, canDecide, reviewHistory };
 
   });

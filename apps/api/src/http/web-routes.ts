@@ -47,12 +47,23 @@ const qtyString = z
  * کنیم، دفتر درآمدی می‌نویسد که هرگز دریافت نشده.
  */
 const webOrderBody = z.object({
+  checkoutHold: uuid.optional(),
   branchId: uuid,
   warehouseId: uuid,
   /** شماره سفارش ووکامرس — هویت این عملیات. */
   externalId: z.string().trim().min(1).max(64),
   customerMobile: z.string().trim().max(20).optional(),
   customerName: z.string().trim().max(120).optional(),
+  customerProfile: z.object({
+    address:z.string().trim().max(500).optional().catch(undefined),
+    postalCode:z.string().regex(/^[0-9]{10}$/).optional().catch(undefined),
+    province:z.string().trim().max(80).optional().catch(undefined),
+    city:z.string().trim().max(80).optional().catch(undefined),
+    guides:z.array(z.object({
+      sku:z.string().trim().min(1).max(120), height:z.number().min(40).max(260),
+      weight:z.number().min(2).max(400), size:z.string().trim().min(1).max(32)
+    })).max(100).optional().catch(undefined)
+  }).optional().catch(undefined),
   lines: z
     .array(
       z.object({
@@ -151,6 +162,11 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
   const ingestWebOrder: RouteHandlerMethod = async (req, reply) => {
     const s = session(req);
     const body = webOrderBody.parse(req.body);
+    const creditOrder=req.routeOptions.url==="/web/credit-orders";
+    if((!creditOrder && body.checkoutHold) || creditOrder !== (body.paymentMethod==="store_credit") || (creditOrder &&
+      (!("apiClientId" in s) || !body.siteTotals || body.codDelivered || body.paidAmount!==body.siteTotals.total))){
+      throw new InvoiceError("invalid_credit_order","درخواست اعتبار سفارش سایت معتبر نیست.",422);
+    }
     if (req.routeOptions.url === "/web/delivered-orders" && body.codDelivered !== true) {
       throw new InvoiceError("delivery_required", "تأیید تحویل سفارش لازم است", 422);
     }
@@ -196,6 +212,7 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
         lines: body.lines,
         shippingAmount: body.shippingAmount,
         paymentMethod: body.paymentMethod,
+        ...(body.checkoutHold && {checkoutHold:body.checkoutHold,customerMobile:body.customerMobile,paymentRef:body.paymentRef}),
         paidAmount: body.paidAmount,
         ...(body.siteTotals && {siteTotals:body.siteTotals}),
         ...(body.codDelivered === undefined ? {} : { codDelivered: body.codDelivered }),
@@ -214,6 +231,7 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
           })),
           shippingAmount: parseMoney(body.shippingAmount),
           paymentMethod: body.paymentMethod,
+          ...(body.checkoutHold && {checkoutHold:body.checkoutHold}),
           paidAmount: parseMoney(body.paidAmount),
           ...(body.siteTotals && {siteTotals:body.siteTotals}),
           actorId: s.userId,
@@ -221,6 +239,7 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
           ...(body.customerMobile === undefined
             ? {}
             : { customerMobile: body.customerMobile }),
+          customerProfile: body.customerProfile,
           ...(body.customerName === undefined ? {} : { customerName: body.customerName }),
           ...(body.paymentRef === undefined ? {} : { paymentRef: body.paymentRef }),
           ...(body.note === undefined ? {} : { note: body.note }),
@@ -285,6 +304,81 @@ export function registerWebRoutes(app: FastifyInstance, deps: WebRouteDeps): voi
   });
 
   app.post("/web/orders", ingestWebOrder);
+  app.post("/web/credit-orders", ingestWebOrder);
+  // Only the authenticated Woo connector calls this. The browser never supplies a customer id.
+  app.post("/web/store-credit",async(req,reply)=>{
+    reply.header("Cache-Control","private, no-store");
+    const s=session(req);
+    if(!("apiClientId" in s)) throw new ScopeError("فقط اتصال فروشگاه مجاز است.");
+    const lookup={branchId:uuid, mobile:z.string().regex(/^09[0-9]{9}$/)};
+    const target={...lookup,externalId:z.string().regex(/^[1-9][0-9]{0,18}$/)};
+    const positive=z.string().regex(/^[1-9][0-9]{0,17}$/);
+    const q=z.discriminatedUnion("action",[
+      z.object({...lookup,action:z.literal("balance")}),
+      z.object({...target,action:z.literal("reserve"),amount:positive,total:positive}),
+      z.object({...target,action:z.literal("cancel"),hold:uuid})
+    ]).parse(req.body);
+    await assertBranch(db,s.userId,q.branchId);
+    const webRole=await sql`SELECT 1 FROM identity.user_role WHERE user_id=${s.userId}::uuid
+      AND role_code='web' AND (branch_id IS NULL OR branch_id=${q.branchId}::uuid)`.execute(db);
+    if(!webRole.rows.length)throw new ScopeError("فقط اتصال فروشگاه مجاز است.");
+    await requireForSession(db,s,"sale.create");
+    const stale=()=>new InvoiceError("credit_changed","اعتبار یا وضعیت سفارش تغییر کرده است. مبلغ را دوباره بررسی کنید.");
+    return db.transaction().execute(async trx=>{
+      if(q.action==="reserve")await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`checkout:${q.externalId}`},0))`.execute(trx);
+      const c=(await sql<{id:string}>`SELECT c.id FROM sales.customer c JOIN sales.customer_branch b ON b.customer_id=c.id
+        WHERE c.mobile_normalized=${q.mobile} AND b.branch_id=${q.branchId}::uuid AND c.status='active' FOR UPDATE OF c`.execute(trx)).rows[0];
+      if(!c){
+        if(q.action==="balance")return {available:"0"};
+        throw stale();
+      }
+      if(q.action==="cancel"){
+        const released=await sql`UPDATE sales.web_credit_use SET cancelled_at=coalesce(cancelled_at,now())
+          WHERE id=${q.hold}::uuid AND checkout AND customer_id=${c.id}::uuid AND actor_id=${s.userId}::uuid
+            AND branch_id=${q.branchId}::uuid AND external_id=${q.externalId} AND invoice_id IS NULL RETURNING id`.execute(trx);
+        if(!released.rows.length)throw stale();
+        return {released:true};
+      }
+      const available=(await sql<{amount:string}>`SELECT sales.spendable_credit(${c.id}::uuid,NULL,ARRAY[${q.branchId}::uuid])::text amount`.execute(trx)).rows[0]!.amount;
+      if(q.action==="balance")return {available};
+      if(BigInt(q.amount)>BigInt(q.total))throw stale();
+      const existing=await sql<{id:string}>`SELECT id FROM sales.web_credit_use WHERE checkout AND actor_id=${s.userId}::uuid
+        AND branch_id=${q.branchId}::uuid AND external_id=${q.externalId} AND amount=${q.amount}::numeric AND total=${q.total}::numeric
+        AND customer_id=${c.id}::uuid AND cancelled_at IS NULL AND invoice_id IS NULL`.execute(trx);
+      if(existing.rows[0])return {hold:existing.rows[0].id,amount:q.amount};
+      if(BigInt(q.amount)>BigInt(available))throw stale();
+      const saved=await sql<{id:string}>`INSERT INTO sales.web_credit_use(customer_id,branch_id,actor_id,external_id,amount,total,checkout)
+        SELECT ${c.id}::uuid,${q.branchId}::uuid,${s.userId}::uuid,${q.externalId},${q.amount}::numeric,${q.total}::numeric,true
+        WHERE NOT EXISTS(SELECT FROM platform.inbox_message WHERE source='api.web.order' AND event_id=${`woo-order:${q.externalId}`})
+        ON CONFLICT DO NOTHING RETURNING id`.execute(trx);
+      if(!saved.rows[0])throw stale();
+      return {hold:saved.rows[0].id,amount:q.amount};
+    });
+  });
+
+  // Separate from order ingestion so an old order can fill missing profile data
+  // without replaying a payment, stock movement or sale.
+  app.post("/web/customer-profile",async req=>{
+    const s=session(req);
+    if(!("apiClientId" in s)) throw new InvoiceError("connector_required","فقط اتصال فروشگاه مجاز است.",403);
+    const body=webOrderBody.pick({externalId:true,customerMobile:true,customerName:true,customerProfile:true}).parse(req.body);
+    return db.transaction().execute(async trx=>{
+      const matched=await sql<{id:string;customer:string;branch:string}>`SELECT i.id,c.id customer,i.branch_id branch
+        FROM platform.inbox_message msg JOIN sales.invoice i ON i.id::text=msg.result_ref JOIN sales.customer c ON c.id=i.customer_id
+        WHERE msg.event_id=${`woo-order:${body.externalId}`} AND msg.source='api.web.order' AND msg.payload->>'actorId'=${s.userId}
+          AND i.channel='web' AND i.status NOT IN ('cancelled','draft') AND c.status='active'
+          AND c.mobile_normalized=sales.normalize_mobile(${body.customerMobile??""}) FOR UPDATE OF c`.execute(trx);
+      const row=matched.rows[0];
+      if(!row) throw new InvoiceError("profile_mismatch","سفارش و شمارهٔ مشتری با فاکتور ثبت‌شده مطابقت ندارند.",409);
+      await assertBranch(trx,s.userId,row.branch);
+      await requireForSession(trx,s,"sale.create");
+      const skus=await sql<{sku:string}>`SELECT v.sku FROM sales.invoice_line l JOIN catalog.variation v ON v.id=l.variation_id
+        WHERE l.invoice_id=${row.id}::uuid`.execute(trx);
+      await webOrders.completeProfile(trx,row.customer,row.id,{branchId:row.branch,customerName:body.customerName,
+        customerProfile:body.customerProfile},skus.rows.map(v=>v.sku));
+      return {accepted:true};
+    });
+  });
   // مسیر مجزا جلوی حذف بی‌صدای فیلد تخفیف روی API قدیمی در استقرار تدریجی را می‌گیرد.
   app.post("/web/discounted-orders", ingestWebOrder);
   app.post("/web/delivered-orders", ingestWebOrder);

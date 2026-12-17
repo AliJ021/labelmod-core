@@ -84,19 +84,19 @@ export function RecentSales({ branchId, today, invoicesHref, version }: { branch
     {q.error ? <p className="muted">فاکتورهای امروز خوانده نشد؛ این به معنای «فروشی نیست» نیست.</p>
       : !q.data ? <p className="muted">در حال دریافت…</p>
       : rows.length === 0 ? <p className="empty">امروز هنوز فروش یا تعویضی ثبت نشده است.</p>
-      : <div className="scroll-x"><table className="grid">
+      : <div className="scroll-x"><table className="grid record-grid">
           <caption className="sr-only">آخرین فاکتورهای امروز؛ مبلغ‌ها به تومان</caption>
           <thead><tr><th>شمارهٔ فاکتور</th><th className="num">مبلغ (تومان)</th><th>وضعیت</th><th>کانال</th><th>مشتری</th><th>روش تسویه</th><th className="num">مانده</th></tr></thead>
           <tbody>{rows.map(r => {
             const [state, label] = STATUS[r.status] ?? ["unknown", "نامعلوم"];
             return <tr key={r.id}>
-              <td><bdi className="num">{r.number ?? "بدون شماره"}</bdi><small>{time(r.occurredAt)} · {r.creatorName ?? "—"}</small></td>
-              <td className="num"><bdi>{toman(BigInt(r.payableAmount))}</bdi></td>
-              <td><StatusBadge state={state} label={label} /></td>
-              <td>{r.channel ? channelLabel(r.channel) : "—"}</td>
-              <td>{r.customerName ?? "مشتری عمومی"}</td>
-              <td>{r.paymentMethods || (r.status === "exchanged" ? "—" : "بدون دریافت")}</td>
-              <td className="num">{r.remainingAmount && BigInt(r.remainingAmount) > 0n ? <span className="invoice-due">{toman(BigInt(r.remainingAmount))}</span> : "—"}</td>
+              <td data-label="شمارهٔ فاکتور"><bdi className="num">{r.number ?? "بدون شماره"}</bdi><small>{time(r.occurredAt)} · {r.creatorName ?? "—"}</small></td>
+              <td data-label="مبلغ (تومان)" className="num"><bdi>{toman(BigInt(r.payableAmount))}</bdi></td>
+              <td data-label="وضعیت"><StatusBadge state={state} label={label} /></td>
+              <td data-label="کانال">{r.channel ? channelLabel(r.channel) : "—"}</td>
+              <td data-label="مشتری">{r.customerName ?? "مشتری عمومی"}</td>
+              <td data-label="روش تسویه">{r.paymentMethods || (r.status === "exchanged" ? "—" : "بدون دریافت")}</td>
+              <td data-label="مانده" className="num">{r.remainingAmount && BigInt(r.remainingAmount) > 0n ? <span className="invoice-due">{toman(BigInt(r.remainingAmount))}</span> : "—"}</td>
             </tr>;
           })}</tbody>
         </table></div>}
