@@ -168,3 +168,72 @@ test("رسید خرید اکسل واقعی و لیبل به تعداد هر ت�
   await expect(page.getByRole("button",{name:"پیش‌نمایش ۳ لیبل"})).toBeEnabled();
   await expect(page.getByRole("button",{name:"نوبت بعد"})).toBeDisabled();
 });
+
+test("two scans including a lost acknowledgement count twice and unsaved quantities block posting",async({page,api},info)=>{
+  const barcode="00123456";
+  const line={id:"l1",variationId:"v-bs",barcode,productName:"پیراهن بلند",sku:"TEST-S",color:"مشکی",size:"S",unitPrice:"950000",qty:"2",lineAmount:"1900000"};
+  api.defaults["GET /receipts"]=[summary];
+  api.defaults["GET /receipts/r1"]={...receipt,lines:[line]};
+  api.defaults["GET /receipts/r1/products"]={products:[hit],exactProductId:"p1",exactVariationId:"v-bs"};
+  const requests:string[]=[];
+  api.handlers.set("POST /receipts/r1/lines/bulk",async route=>{
+    const req=route.request();
+    expect(req.postDataJSON().lines).toEqual([{qty:"1",variationId:"v-bs",unitPrice:"950000"}]);
+    requests.push(req.headers()["idempotency-key"]!);
+    if(requests.length<=2){await new Promise(r=>setTimeout(r,200));await route.abort();return;}
+    await route.fulfill({json:{...receipt,lines:[{...line,qty:String(2+new Set(requests).size)}]}});
+  });
+  await page.goto("/?page=purchasing");
+  await page.getByRole("button",{name:/باز کن/}).click();
+  const field=page.getByLabel("جست‌وجوی کالا با نام، کد یا بارکد");
+  for(const key of ["Enter","Tab"]){await field.fill(barcode);await field.press(key);}
+  const retry=page.getByRole("button",{name:"پیگیری همین اسکن"});
+  await expect(retry).toBeVisible();
+  await expect(page.getByRole("button",{name:"ثبت رسید",exact:true})).toBeDisabled();
+  expect(requests).toHaveLength(2);
+  await retry.click();
+  const qty=page.getByLabel(/شمارش پیراهن/);
+  await expect(qty).toHaveValue("4");
+  expect(requests).toHaveLength(4);
+  expect(requests[0]).toBeTruthy();
+  expect(requests[0]).toBe(requests[1]);
+  expect(requests[0]).toBe(requests[2]);
+  expect(requests[0]).not.toBe(requests[3]);
+  expect(api.calls.filter(c=>c.includes("search")&&c.includes(barcode))).toHaveLength(0);
+  expect(api.calls.filter(c=>c.includes("/products?q="+barcode))).toHaveLength(2);
+  await qty.fill("۱۰");
+  await expect(page.getByRole("button",{name:"ثبت رسید",exact:true})).toBeDisabled();
+  await qty.press("Escape");
+  await expect(qty).toHaveValue("4");
+  await expect(page.getByRole("button",{name:"ثبت رسید",exact:true})).toBeEnabled();
+  expect(api.calls.some(c=>c.endsWith("/post"))).toBe(false);
+  await field.scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath("draft.png")});
+});
+
+test("shared rate and single exception on an order are atomic",async({page,api},info)=>{
+  const order={...summary,createdAt:summary.occurredAt,orderedAmount:"0",lines:[],remainingQty:"0",orderedQty:"0",overQty:"0",fulfilledQty:"0"};
+  api.defaults["GET /purchase-orders"]=[order];
+  api.defaults["GET /purchase-orders/r1"]=order;
+  api.defaults["GET /purchase-orders/r1/products"]={products:[hit],exactProductId:null,exactVariationId:null};
+  api.defaults["GET /purchase-orders/r1/products/p1/variations"]={variations};
+  api.defaults["POST /purchase-orders/r1/lines/bulk"]=order;
+  await page.goto("/?page=purchasing&purchasing.tab=orders");
+  await page.locator(".po-table button").first().click();
+  const field=page.getByLabel("جست‌وجوی کالا با نام، کد یا بارکد");
+  await field.fill("پیراهن");await field.press("Enter");
+  await page.getByRole("button",{name:"انتخاب همه",exact:true}).click();
+  await page.getByLabel("قیمت خرید هر عدد به تومان، برای همهٔ انتخاب‌شده‌ها").fill("۹۰۰۰۰۰");
+  await page.getByLabel("قیمت جداگانه مشکی M").fill("950000");
+  await page.getByRole("button",{name:"افزایش مشکی M"}).click();
+  await expect(page.getByLabel("تعداد مشکی M")).toHaveValue("2");
+  await page.getByRole("button",{name:"کم کردن مشکی M"}).click();
+  await page.locator(".rcpt-bulk").scrollIntoViewIfNeeded();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  await page.screenshot({path:info.outputPath("order.png")});
+  const sent=page.waitForRequest(r=>r.url().endsWith("/purchase-orders/r1/lines/bulk"));
+  await page.getByRole("button",{name:"ذخیره تعداد و قیمت سفارش"}).click();
+  const body=(await sent).postDataJSON();
+  expect(body.lines.map((l:{unitPrice:string})=>l.unitPrice)).toEqual(["9000000","9500000","9000000"]);
+  expect(body.lines.map((l:{qty:string})=>l.qty)).toEqual(["1","1","1"]);
+});

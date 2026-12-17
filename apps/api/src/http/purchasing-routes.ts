@@ -14,6 +14,7 @@
  * ۲. **مجوز پیش از هر نوشتنی.** `requireForSession` تا `viaPin` از
  *    نشست بیاید، نه از فراخوان.
  */
+import { warehousePageFields } from "./warehouse-page.ts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { resolveVariationId } from "../catalog/resolve.ts";
@@ -78,7 +79,7 @@ const createReceiptBody = z.object({
 /** افزودن گروهی: حداکثر ۲۰۰ قلم، هر تنوع یک بار. */
 const bulkLinesBody = z.object({
   lines: z
-    .array(z.object({ variationId: uuid, qty: qtyString, unitPrice: moneyString }))
+    .array(z.object({ variationId: uuid, qty: qtyString, unitPrice: moneyString, orderLineId: uuid.optional() }))
     .min(1, "دست‌کم یک قلم لازم است")
     .max(200, "حداکثر ۲۰۰ قلم در یک بار")
     .refine((ls) => new Set(ls.map((l) => l.variationId)).size === ls.length, {
@@ -253,7 +254,10 @@ export function registerPurchasingRoutes(
     if (!receipt) {
       throw new PurchasingError("receipt_not_found", "رسید خرید یافت نشد", 404);
     }
-    return receipt;
+    const linkedOrder = receipt.orderId && receipt.status === "draft"
+      ? await orders.get(receipt.orderId, scope) : null;
+    return { ...receipt, linkedOrder };
+
   };
 
   // ── تأمین‌کننده ──────────────────────────────────────────────────
@@ -422,7 +426,7 @@ export function registerPurchasingRoutes(
     const query = z
       .object({
         status: z.enum(["draft", "posted", "cancelled"]).optional(),
-        limit: z.coerce.number().int().min(1).max(200).default(50),
+        ...warehousePageFields,
       })
       .parse(req.query ?? {});
 
@@ -430,7 +434,7 @@ export function registerPurchasingRoutes(
     const scope = await branchesOf(db, s.userId);
     return receipts.list({
       branchIds: scope,
-      limit: query.limit,
+      limit: query.limit, offset: query.offset, search: query.search,
       ...(query.status === undefined ? {} : { status: query.status }),
     });
   });
@@ -584,97 +588,103 @@ export function registerPurchasingRoutes(
    * محموله را ثبت کند بی‌آنکه کاتالوگ را عوض کند. کالای بارکد/SKU دقیق، اگر
    * با نام پیدا نشده باشد، اول فهرست می‌آید.
    */
-  app.get("/receipts/:id/products", async (req) => {
-    const s = session(req);
-    const { id } = z.object({ id: uuid }).parse(req.params);
-    const q = z.object({ q: z.string().trim().min(2).max(80) }).parse(req.query);
-    await loadInScope(s.userId, id);
-    await requireForSession(db, s, "stock.receive");
-    const found = await searchActiveProducts(db, normalizeSearchTerm(q.q));
-    let products = found.products;
-    if (found.exactProductId !== null) {
-      // کالای بارکد/SKU دقیق **همیشه** اول است — چه با نام هم پیدا شده باشد
-      // چه نه — و شناسه‌اش صریح برمی‌گردد تا مرورگر به «اولین سطر» تکیه نکند.
-      const exact = products.find((p) => p.id === found.exactProductId) ?? (await sql<{ id: string; name: string; code: string; variationCount: number }>`
-        SELECT p.id, p.name_internal AS name, p.code, count(v.id)::int AS "variationCount"
-          FROM catalog.product p JOIN catalog.variation v ON v.product_id = p.id AND v.status = 'active'
-         WHERE p.id = ${found.exactProductId}::uuid GROUP BY p.id`.execute(db)).rows[0];
-      if (exact) products = [exact, ...products.filter((p) => p.id !== exact.id)].slice(0, 50);
-    }
-    return { products, exactVariationId: found.exactVariationId, exactProductId: found.exactProductId };
-  });
-
-  /**
-   * تنوع‌های فعال یک کالا برای انتخاب رنگ/سایز در رسید. سایز به ترتیب واقعی
-   * پوشاک (`size-order.ts`)، نه الفبایی. بی قیمت فروش و بی موجودی: انباردار
-   * قیمت خرید را از فاکتور تأمین‌کننده وارد می‌کند.
-   */
-  app.get("/receipts/:id/products/:productId/variations", async (req) => {
-    const s = session(req);
-    const { id, productId } = z.object({ id: uuid, productId: uuid }).parse(req.params);
-    await loadInScope(s.userId, id);
-    await requireForSession(db, s, "stock.receive");
-    const rows = await db
-      .selectFrom("catalog.variation as v")
-      .innerJoin("catalog.product as p", "p.id", "v.product_id")
-      .select(["v.id", "v.sku", "v.barcode", "v.color", "v.size"])
-      .where("p.id", "=", productId)
-      .where("p.status", "=", "active")
-      .where("v.status", "=", "active")
-      .execute();
-    rows.sort((a, b) =>
-      String(a.color ?? "").localeCompare(String(b.color ?? ""), "fa") ||
-      sizeRank(a.size) - sizeRank(b.size) ||
-      a.sku.localeCompare(b.sku));
-    return { variations: rows };
-  });
-
-  /**
-   * افزودن گروهی — چند رنگ/سایز از یک انتخاب، با تعداد هر کدام.
-   *
-   * - **همه یا هیچ:** یک تراکنش و یک کلید Idempotency؛ قلم بایگانی‌شده یا
-   *   ناموجود کل درخواست را رد می‌کند، نه نیمی از آن را.
-   * - هر قلم از همان `receipts.addLine` می‌گذرد که اسکن تکی: همان تنوع با همان
-   *   قیمت روی سطر موجود جمع می‌شود، قیمت متفاوت سطر تازه.
-   * - تنوع تکراری در **یک** درخواست ۴۰۰ است: جمع‌زدن تعدادها کار مرورگر نیست
-   *   و دو سطر از یک انتخاب یعنی خطای رابط.
-   * - قیمت خرید از کلاینت است (فاکتور تأمین‌کننده)، مثل اسکن تکی.
-   */
-  app.post("/receipts/:id/lines/bulk", async (req, reply) => {
-    const s = session(req);
-    const { id } = z.object({ id: uuid }).parse(req.params);
-    const body = bulkLinesBody.parse(req.body);
-    await loadInScope(s.userId, id);
-    await requireForSession(db, s, "stock.receive");
-
-    const out = await runOnce<string>(db, {
-      key: idempotencyKey(req),
-      source: "api.receipt.line.bulk",
-      payload: { actorId: s.userId, receiptId: id, lines: body.lines },
-      run: async (trx) => {
-        // بازپخش نباید وضعیت امروز تنوع را دوباره بسنجد. در اجرای تازه،
-        // قفل‌ها به ترتیب ثابت تا پایان درج می‌مانند تا بایگانی سبقت نگیرد.
-        await trx.selectFrom("catalog.variation").select("id")
-          .where("id", "in", body.lines.map((line) => line.variationId))
-          .orderBy("id").forShare().execute();
-        for (const line of body.lines) {
-          const variationId = await resolveVariation(trx, { variationId: line.variationId });
-          await receipts.addLine(trx, {
-            receiptId: id,
-            variationId,
-            qty: line.qty,
-            unitPrice: parseMoney(line.unitPrice),
-            actorId: s.userId,
-          });
-        }
-        return { value: id, ref: id };
-      },
-      replay: async (ref) => ref,
+  for (const source of ["receipts", "purchase-orders"]) {
+    const isOrder = source === "purchase-orders";
+    const load = (actor:string,id:string) => isOrder ? orderInScope(actor,id) : loadInScope(actor,id);
+    app.get(`/${source}/:id/products`, async (req) => {
+      const s = session(req);
+      const { id } = z.object({ id: uuid }).parse(req.params);
+      const q = z.object({ q: z.string().trim().min(2).max(80) }).parse(req.query);
+      await load(s.userId, id);
+      await requireForSession(db, s, "stock.receive");
+      const found = await searchActiveProducts(db, normalizeSearchTerm(q.q));
+      let products = found.products;
+      if (found.exactProductId !== null) {
+        // کالای بارکد/SKU دقیق **همیشه** اول است — چه با نام هم پیدا شده باشد
+        // چه نه — و شناسه‌اش صریح برمی‌گردد تا مرورگر به «اولین سطر» تکیه نکند.
+        const exact = products.find((p) => p.id === found.exactProductId) ?? (await sql<{ id: string; name: string; code: string; variationCount: number }>`
+          SELECT p.id, p.name_internal AS name, p.code, count(v.id)::int AS "variationCount"
+            FROM catalog.product p JOIN catalog.variation v ON v.product_id = p.id AND v.status = 'active'
+           WHERE p.id = ${found.exactProductId}::uuid GROUP BY p.id`.execute(db)).rows[0];
+        if (exact) products = [exact, ...products.filter((p) => p.id !== exact.id)].slice(0, 50);
+      }
+      return { products, exactVariationId: found.exactVariationId, exactProductId: found.exactProductId };
     });
 
-    const receipt = await loadInScope(s.userId, id);
-    return reply.code(out.replayed ? 200 : 201).send({ ...receipt, replayed: out.replayed });
-  });
+    /**
+     * تنوع‌های فعال یک کالا برای انتخاب رنگ/سایز در رسید. سایز به ترتیب واقعی
+     * پوشاک (`size-order.ts`)، نه الفبایی. بی قیمت فروش و بی موجودی: انباردار
+     * قیمت خرید را از فاکتور تأمین‌کننده وارد می‌کند.
+     */
+    app.get(`/${source}/:id/products/:productId/variations`, async (req) => {
+      const s = session(req);
+      const { id, productId } = z.object({ id: uuid, productId: uuid }).parse(req.params);
+      await load(s.userId, id);
+      await requireForSession(db, s, "stock.receive");
+      const rows = await db
+        .selectFrom("catalog.variation as v")
+        .innerJoin("catalog.product as p", "p.id", "v.product_id")
+        .select(["v.id", "v.sku", "v.barcode", "v.color", "v.size"])
+        .where("p.id", "=", productId)
+        .where("p.status", "=", "active")
+        .where("v.status", "=", "active")
+        .execute();
+      rows.sort((a, b) =>
+        String(a.color ?? "").localeCompare(String(b.color ?? ""), "fa") ||
+        sizeRank(a.size) - sizeRank(b.size) ||
+        a.sku.localeCompare(b.sku));
+      return { variations: rows };
+    });
+
+    /**
+     * افزودن گروهی — چند رنگ/سایز از یک انتخاب، با تعداد هر کدام.
+     *
+     * - **همه یا هیچ:** یک تراکنش و یک کلید Idempotency؛ قلم بایگانی‌شده یا
+     *   ناموجود کل درخواست را رد می‌کند، نه نیمی از آن را.
+     * - هر قلم از همان `receipts.addLine` می‌گذرد که اسکن تکی: همان تنوع با همان
+     *   قیمت روی سطر موجود جمع می‌شود، قیمت متفاوت سطر تازه.
+     * - تنوع تکراری در **یک** درخواست ۴۰۰ است: جمع‌زدن تعدادها کار مرورگر نیست
+     *   و دو سطر از یک انتخاب یعنی خطای رابط.
+     * - قیمت خرید از کلاینت است (فاکتور تأمین‌کننده)، مثل اسکن تکی.
+     */
+    app.post(`/${source}/:id/lines/bulk`, async (req, reply) => {
+      const s = session(req);
+      const { id } = z.object({ id: uuid }).parse(req.params);
+      const body = bulkLinesBody.parse(req.body);
+      await load(s.userId, id);
+      await requireForSession(db, s, "stock.receive");
+
+      const out = await runOnce<string>(db, {
+        key: idempotencyKey(req),
+        source: isOrder ? "api.purchase-order.line.bulk" : "api.receipt.line.bulk",
+        payload: { actorId: s.userId, receiptId: id, lines: body.lines },
+        run: async (trx) => {
+          // بازپخش نباید وضعیت امروز تنوع را دوباره بسنجد. در اجرای تازه،
+          // قفل‌ها به ترتیب ثابت تا پایان درج می‌مانند تا بایگانی سبقت نگیرد.
+          await trx.selectFrom("catalog.variation").select("id")
+            .where("id", "in", body.lines.map((line) => line.variationId))
+            .orderBy("id").forShare().execute();
+          for (const line of body.lines) {
+            const variationId = await resolveVariation(trx, { variationId: line.variationId });
+            const values = {
+              variationId,
+              qty: line.qty,
+              unitPrice: parseMoney(line.unitPrice),
+              actorId: s.userId,
+            };
+            if (isOrder) await orders.setLine(trx, { ...values, orderId: id });
+            else await receipts.addLine(trx, { ...values, receiptId: id, orderLineId: line.orderLineId });
+          }
+          return { value: id, ref: id };
+        },
+        replay: async (ref) => ref,
+      });
+
+      const receipt = await load(s.userId, id);
+      return reply.code(out.replayed ? 200 : 201).send({ ...receipt, replayed: out.replayed });
+    });
+
+  }
 
   app.patch("/receipts/:id/lines/:lineId", async (req) => {
     const s = session(req);
@@ -763,12 +773,30 @@ export function registerPurchasingRoutes(
    * ثبت‌شده را رد می‌کند — ولی آن لایه ۴۰۹ می‌دهد، و برای انباردارِ
    * که پاسخ اولش گم شده، ۴۰۹ شبیه خطاست.
    */
+  app.post("/receipts/:id/fill-order", async (req) => {
+    const s = session(req);
+    const { id } = z.object({id:uuid}).parse(req.params);
+    await requireForSession(db, s, "stock.receive");
+    const {orderId} = await loadInScope(s.userId,id);
+    if (!orderId) throw new PurchasingError("order_missing","این رسید به سفارش وصل نیست.",422);
+    await runOnce<string>(db,{
+      key:idempotencyKey(req), source:"api.receipt.fill-order",
+      payload:{receiptId:id,actorId:s.userId,orderId},
+      run:async trx=>{
+        await receipts.fillOrder(trx,id,orderId,s.userId);
+        return {value:id,ref:id};
+      }, replay:async ref=>ref
+    });
+    return loadInScope(s.userId,id);
+  });
+
   app.post("/receipts/:id/post", async (req) => {
     const s = session(req);
     const { id } = z.object({ id: uuid }).parse(req.params);
     const receipt = await loadInScope(s.userId, id);
     await requireForSession(db, s, "stock.receive");
 
+    const { expected } = z.object({expected:z.array(z.object({id:uuid,qty:z.string().max(32)})).optional()}).parse(req.body ?? {});
     if (receipt.lines.length === 0) {
       throw new PurchasingError("empty_receipt", "رسید بدون قلم ثبت نمی‌شود", 422);
     }
@@ -778,6 +806,7 @@ export function registerPurchasingRoutes(
       source: "api.receipt.post",
       payload: { actorId: s.userId, receiptId: id },
       run: async (trx) => {
+        if (receipt.orderId && expected) await receipts.checkRemaining(trx,receipt.orderId,expected);
         const entry = await receipts.post(trx, id, s.userId);
         return { value: entry, ref: entry };
       },
@@ -819,7 +848,7 @@ export function registerPurchasingRoutes(
     const query = z
       .object({
         status: z.enum(["draft", "posted", "cancelled"]).optional(),
-        limit: z.coerce.number().int().min(1).max(200).default(50),
+        ...warehousePageFields,
       })
       .parse(req.query ?? {});
 
@@ -827,7 +856,7 @@ export function registerPurchasingRoutes(
     const scope = await branchesOf(db, s.userId);
     return counts.list({
       branchIds: scope,
-      limit: query.limit,
+      limit: query.limit, offset: query.offset, search: query.search,
       ...(query.status === undefined ? {} : { status: query.status }),
     });
   });
@@ -972,7 +1001,7 @@ export function registerPurchasingRoutes(
     await assertBranch(db, s.userId, branchId);
     const rows = await sql`
       SELECT r.id,r.number,r.occurred_at AS "occurredAt",sup.name AS supplier,w.name AS warehouse,
-        p.name_internal AS product,v.sku,v.color,v.size,(l.qty-l.returned_qty)::text AS remaining
+        p.name_internal AS product,v.sku,v.color,v.size,l.unit_price::text AS "unitPrice",l.id AS "lineId",(l.qty-l.returned_qty)::text AS remaining
       FROM purchasing.receipt r JOIN purchasing.receipt_line l ON l.receipt_id=r.id
       JOIN catalog.variation v ON v.id=l.variation_id JOIN catalog.product p ON p.id=v.product_id
       JOIN purchasing.supplier sup ON sup.id=r.supplier_id JOIN inventory.warehouse w ON w.id=r.warehouse_id
@@ -1018,9 +1047,9 @@ export function registerPurchasingRoutes(
   /** فهرست برگه‌های برگشت از خرید — همان مجوز و دامنهٔ خواندن یک برگه. */
   app.get("/purchase-returns", async (req) => {
     const s = session(req);
-    const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) }).parse(req.query ?? {});
+    const { limit, offset, search } = z.object(warehousePageFields).parse(req.query ?? {});
     await requireForSession(db, s, "stock.receive");
-    return { returns: await returns.list(await branchesOf(db, s.userId), limit) };
+    return { returns: await returns.list(await branchesOf(db, s.userId), limit, offset, search) };
   });
 
   app.get("/purchase-returns/:id", async (req) => {
@@ -1103,7 +1132,7 @@ export function registerPurchasingRoutes(
     const query = z
       .object({
         status: z.enum(["draft", "sent", "closed", "cancelled"]).optional(),
-        limit: z.coerce.number().int().min(1).max(200).default(50),
+        ...warehousePageFields,
       })
       .parse(req.query ?? {});
 
@@ -1111,7 +1140,7 @@ export function registerPurchasingRoutes(
     const scope = await branchesOf(db, s.userId);
     return orders.list({
       branchIds: scope,
-      limit: query.limit,
+      limit: query.limit, offset: query.offset, search: query.search,
       ...(query.status === undefined ? {} : { status: query.status }),
     });
   });
@@ -1239,6 +1268,7 @@ export function registerPurchasingRoutes(
       );
     }
 
+    const { startEmpty } = z.object({startEmpty:z.boolean().default(false)}).parse(req.body ?? {});
     const pending = order.lines.filter((l) => Number(l.remainingQty) > 0);
     if (pending.length === 0) {
       throw new PurchasingError("order_complete", "همه اقلام این سفارش رسیده‌اند", 422);
@@ -1253,6 +1283,7 @@ export function registerPurchasingRoutes(
         // باقی‌مانده در Payload است تا Retry پس از یک رسید جزئیِ
         // موفق، Replay نشود: وضعیت سفارش عوض شده، پس درخواست هم
         // درخواست دیگری است.
+        ...(startEmpty ? {startEmpty} : {}),
         pending: pending.map((l) => ({ line: l.id, qty: l.remainingQty })),
       },
       run: async (trx) => {
@@ -1263,7 +1294,7 @@ export function registerPurchasingRoutes(
           orderId: id,
           actorId: s.userId,
         });
-        for (const line of pending) {
+        for (const line of startEmpty ? [] : pending) {
           await receipts.addLine(trx, {
             receiptId,
             variationId: line.variationId,

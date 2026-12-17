@@ -502,8 +502,12 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
   const customerGate = !policyReady || customerMissing;
 
   // مشتری وصل‌شده — با هر تغییر `customerId` از سرور خوانده می‌شود.
+  const [creditDraft,setCreditDraft]=useState<{key:string;amount:string}|null>(null);
+  const [balanceVersion,reloadBalance]=useState(0);
   const invoiceIdForCustomer = invoice?.id ?? null;
   const customerId = invoice?.customerId ?? null;
+  const creditKey=JSON.stringify([invoiceIdForCustomer,customerId]);
+  useEffect(()=>{setCreditDraft(null);},[creditKey]);
   useEffect(() => {
     setCustomerError(null);
     if (!invoiceIdForCustomer || !customerId) { setCustomer(null); setCustomerLoading(false); return; }
@@ -515,7 +519,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
       .catch((err: unknown) => { if (!c.signal.aborted) { setCustomer(null); setCustomerError(`مشتری خوانده نشد: ${message(err)}`); } })
       .finally(() => { if (!c.signal.aborted) setCustomerLoading(false); });
     return () => c.abort();
-  }, [invoiceIdForCustomer, customerId, received, invoice?.payableAmount, invoice?.netAmount]);
+  }, [balanceVersion,invoiceIdForCustomer, customerId, received, invoice?.payableAmount, invoice?.netAmount]);
 
   // شیفت جاری همین کاربر در همین شعبه — یا در حالت اینستاگرام، زمینهٔ بی‌شیفت همان شعبه.
   useEffect(() => {
@@ -1208,6 +1212,7 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
         if (retry) { holdIntent(intent, "retry_rejected", ctxKey, checkoutErrorMessage(err)); return; }
         clearPendingPayment(actorId, intent.key);
         setPayPhase({ kind: "idle" });
+        reloadBalance(n=>n+1);
         setError(checkoutErrorMessage(err));
       }
     });
@@ -1899,13 +1904,12 @@ function PosScreen({ actorId, mode, onMode, browseInvoices }: {
             </div>
           ) : null}
           {layout.more.filter(o=>o.kind==="points" && !o.unavailableReason && useCredit>0n).map(o=>
-            <div className="stack" key={o.code}>
-              <span>اعتبار قابل استفاده در این فاکتور <Money rial={String(spendable)} /></span>
-              <button type="button" className="btn" disabled={!hasCart || busy || customerGate || expired || !payIdle || customerLoading || !!customerError}
-                onClick={()=>takePayment(o,useCredit,"")}>استفاده از {toman(useCredit)} تومان اعتبار</button>
-              <small>برای مبلغ کمتر، در «نمایش بیشتر» اعتبار مشتری را انتخاب کنید.</small>
-            </div>)}
-          <PaymentSelector key={invoice?.id} layout={layout}
+            <SpendCredit key={[invoice?.id,linkedCustomer?.id,o.code].join(":")} cap={useCredit} spendable={spendable}
+              raw={creditDraft?.key===creditKey?creditDraft.amount:exactTomanInput(String(useCredit))}
+              setRaw={amount=>setCreditDraft({key:creditKey,amount})}
+              disabled={!hasCart || busy || customerGate || expired || !payIdle || customerLoading || !!customerError}
+              onSubmit={amount=>takePayment(o,amount,"")}/>)}
+          <PaymentSelector key={invoice?.id} layout={useCredit>0n?{...layout,more:layout.more.filter(o=>o.kind!=="points"||!!o.unavailableReason)}:layout}
             {...(invoice && invoice.stockHold !== undefined ? { onPrepare: () => updateHold() } : {})} remaining={totals.remaining} received={received} phase={payPhase}
             {...(instagram && branchId ? { cashBranchId: branchId } : {})}
             disabled={!hasCart || busy || customerGate || expired} onPay={takePayment} onCheck={() => void checkPayment()}
@@ -2536,4 +2540,18 @@ function DiscountPanel({
     </Solid>
     </div>
   );
+}
+
+function SpendCredit({cap,spendable,disabled,onSubmit,raw,setRaw}:{raw:string;setRaw:(s:string)=>void;cap:bigint;spendable:bigint;disabled:boolean;onSubmit:(amount:bigint)=>void}){
+  const amount=rialFromExactTomanInput(raw);
+  const valid=amount!==null && amount>0n && amount<=cap;
+  return <section className="spend-credit stack" aria-label="اعتبار مشتری">
+    <strong>اعتبار مشتری <Money rial={String(spendable)}/></strong>
+    <div><label>مبلغ استفاده از اعتبار (تومان)
+      <AmountInput value={raw} inputMode="decimal" disabled={disabled} onChange={e=>setRaw(e.target.value)} aria-invalid={!valid}/>
+    </label><button className="btn" type="button" disabled={disabled} onClick={()=>setRaw(exactTomanInput(String(cap)))}>حداکثر</button></div>
+    {!valid&&<span role="alert">مبلغ مثبت تا سقف <Money rial={cap}/> وارد کنید.</span>}
+    <button className="btn btn--primary" type="button" disabled={disabled||!valid} onClick={()=>{if(valid)onSubmit(amount);}}>
+      {valid?`استفاده از ${exactTomanInput(String(amount))} تومان اعتبار`:"ثبت اعتبار"}</button>
+  </section>;
 }

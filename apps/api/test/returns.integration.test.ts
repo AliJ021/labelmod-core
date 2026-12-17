@@ -82,6 +82,7 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
     paid: string;
     channel?: "pos" | "web" | "instagram";
     withCustomer?: boolean;
+    buyerId?: string;
     method?: string;
     refNo?: string;
     variation?: string;
@@ -100,7 +101,7 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
         branchId: BRANCH,
         warehouseId: STORE_WH,
         channel,
-        ...(opts.withCustomer ? { customerId } : {}),
+        ...(opts.buyerId || opts.withCustomer ? { customerId: opts.buyerId ?? customerId } : {}),
       },
     });
     assert.equal(inv.statusCode, 201, inv.body);
@@ -329,6 +330,36 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
       assert.equal(report.json().scores[0].points,5);
       assert.equal((await call({...month,ago:1})).json().scores.length,0);
       assert.equal((await call(detail)).json().history.length,2);
+
+      // All names are identical. The oldest customer has two orders on the page boundary.
+      const name = "مشتری آزمون صفحه بندی";
+      const issued = new Set<string>();
+      const pairIds: string[] = [];
+      for (let i=0; i<26; i++) {
+        const mobile = "09920001" + String(i).padStart(3,"0");
+        const customer = await sql<{id:string}>`INSERT INTO sales.customer(mobile_normalized,full_name,credit_limit)
+          VALUES (${mobile},${name},900000000) RETURNING id`.execute(handle.db);
+        const buyerId=customer.rows[0]!.id;
+        await sql`INSERT INTO sales.customer_branch(customer_id,branch_id)
+          VALUES(${buyerId}::uuid,${BRANCH}::uuid)`.execute(handle.db);
+        for (let k=0; k<(i===0?2:1); k++) {
+          const sold=await soldInvoice({who:supervisor,buyerId,qty:"1",paid:"1000000"});
+          issued.add(sold.invoiceId);
+          if (!i) pairIds.push(sold.invoiceId);
+        }
+      }
+      const pages=await Promise.all([0,25].map(async offset=>{
+        const reply=await call({...list,search:name,offset},agent);
+        assert.equal(reply.statusCode,200,reply.body);
+        const page=reply.json<{matches:number; invoices:number; rows:{id:string;groupKey:string}[]}>();
+        assert.equal(page.matches,26);
+        assert.equal(page.invoices,27);
+        assert.equal(new Set(page.rows.map(r=>r.groupKey)).size,offset ? 1 : 25);
+        return page.rows;
+      }));
+      assert.deepEqual(new Set(pages.flat().map(r=>r.id)),issued);
+      assert.ok(pages.some(rows=>pairIds.every(id=>rows.some(r=>r.id===id))));
+      assert.equal(new Set(pages.flat().map(r=>r.groupKey)).size,26);
     } finally {await grant(false);}
     assert.equal((await call(detail,agent)).statusCode,403);
   });

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { FEATURES, NAV_GROUPS, NAV_ITEMS, NAV_OPERATIONS, ZONES, accessOf, isNavigationZone, pendingZones, visibleZones, type Verdict } from "../src/lib/navigation.ts";
+import { DASHBOARD_TABS, featureOperations, findFeatures, FEATURES, NAV_GROUPS, NAV_ITEMS, NAV_OPERATIONS, ZONES, accessOf, isNavigationZone, pendingZones, visibleZones, type Verdict } from "../src/lib/navigation.ts";
 import { SETTINGS_OPERATIONS, SETTINGS_SECTIONS, settingsView } from "../src/lib/settings-registry.ts";
 import { PERSONNEL_OPERATIONS, PERSONNEL_SECTIONS, legacyPersonnelUrl, personnelView, personnelWriteAccess } from "../src/lib/personnel-registry.ts";
 import { channelLabel, formatCount, formatGregorian, formatJalali, formatMoney, formatPercent, formatQty, moneyParts } from "../src/lib/format.ts";
@@ -89,7 +89,7 @@ describe("توکن‌ها", () => {
 });
 
 describe("حرکت", () => {
-  const sheets = ["styles/ui.css", "styles/workspace.css", "styles/glass.css", "styles/base.css", "styles/signature.css"];
+  const sheets = ["styles/ui.css", "styles/workspace.css", "styles/glass.css", "styles/base.css", "styles/signature.css", "styles/atelier.css"];
   test("هر keyframe فقط transform و opacity را حرکت می‌دهد", () => {
     const bad: string[] = [];
     for (const f of sheets) {
@@ -103,7 +103,7 @@ describe("حرکت", () => {
   });
 
   test("انیمیشن لایهٔ کامپوننت فقط زیر «حرکت مجاز» و بیرون از حالت عملکرد تعریف می‌شود", () => {
-    for (const f of ["styles/ui.css", "styles/workspace.css", "styles/signature.css"]) {
+    for (const f of ["styles/ui.css", "styles/workspace.css", "styles/signature.css", "styles/atelier.css"]) {
       const css = read(f);
       const allowed = [...css.matchAll(/@media \(prefers-reduced-motion: no-preference\)/g)].map(m => {
         const b = block(css.slice(m.index), "@media (prefers-reduced-motion: no-preference)");
@@ -186,6 +186,10 @@ describe("رجیستری ناوبری", () => {
   });
 
   test("جست‌وجوی بخش‌ها از همان رجیستری ساخته می‌شود", () => {
+    for (const t of DASHBOARD_TABS) assert.ok(FEATURES.some(f => f.href.includes(`dashboard.tab=${t.key}`) && f.anyOf === t.anyOf));
+    assert.deepEqual(featureOperations("سود کالا").sort(), ["cost.view", "report.view"]);
+    assert.ok(!findFeatures("سود کالا", new Set(["report.view"])).some(f => f.label === "سود کالا"));
+    assert.ok(findFeatures("سود کالا", new Set(["report.view","cost.view"])).some(f => f.label === "سود کالا"));
     for (const z of ZONES.filter(isNavigationZone)) assert.ok(FEATURES.some(f => f.label === z.label && f.anyOf === z.anyOf), z.key);
     assert.ok(!FEATURES.some(f => f.label === "سفارش اینستاگرام"), "legacy route is not suggested by global feature search");
     // پیوند مستقیم تنظیمات همان عملیات رجیستری تنظیمات را دارد، نه حدس جدا.

@@ -17,6 +17,7 @@
  * می‌کند. افزودن قلم مطلق است (`ON CONFLICT DO UPDATE` جمع می‌زند) و
  * تغییر تعداد هم مطلق — تکرارشان همان نتیجه را می‌دهد.
  */
+import { warehousePageFields } from "./warehouse-page.ts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AuthError } from "../auth/service.ts";
@@ -111,9 +112,9 @@ export function registerTransferRoutes(app: FastifyInstance, deps: TransferRoute
     const s = session(req);
     await requireForSession(db, s, "stock.transfer");
     const q = z
-      .object({ limit: z.coerce.number().int().min(1).max(200).default(50) })
+      .object({ ...warehousePageFields })
       .parse(req.query);
-    const rows = await transfers.list(await branchesOf(db, s.userId), q.limit);
+    const rows = await transfers.list(await branchesOf(db, s.userId), q.limit, q.offset, q.search);
     const showCost = await seesCost(s);
     return { transfers: rows.map((t) => transferHeadToJson(t, showCost)) };
   });

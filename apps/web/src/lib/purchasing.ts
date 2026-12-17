@@ -43,6 +43,7 @@ export interface ExpenseAccount {
 }
 
 export interface ReceiptLine {
+  orderLineId?: string|null;
   id: string;
   variationId: string;
   sku: string;
@@ -75,6 +76,8 @@ export interface ReceiptCharge {
 }
 
 export interface Receipt {
+  linkedOrder?: Order|null;
+  orderId?:string|null;
   id: string;
   /** تا لحظه ثبت `null` — پیش‌نویس رهاشده شماره نمی‌سوزاند. */
   number: string | null;
@@ -221,12 +224,12 @@ export const purchasing = {
   ) => api.post<Receipt & { replayed: boolean }>(`/receipts/${id}/lines/bulk`, { lines }, opts),
 
   /** جست‌وجوی کالا برای رسید: نام، کد، یا بارکد/SKU دقیق (همان تعریف صندوق). */
-  searchProducts: (id: string, q: string, opts?: RequestOptions) =>
+  searchProducts: (id: string, q: string, opts?: RequestOptions, source="receipts") =>
     api.get<{ products: ReceiptProductHit[]; exactVariationId: string | null; exactProductId: string | null }>(
-      `/receipts/${id}/products?q=${encodeURIComponent(q)}`, opts),
+      `/${source}/${id}/products?q=${encodeURIComponent(q)}`, opts),
 
-  productVariations: (id: string, productId: string, opts?: RequestOptions) =>
-    api.get<{ variations: ReceiptVariation[] }>(`/receipts/${id}/products/${productId}/variations`, opts),
+  productVariations: (id: string, productId: string, opts?: RequestOptions, source="receipts") =>
+    api.get<{ variations: ReceiptVariation[] }>(`/${source}/${id}/products/${productId}/variations`, opts),
 
   /** تعداد و قیمت **مطلق** است، نه دلتا. */
   setLine: (
@@ -257,8 +260,9 @@ export const purchasing = {
     api.del<Receipt>(`/receipts/${id}/charges/${chargeId}`),
 
   /** ثبت — کالا به انبار، سند به دفتر. Idempotent. */
-  post: (id: string, opts?: RequestOptions) =>
-    api.post<Receipt & { entryId: string; replayed: boolean }>(`/receipts/${id}/post`, {}, opts),
+  fillOrder:(id:string,opts:RequestOptions)=>api.post<Receipt>(`/receipts/${id}/fill-order`,{},opts),
+  post: (id: string, opts?: RequestOptions,expected?:{id:string;qty:string}[]) =>
+    api.post<Receipt & { entryId: string; replayed: boolean }>(`/receipts/${id}/post`, {expected}, opts),
 
   cancel: (id: string) => api.post<Receipt>(`/receipts/${id}/cancel`),
 };
@@ -530,6 +534,8 @@ export const ORDER_STATUS: Record<string, string> = {
 };
 
 export const purchaseOrders = {
+  addLines:(id:string,lines:readonly {variationId:string;qty:string;unitPrice:string}[],opts:RequestOptions)=>
+    api.post<Order>(`/purchase-orders/${id}/lines/bulk`,{lines},opts),
   list: (status?: string) =>
     api.get<OrderSummary[]>(`/purchase-orders${status ? `?status=${status}` : ""}`),
 
@@ -561,7 +567,7 @@ export const purchaseOrders = {
 
   /** «محموله رسید» — پیش‌نویس رسید از روی باقی‌مانده. */
   makeReceipt: (id: string, opts?: RequestOptions) =>
-    api.post<Receipt & { replayed: boolean }>(`/purchase-orders/${id}/receipt`, {}, opts),
+    api.post<Receipt & { replayed: boolean }>(`/purchase-orders/${id}/receipt`, {startEmpty:true}, opts),
 
   /** بستن یک تصمیم انسانی است. سفارش نیمه‌رسیده دلیل می‌خواهد. */
   close: (id: string, reason?: string) =>

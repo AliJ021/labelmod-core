@@ -1,3 +1,4 @@
+import { DashboardRibbon } from "../components/shell/Fabric.tsx";
 /**
  * داشبورد — مرکز کنترل امروز، نه ویترین کارت (docs/UI_PATTERNS.md، «داشبورد»).
  *
@@ -495,6 +496,7 @@ export function Dashboard({ access }: { access: NavAccess }) {
 
   return (
     <div className="dashboard">
+      <div className="day-banner"><DashboardRibbon/>
       <PageHeader
         eyebrow="فضای کار فروشگاه"
         title="نمای کلی امروز"
@@ -511,6 +513,7 @@ export function Dashboard({ access }: { access: NavAccess }) {
         </>}
       />
 
+      </div>
       {/* طرح ۱۰: بخش‌های داشبورد زبانه‌اند؛ هر زبانه همان دروازهٔ مجوز بخش خودش را دارد. */}
       {dashTabs.length > 1 ? <TabList id={dashTabsId} items={dashTabs.map(t => ({ ...t, icon: <Icon name={t.icon} size="sm" /> }))} value={dashTab} onChange={setDashTab} className="subtabs dash-tabs"
         label="بخش‌های داشبورد" hrefFor={key => routeUrl("dashboard", key)} /> : null}

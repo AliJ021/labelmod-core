@@ -1240,3 +1240,19 @@ test("return credit pays only the available portion and refreshes the balance",a
   await expect(spend).toHaveCount(0);
   expect(s.payments.length).toBe(1);
 });
+
+test("credit can be reduced and cannot be submitted above the available balance",async({page,api})=>{
+  const s=pos(api,{customerId:customer.id});
+  api.handlers.set(`GET /invoices/${INV}/customer`, async route => {
+    await route.fulfill({ json: { customer: { ...customer, spendableCredit: "125000" } } });
+  });
+  await open(page,s);
+  const input=page.getByLabel("مبلغ استفاده از اعتبار (تومان)");
+  await expect(input).toBeVisible();
+  await input.fill("۱۲۵۰۱");
+  await expect(page.locator(".spend-credit .btn--primary")).toBeDisabled();
+  await input.fill("۵۰۰۰");
+  const sent=page.waitForRequest(r=>r.method()==="POST" && r.url().endsWith(`/invoices/${INV}/payments`));
+  await page.locator(".spend-credit .btn--primary").click();
+  expect((await sent).postDataJSON()).toMatchObject({amount:"50000",methodCode:"points"});
+});

@@ -27,7 +27,25 @@ float a=mix(.07,.16,light)+mix(.20,.26,light)*shade;col=mix(col,mix(base,m,a)+li
 float v=smoothstep(1.25,.25,length(uv-vec2(.62,.55)));col=mix(base,col,.55+.45*v);
 gl_FragColor=vec4(col,1.);}`;
 
-export function Fabric() {
+// Short, bounded light pass for the dashboard masthead. No continuous frames on data pages.
+const RIBBON = `precision mediump float;
+uniform vec2 r;uniform float t;uniform float light;uniform vec3 base;uniform vec3 m1;uniform vec3 m2;
+void main(){
+  vec2 p=gl_FragCoord.xy/r;
+  float travel=smoothstep(0.,2.2,t);
+  float sweep=exp(-55.*pow(abs(p.x-(1.14-1.28*travel)),2.));
+  float bend=.5+.24*sin(p.x*7.+travel*.85)+.07*sin(p.x*13.);
+  float d=p.y-bend;
+  float field=exp(-8.*abs(d));
+  float threads=pow(.5+.5*cos(d*83.+p.x*8.),5.);
+  float glow=(.06+.18*threads+.28*sweep)*field;
+  gl_FragColor=vec4(mix(base,mix(m1,m2,threads),glow*(1.-.24*light)),1.);
+}`;
+
+export function Fabric() {return <Weave ribbon={false}/>;}
+export function DashboardRibbon() {return <Weave ribbon/>;}
+
+function Weave({ribbon}:{ribbon:boolean}) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -49,7 +67,7 @@ export function Fabric() {
       return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
     };
     const vs = shader(gl.VERTEX_SHADER, VS);
-    const fs = shader(gl.FRAGMENT_SHADER, FS);
+    const fs = shader(gl.FRAGMENT_SHADER, ribbon ? RIBBON : FS);
     const program = gl.createProgram();
     if (!vs || !fs || !program) return off();
     gl.attachShader(program, vs);
@@ -97,8 +115,13 @@ export function Fabric() {
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
     const still = () => draw(t0 + 4000);
     const loop = (now: number) => {
+      if (ribbon && now-t0>=2200) {
+        canvas.dataset.motion="still";
+        draw(t0+2200);
+        return;
+      }
       raf = requestAnimationFrame(loop);
-      if (now - last < 33) return;
+      if (ribbon ? now - last < 50 : now - last < 33) return;
       last = now;
       draw(now);
     };
@@ -113,6 +136,13 @@ export function Fabric() {
       raf = requestAnimationFrame(loop);
     };
     const size = () => {
+      if (ribbon) {
+        canvas.width=480;
+        canvas.height=80;
+        gl.viewport(0,0,480,80);
+        if(reduce.matches) still();
+        return;
+      }
       canvas.width = Math.max(2, Math.round(innerWidth * scale));
       canvas.height = Math.max(2, Math.round(innerHeight * scale));
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -132,7 +162,7 @@ export function Fabric() {
     start();
     canvas.classList.add("is-live");
     canvas.dataset.fabric = "live";
-    addEventListener("resize", size);
+    if (!ribbon) addEventListener("resize", size);
     document.addEventListener("visibilitychange", start);
     reduce.addEventListener("change", start);
     scheme.addEventListener("change", restyle);
@@ -148,7 +178,7 @@ export function Fabric() {
       observer.disconnect();
       gl.getExtension("WEBGL_lose_context")?.loseContext();
     };
-  }, []);
+  }, [ribbon]);
 
-  return <canvas ref={ref} className="fabric" aria-hidden="true" />;
+  return <canvas ref={ref} className={ribbon?"ribbon-light":"fabric"} aria-hidden="true" />;
 }

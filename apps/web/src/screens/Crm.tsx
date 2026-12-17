@@ -12,9 +12,9 @@ const outcomes={done:"گفت‌وگو انجام شد",retry:"تماس دوبا�
 const channels={all:"همهٔ کانال‌ها",pos:"حضوری",instagram:"اینستاگرام",web:"سایت"};
 const views={today:"تماس‌های امروز",late:"عقب‌افتاده",all:"همهٔ فاکتورها",finished:"پایان‌یافته"};
 type Outcome=keyof typeof outcomes;
-type Row={id:string;customer:string|null;seller:string;number:string;channel:keyof typeof channels;status:string;sold:string;
+type Row={id:string;groupKey?:string;customer:string|null;seller:string;number:string;channel:keyof typeof channels;status:string;sold:string;
   due:string;outcome:Outcome|null;closed:boolean;reachable:boolean};
-type Queue={matches:number;policy:{delay:number;agent:string|null};assigned:boolean;today:string;agents:Person[];rows:Row[];more:boolean};
+type Queue={matches:number;invoices?:number;policy:{delay:number;agent:string|null};assigned:boolean;today:string;agents:Person[];rows:Row[];more:boolean};
 type Item={rate:boolean;mobile:string|null;branch:string;total:string;
   products:{name:string;sku:string;color:string;size:string;qty:string;returned:string;replacement:boolean;amount:string}[];
   history:{agent:string;at:string;attempt:number;outcome:Outcome;note:string;score:number|null;next:string|null}[]};
@@ -77,20 +77,33 @@ function Results({view,channel,place,search,index,page,picked,open,saved}:{view:
   const {data,state}=useCrm<Queue>({action:"list",branchId,view:view==="settings"?"today":view,channel,search,offset:index*25});
   if(!data)return state;
   if(view==="settings")return <Policy {...{data,branchId,saved}}/>;
+  const groups=new Map<string,Row[]>();
+  for (const row of data.rows){
+    const key=(view==="today"?row.groupKey:null)??row.id;
+    groups.set(key,[...(groups.get(key)??[]),row]);
+  }
   return <section className="solid crm-list">
-    <div className="crm-band"><strong><span className="crm-count">{fa(data.matches??data.rows.length)}</span> فاکتور · {place.name} · {formatJalaliDay(data.today)}</strong>
+    <div className="crm-band"><strong><span className="crm-count">{fa(data.matches??data.rows.length)}</span> {view==="today"?"مشتری · "+fa(data.invoices??data.rows.length)+" فاکتور":"فاکتور"} · {place.name} · {formatJalaliDay(data.today)}</strong>
       <small>تماس نخست {data.policy.delay?fa(data.policy.delay)+" روز پس از خرید":"در روز خرید"}</small></div>
     {!data.assigned && <p>تماس‌های این شعبه به کارشناس دیگری سپرده شده است.</p>}
     {!data.rows.length && <p className="crm-empty">{view==="today"?"برای امروز تماسی در این فهرست نمانده است.":"فاکتوری با این شرایط پیدا نشد."}</p>}
-    {data.rows.map(r=><article key={r.id}>
-      <button className="crm-row" type="button" aria-expanded={picked===r.id} onClick={()=>open(picked===r.id?"":r.id)}>
-        <span><strong>{r.customer||"بدون نام"}</strong><small>فاکتور <bdi>{fa(r.number)}</bdi> · {channels[r.channel]}{r.status==="returned"?" · برگشت کامل":r.status==="partially_returned"?" · برگشت بخشی":""}</small></span>
+    {[...groups].map(([key,rows])=>{
+      const r=rows[0]!;
+      const expanded=rows.some(row=>picked===row.id);
+      const current=rows.find(row=>picked===row.id);
+      return <article key={key}>
+      <button className="crm-row" type="button" aria-expanded={expanded} onClick={()=>open(expanded?"":r.id)}>
+        <span><strong>{r.customer||"بدون نام"}</strong><small>{rows.length>1?fa(rows.length)+" خرید · ":""}فاکتور <bdi>{fa(r.number)}</bdi> · {channels[r.channel]}{r.status==="returned"?" · برگشت کامل":r.status==="partially_returned"?" · برگشت بخشی":""}</small></span>
         <span>{r.seller}<small>{stamp(r.sold)}</small></span>
         <span className="crm-stage">{!r.reachable?"بدون شماره":r.outcome?outcomes[r.outcome]:"تماس نخست"}
           {!r.closed && r.reachable && <small>{r.due===data.today?"امروز":formatJalaliDay(r.due)}</small>}</span>
-        <b aria-hidden="true">{picked===r.id?"−":"+"}</b></button>
-      {r.id===picked && <Detail key={r.id} {...{branchId,r,saved}} queue={data}/>}
-    </article>)}
+        <b aria-hidden="true">{expanded?"−":"+"}</b></button>
+      {expanded && rows.length>1 && <div className="crm-tabs" aria-label="خریدهای این مشتری">
+        {rows.map(item=><button type="button" className="btn" aria-pressed={picked===item.id} key={item.id} onClick={()=>open(item.id)}>
+          فاکتور <bdi>{fa(item.number)}</bdi> · {channels[item.channel]} · {item.seller}</button>)}
+      </div>}
+      {current && <Detail key={current.id} r={current} {...{branchId,saved}} queue={data}/>}
+    </article>;})}
     <div className="crm-band">{index>0 && <button className="btn" onClick={()=>{open("");page(index-1);}}>صفحهٔ قبل</button>}
       {data.more && <button className="btn" onClick={()=>{open("");page(index+1);}}>صفحهٔ بعد</button>}</div>
   </section>;

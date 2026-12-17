@@ -279,6 +279,43 @@ describe("سفارش خرید", { skip }, () => {
     assert.equal(after.lines[0]?.qty, "7.000", "«۷ تا» یعنی ۷، نه ۳ به‌علاوه ۷");
   });
 
+  test("دریافت از صفر، دو اسکن، ماندهٔ تازه، اضافه‌تحویل و دریافت همهٔ تکراری", async () => {
+    const s = await loginAs(keeper);
+    const order = await sentOrder();
+    async function create() {
+      const r=await app.inject({method:"POST",url:`/purchase-orders/${order.id}/receipt`,...s,payload:{startEmpty:true}});
+      assert.equal(r.statusCode,201,r.body);
+      const draft=r.json() as ReceiptBody & {linkedOrder:OrderBody};
+      assert.equal(draft.lines.length,0);
+      return draft;
+    }
+    const first=await create(), second=await create();
+    const line=first.linkedOrder.lines.find(l=>l.variationId===variationA)!;
+    const add=async (id:string, qty:string,key:string)=>{
+      const r=await app.inject({method:"POST",url:`/receipts/${id}/lines/bulk`,...s,headers:{...s.headers,"idempotency-key":id+key},
+        payload:{lines:[{variationId:variationA,orderLineId:line.id,qty,unitPrice:"950000"}]}});
+      assert.ok([200,201].includes(r.statusCode),r.body);
+      return (r.json() as ReceiptBody).lines[0]!.qty;
+    };
+    await add(first.id,"3","first");
+    const posted=await app.inject({method:"POST",url:`/receipts/${first.id}/post`,...s});
+    assert.equal(posted.statusCode,200,posted.body);
+    assert.equal(await add(second.id,"1","scan1"),"1.000");
+    assert.equal(await add(second.id,"1","scan2"),"2.000");
+    assert.equal(await add(second.id,"1","scan2"),"2.000");
+    const stale=await app.inject({method:"POST",url:`/receipts/${second.id}/post`,...s,payload:{
+      expected:second.linkedOrder.lines.map(l=>({id:l.id,qty:l.remainingQty}))}});
+    assert.equal(stale.statusCode,409,stale.body);
+    for(const qty of ["7.000","7.000","12.000"]) {
+      if(qty==="12.000") await add(second.id,"5","extra");
+      const r=await app.inject({method:"POST",url:`/receipts/${second.id}/fill-order`,...s});
+      assert.equal(r.statusCode,200,r.body);
+      const draft=r.json() as ReceiptBody;
+      assert.equal(draft.lines.length,2);
+      assert.equal(draft.lines.find(l=>l.unitPrice==="950000")?.qty,qty);
+    }
+  });
+
   test("محموله سفارش: پیش‌نویس رسید از روی باقی‌مانده و به قیمت توافقی", async () => {
     const s = await loginAs(keeper);
     const order = await sentOrder();

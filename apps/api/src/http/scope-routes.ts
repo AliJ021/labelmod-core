@@ -432,17 +432,28 @@ export function registerScopeRoutes(app: FastifyInstance, deps: ScopeRouteDeps):
       return_count: string;
       sales_share: string | null;
       exchange_count: string;
-    }>`SELECT channel, sales_amount, received_amount, profit_amount, invoice_count, return_count, exchange_count
+      sales: string; returns:string; difference:string;
+    }>`WITH activity AS (
+          SELECT channel,sum(net) AS sales_amount,sum(received) AS received_amount,sum(profit) AS profit_amount,
+            count(*) FILTER(WHERE kind='sale') AS invoice_count,count(*) FILTER(WHERE kind='return') AS return_count,
+            count(*) FILTER(WHERE kind='exchange') AS exchange_count,
+            coalesce(sum(net) FILTER(WHERE kind='sale'),0)::text AS sales,
+            coalesce(-sum(net) FILTER(WHERE kind='return'),0)::text AS returns,
+            coalesce(sum(net) FILTER(WHERE kind='exchange'),0)::text AS difference
+          FROM sales.dashboard_events(${branchId}::uuid,${date}::date,${date}::date)
+          GROUP BY channel
+        ) SELECT *
               , CASE WHEN min(sales_amount) OVER () >= 0 AND sum(sales_amount) OVER () > 0
                      THEN trunc(sales_amount / nullif(sum(sales_amount) OVER (), 0), 4)::text
                      ELSE NULL END AS sales_share
-         FROM sales.dashboard_channel_activity(${branchId}::uuid, ${date}::date)`.execute(db);
+         FROM activity ORDER BY sales_amount DESC,channel`.execute(db);
     return {
       businessDate: date,
       profitVisible: seesCost,
       channels: rows.rows.map((r) => ({
         channel: r.channel,
         salesShare: r.sales_share,
+        breakdown: { sales:r.sales,returns:r.returns,difference:r.difference },
         exchangeCount: Number(r.exchange_count),
         salesAmount: serializeMoney(BigInt(r.sales_amount)),
         receivedAmount: serializeMoney(BigInt(r.received_amount)),

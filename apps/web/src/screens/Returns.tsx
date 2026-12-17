@@ -65,7 +65,7 @@ const RETURN_TABS = [
 const RETURN_TAB_ITEMS = RETURN_TABS.map(t => ({ ...t, icon: <Icon name={t.key === "returns" ? "return" : t.key === "exchanges" ? "swap" : "external"} size="sm" /> }));
 
 type LinkedAction = "edit" | "return" | "void";
-export function Returns({ linkedId, action, onPosted }: { linkedId?:string; action?:LinkedAction; onPosted?:()=>void } = {}) {
+export function Returns({ linkedId, action, onPosted,initialLine }: { initialLine?:string;linkedId?:string; action?:LinkedAction; onPosted?:()=>void } = {}) {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchId, setBranchId] = useState("");
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
@@ -115,9 +115,11 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
     setInvoice(null); setView(null); setSelection(new Map()); setRefund("");
   });
 
-  const loadInvoice = useCallback(async (initial: Invoice, full = false) => {
+  const loadInvoice = useCallback(async (initial: Invoice, full = false,focusLine?:string) => {
       let inv = initial;
       let returnable = await pos.returnable(initial.id);
+      const selected=focusLine && returnable.lines.find(l=>l.invoiceLineId===focusLine && Number(l.remainingQty)>0);
+      if(focusLine&&!selected) {setError("این قلم دیگر قابل تعویض نیست. فاکتور را دوباره بررسی کنید.");return;}
       const sourcesWithGoods = returnable.receiptSources ?? [];
       if (sourcesWithGoods.length && !sourcesWithGoods.some(source => source.id === initial.id)) {
         const activeId = sourcesWithGoods[0]!.id;
@@ -135,7 +137,7 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
       setMethods(current => [...current.filter(m => m.code !== "snappay" && m.code !== "digipay"), ...[...new Set(sources.payments.map(p => p.methodCode ?? "snappay"))].map(code => ({code, name: `${code === "digipay" ? "دیجی‌پی" : "اسنپ‌پی"} — برگشت تأییدشده`, kind: "gateway", requiresRef: true}))]);
       setInvoice(inv);
       setView(returnable);
-      setSelection(full ? new Map(returnable.lines.filter(l => Number(l.remainingQty)>0).map(l => [l.invoiceLineId,Number(l.remainingQty)])) : new Map());
+      setSelection(selected?new Map([[selected.invoiceLineId,Math.min(1,Number(selected.remainingQty))]]):full ? new Map(returnable.lines.filter(l => Number(l.remainingQty)>0).map(l => [l.invoiceLineId,Number(l.remainingQty)])) : new Map());
       setQuality({});
       setRefund("");
   }, []);
@@ -165,13 +167,13 @@ export function Returns({ linkedId, action, onPosted }: { linkedId?:string; acti
         } else if (linked) {
           const inv = await pos.invoice(linked);
           setNumber(inv.number ?? ""); setBranchId(inv.branchId);
-          await loadInvoice(inv, linkedId ? action === "void" : params.get("returns.full") === "1");
+          await loadInvoice(inv, linkedId ? action === "void" : params.get("returns.full") === "1",initialLine);
         } else if (b.branches.length === 1) setBranchId(b.branches[0]?.id ?? "");
       } catch (err) {
         setError(message(err));
       }
     })();
-  }, [linkedId,action,loadInvoice]);
+  }, [linkedId,action,loadInvoice,initialLine]);
 
   async function guarded(fn: () => Promise<void>) {
     if (busy) return;

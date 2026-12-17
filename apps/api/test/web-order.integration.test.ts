@@ -986,11 +986,16 @@ describe("سفارش سایت (ووکامرس)", { skip }, () => {
     const payload={...body,confirmed:true,collectMethod:"cash",token:preview.json().token};
     const day = (await sql<{day:string}>`SELECT platform.business_date()::text AS day`.execute(handle.db)).rows[0]!.day;
     const reportQuery = `branchId=${BRANCH}&date=${day}`;
-    type ChannelActivity = {channel:string; salesAmount:string; invoiceCount:number; returnCount:number; exchangeCount:number};
+    type ChannelActivity = {breakdown:{sales:string;returns:string;difference:string};channel:string; salesAmount:string; invoiceCount:number; returnCount:number; exchangeCount:number};
     const readChannels = async () => {
       const response = await app.inject({method:"GET",url:`/reports/daily/channels?${reportQuery}`,...operator});
       assert.equal(response.statusCode,200,response.body);
-      return response.json<{channels:ChannelActivity[]}>().channels;
+      const {channels}=response.json<{channels:ChannelActivity[]}>();
+      for(const row of channels){
+        const {sales,returns,difference}=row.breakdown;
+        assert.equal(BigInt(sales)-BigInt(returns)+BigInt(difference),BigInt(row.salesAmount));
+      }
+      return channels;
     };
     const buyer = await handle.db.selectFrom("sales.invoice").select("customer_id")
       .where("id", "=", invoiceId).executeTakeFirstOrThrow();

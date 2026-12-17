@@ -1,3 +1,4 @@
+import { ReturnService } from "../sales/return.ts";
 import { readExchangeReceipt } from "../sales/exchange-receipt.ts";
 import type { FastifyInstance } from "fastify";
 import { sql } from "kysely";
@@ -263,11 +264,15 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       && (await can(db,{userId:s.userId,operation:"report.view",viaPin:s.pinUnlocked})).verdict === "allow";
     const canEditLines = !inv.reviewReason && inv.status === "draft" && (inv.createdBy === s.userId || canManage)
       && (inv.channel === "pos" || inv.channel === "instagram");
-    const accounting = (await sql<{remaining:string; exchanged:boolean}>`
-      SELECT greatest(i.payable_amount-i.paid_amount-sales.exchange_in(i.id)-sales.receipt_allocated(i.id)-coalesce(sum(r.receivable_applied),0),0)::text AS remaining,
+    const accounting = (await sql<{remaining:string; exchanged:boolean; received:string}>`
+      SELECT (pay.received+sales.receipt_allocated(i.id))::text AS received,
+        greatest(i.payable_amount-(CASE WHEN i.status='draft' THEN pay.received ELSE i.paid_amount END)
+          -sales.exchange_in(i.id)-sales.receipt_allocated(i.id)-coalesce(sum(r.receivable_applied),0),0)::text AS remaining,
         coalesce(bool_and(r.kind='exchange') FILTER (WHERE r.id IS NOT NULL),false) AS exchanged
       FROM sales.invoice i LEFT JOIN sales.sale_return r ON r.invoice_id=i.id AND r.status='posted'
-      WHERE i.id=${id}::uuid GROUP BY i.id`.execute(db)).rows[0]!;
+      CROSS JOIN LATERAL (SELECT coalesce(sum(amount),0) AS received FROM treasury.payment
+        WHERE invoice_id=i.id AND direction='in' AND status IN ('succeeded','settled','reconciled')) pay
+      WHERE i.id=${id}::uuid GROUP BY i.id,pay.received`.execute(db)).rows[0]!;
     const dispatch = (await sql<{ state:string; reference:string | null; rendered:string|null; pattern:number|null; provider:string|null; reason:string|null }>`
       SELECT CASE WHEN state='sending' AND updated_at < now()-interval '2 minutes' THEN 'unknown' ELSE state END AS state,
         provider,reason,provider_ref AS reference,rendered,pattern_id AS pattern
@@ -283,7 +288,28 @@ export function registerInvoiceWorkspaceRoutes(app: FastifyInstance, db: Db): vo
       (await can(db,{userId:s.userId,operation:"report.view",viaPin:s.pinUnlocked})).verdict==="allow";
     const payments = await invoices.draftPayments(id,db,family?.root);
     const refundMode = await visibleDraftRefundMode(db,s,inv,payments);
-    return { linkedReceipts:linked.rows, canSettle, invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments, refundMode, exchanges: family ? [] : exchanges.rows,
+    const root=family?.root??inv.id;
+    const pendingExchangeId=(await sql<{id:string}>`SELECT id FROM sales.open_exchange
+      WHERE root_id=${root}::uuid AND closed_at IS NULL`.execute(db)).rows[0]?.id??null;
+    const availableLines = (await sql<{id:string;owner:string;qty:string;color:string|null;size:string|null}>`
+      SELECT l.id,l.invoice_id AS owner,(l.qty-l.returned_qty)::text AS qty,v.color,v.size
+      FROM sales.invoice_line l JOIN sales.invoice i ON i.id=l.invoice_id
+      JOIN catalog.variation v ON v.id=l.variation_id
+      WHERE l.invoice_id IN (SELECT id FROM sales.receipt_members(${root}::uuid))
+        AND i.branch_id=${inv.branchId}::uuid`.execute(db)).rows;
+    const exchangeLines:{id:string;owner:string;qty:string}[]=[];
+    if(!pendingExchangeId && !inv.reviewReason && !("apiClientId" in s)
+      && ["finalized","paid","partially_returned","returned"].includes(inv.status)
+      && (await can(db,{userId:s.userId,operation:"sale.create",viaPin:s.pinUnlocked})).verdict==="allow"){
+      const returns=new ReturnService(db);
+      for(const owner of new Set(availableLines.filter(l=>Number(l.qty)>0).map(l=>l.owner))){
+        const window=await returns.returnWindow(owner);
+        if((await can(db,{userId:s.userId,operation:window.late?"return.late":"return.same_day",viaPin:s.pinUnlocked})).verdict==="allow")
+          exchangeLines.push(...availableLines.filter(l=>l.owner===owner&&Number(l.qty)>0));
+      }
+    }
+    const variants=availableLines.map(({id,color,size})=>({id,color,size}));
+    return { received:family?.paidAmount.toString()??accounting.received,exchangeLines,variants,pendingExchangeId, linkedReceipts:linked.rows, canSettle, invoice: invoiceToJson(family ? {...inv,...family} : inv), exchangeHistory: family?.history, canVoidTogether: !family || new Set(family.lines.map(line => line.owner)).size === 1, smsReceipt: dispatch, payments, refundMode, exchanges: family ? [] : exchanges.rows,
       remaining: family?.remaining ?? accounting.remaining, exchangesOnly: family ? family.lines.length > 0 : accounting.exchanged, canManage, canEditLines, canDecide, reviewHistory };
 
   });

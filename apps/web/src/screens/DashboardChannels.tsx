@@ -21,7 +21,7 @@ import { Skeleton } from "../components/ui/Skeleton.tsx";
 import { ResultState } from "../components/ResultState.tsx";
 import type { PeriodReload } from "./DashboardPeriod.tsx";
 
-type Load = { state: "loading" } | { state: "denied" } | { state: "ready"; data: DailyChannels }
+type Load = { state: "loading" } | { state: "denied" } | { state: "ready"; stale?:boolean; data: DailyChannels }
   | { state: "error"; message: string; reference: string | null };
 
 /** رنگ هر کانال از توکن‌های نمودار؛ ترتیب ثابت تا رنگ یک کانال روزبه‌روز عوض نشود. */
@@ -51,7 +51,7 @@ export function DashboardChannels({ branchId, date, salesAmount, register }: {
     } catch (err) {
       if (!current()) return;
       if (err instanceof ApiError && err.status === 403) { setLoad({ state: "denied" }); return; }
-      setLoad(prev => keep && prev.state === "ready" ? prev : err instanceof ApiError
+      setLoad(prev => keep && prev.state === "ready" ? {...prev,stale:true} : err instanceof ApiError
         ? { state: "error", message: err.message, reference: err.correlationId }
         : { state: "error", message: "ارتباط با سرور برقرار نشد.", reference: null });
       if (keep) throw err;
@@ -75,7 +75,8 @@ export function DashboardChannels({ branchId, date, salesAmount, register }: {
       : load.state === "error" ? <ResultState kind="error" title="فروش کانال‌ها خوانده نشد" description={load.message}
           actionLabel="تلاش دوباره" onAction={() => { void read(false); }} />
       : load.data.channels.length === 0 ? <ResultState title="امروز هنوز فروشی ثبت نشده است." />
-      : <ChannelBody data={load.data} salesAmount={salesAmount} />}
+      : <>{load.stale&&<p role="alert">به‌روزرسانی انجام نشد. آخرین رقم‌های دریافتی را می‌بینید. <button className="btn" onClick={()=>void read(true).catch(()=>{})}>تلاش دوباره</button></p>}
+          <ChannelBody key={branchId+date} data={load.data} salesAmount={salesAmount} /></>}
   </Solid>;
 }
 
@@ -96,9 +97,27 @@ function ChannelBody({ data, salesAmount }: { data: DailyChannels; salesAmount: 
       {data.channels.map(c => <div key={c.channel}>
         <dt><span className="channels-swatch" style={{ background: swatch(c.channel) }} aria-hidden="true" />{channelLabel(c.channel)}
           <small>{salesActivityLabel(c.invoiceCount, c.returnCount, c.exchangeCount)}</small></dt>
-        <dd><Money rial={BigInt(c.salesAmount)} /></dd>
+        <dd><Money rial={BigInt(c.salesAmount)} />
+          <ChannelDetail key={String(BigInt(c.salesAmount)<0n)} row={c}/></dd>
       </div>)}
       <div className="channels-total"><dt>جمع</dt><dd><Money rial={BigInt(salesAmount)} /></dd></div>
     </dl>
+  </div>;
+}
+
+function ChannelDetail({row}:{row:DailyChannels["channels"][number]}){
+  const [expanded,toggle]=useState(()=>BigInt(row.salesAmount)<0n);
+  const title=channelLabel(row.channel);
+  const parts=row.breakdown;
+  const valid=parts && [parts.sales,parts.returns,parts.difference].every(v=>typeof v==="string"&&/^-?\d+$/.test(v))
+    && BigInt(parts.sales)-BigInt(parts.returns)+BigInt(parts.difference)===BigInt(row.salesAmount);
+  return <div className="channel-detail">
+    <button className="btn btn--quiet" type="button" aria-expanded={expanded} aria-label={"ریز فروش "+title}
+      onClick={()=>toggle(!expanded)}>{expanded?"بستن جزئیات":"ریز فروش"}</button>
+    {expanded && (valid && parts?<div className="channel-breakdown">
+      <div>فروش <Money rial={parts.sales}/></div>
+      <div>مرجوعی <Money rial={-BigInt(parts.returns)}/></div>
+      <div>اختلاف تعویض <Money rial={parts.difference}/></div>
+    </div>:<small>ریز مبالغ در دسترس نیست.</small>)}
   </div>;
 }

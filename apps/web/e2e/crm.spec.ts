@@ -40,3 +40,26 @@ test("CRM displays all channels and submits a single rated call in place",async(
   await area.getByRole("button",{name:"عملکرد ماهانه"}).click();
   await expect(area.getByText("۵ امتیاز",{exact:true})).toBeVisible();
 });
+
+test("three channels for one customer share one contact and preserve separate call targets",async({page,api})=>{
+  const rows=["pos","instagram","web"].map((channel,i)=>({channel,id:"i"+i,groupKey:"group1",customer:"یک مشتری",
+    number:"154"+i,reachable:true,sold:"2026-12-14T10:15:00Z",seller:"همکار "+i,due:"2026-12-17",closed:false}));
+  let selected="";
+  api.handlers.set("POST /crm",async route=>{
+    const b=route.request().postDataJSON();
+    if(b.action==="detail")selected=b.invoiceId;
+    const replies:Record<string,unknown>={
+      branches:{places:[{id:"b1",name:"شعبه اصلی",manage:true}]},
+      list:{rows,today:"2026-12-17",matches:1,invoices:3,policy:{delay:3,agent:null},agents:[],assigned:true,more:false},
+      detail:{rate:true,mobile:"09120000000",total:"15000000",history:[],products:[]}
+    };
+    await route.fulfill({json:replies[b.action]});
+  });
+  await page.goto("/?page=crm");
+  await expect(page.locator(".crm-row")).toHaveCount(1);
+  await page.locator(".crm-row").click();
+  await expect.poll(()=>selected).toBe("i0");
+  await page.locator(".crm-tabs button").filter({hasText:"همکار 2"}).click();
+  await expect.poll(()=>selected).toBe("i2");
+  await expect(page.locator(".crm a[href^='tel:']")).toHaveCount(1);
+});

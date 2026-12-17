@@ -98,8 +98,8 @@ export function registerCrm(app:FastifyInstance,db:Db) {
       const assigned=place.manage || !policy.agent || policy.agent===s.userId;
       if(q.action==="list"){
         const search=q.search.replace(/[۰-۹]/g,d=>String(d.charCodeAt(0)-1776));
-        const rows=await sql<{matches:number}>`WITH queue AS (
-          SELECT i.id,i.channel,sales.invoice_display_number(i.id) AS number,i.status,
+        const rows=await sql<{matches:number;invoices:number}>`WITH queue AS (
+          SELECT i.id,i.customer_id,i.channel,sales.invoice_display_number(i.id) AS number,i.status,
             c.full_name AS customer,u.full_name AS seller,i.occurred_at AS sold,
             a.outcome,coalesce(a.next_day,platform.business_date(i.occurred_at)+${policy.delay}::int) AS due,
             coalesce(a.outcome IN ('done','declined','wrong'),false) AS closed,
@@ -110,12 +110,21 @@ export function registerCrm(app:FastifyInstance,db:Db) {
           WHERE ${eligible} AND i.branch_id=${branchId}::uuid AND (${q.channel}='all' OR i.channel=${q.channel})
             AND (${search}='' OR strpos(c.full_name,${q.search})>0 OR strpos(c.mobile_normalized,${search})>0
                 OR strpos(sales.invoice_display_number(i.id),${search})>0))
-          SELECT id,channel,number,status,customer,seller,sold,outcome,due::text AS due,closed,reachable,count(*) OVER()::int AS matches
+          ,filtered AS (
+          SELECT *,CASE WHEN ${q.view}='today' THEN customer_id ELSE id END AS bucket
           FROM queue WHERE (${q.view}='all' OR (${q.view}='finished' AND closed)
             OR (${assigned} AND NOT closed AND reachable AND
               ((${q.view}='today' AND due=${today}::date) OR (${q.view}='late' AND due<${today}::date))))
-          ORDER BY sold DESC,id LIMIT 26 OFFSET ${q.offset}`.execute(trx);
-        return {today,policy,assigned,matches:rows.rows[0]?.matches??0,agents:place.manage?await agents():[],more:rows.rows.length>25,rows:rows.rows.slice(0,25)};
+          ), groups_page AS (
+            SELECT bucket,max(sold) AS latest,count(*) OVER()::int AS matches,
+              (sum(count(*)) OVER())::int AS invoices
+            FROM filtered GROUP BY bucket ORDER BY latest DESC,bucket LIMIT 25 OFFSET ${q.offset}
+          )
+          SELECT id,channel,number,status,customer,seller,sold,outcome,due::text AS due,closed,reachable,
+            matches,invoices,bucket AS "groupKey"
+          FROM filtered JOIN groups_page USING(bucket)
+          ORDER BY latest DESC,bucket,sold DESC,id`.execute(trx);
+        return {today,policy,assigned,matches:rows.rows[0]?.matches??0,agents:place.manage?await agents():[],invoices:rows.rows[0]?.invoices??0,more:(rows.rows[0]?.matches??0)>q.offset+25,rows:rows.rows};
       }
       const item=(await sql<{seller:string;mobile:string|null;rate:boolean}>`SELECT coalesce(i.seller_id,i.created_by) AS seller,
         c.mobile_normalized AS mobile,(u.is_active AND NOT EXISTS(SELECT FROM identity.user_role WHERE user_id=u.id AND role_code='web')

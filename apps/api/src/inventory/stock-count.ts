@@ -86,8 +86,9 @@ export class StockCountService {
   async list(opts: {
     branchIds: string[] | "all";
     status?: string | undefined;
-    limit: number;
+    limit: number; offset?: number; search?: string;
   }): Promise<StockCountSummaryJson[]> {
+    const { offset = 0, search = "" } = opts;
     if (opts.branchIds !== "all" && opts.branchIds.length === 0) return [];
 
     let q = this.#db
@@ -106,6 +107,8 @@ export class StockCountService {
           "diff_count",
         ),
       ])
+      .select(sql<number>`count(*) over()::int`.as("match_count"))
+      .offset(offset)
       .orderBy("c.started_at", "desc")
       .orderBy("c.id", "desc")
       .limit(opts.limit);
@@ -113,9 +116,10 @@ export class StockCountService {
     if (opts.branchIds !== "all") q = q.where("c.branch_id", "in", opts.branchIds);
     if (opts.status) q = q.where("c.status", "=", opts.status);
 
+    if (search) q = q.where(sql<boolean>`strpos(lower(concat_ws(' ',c.number,w.name)), lower(${search})) > 0`);
     const rows = await q.execute();
     return rows.map((r) => ({
-      id: r.id,
+      id: r.id, matchCount: r.match_count,
       number: r.number,
       status: r.status,
       warehouseName: r.warehouse_name,

@@ -97,8 +97,9 @@ export class PurchaseOrderService {
   async list(opts: {
     branchIds: string[] | "all";
     status?: string | undefined;
-    limit: number;
+    limit: number; offset?: number; search?: string;
   }): Promise<OrderSummaryJson[]> {
+    const { offset = 0, search = "" } = opts;
     if (opts.branchIds !== "all" && opts.branchIds.length === 0) return [];
 
     let q = this.#db
@@ -139,15 +140,18 @@ export class PurchaseOrderService {
         "p.over_qty",
         "p.ordered_amount",
       ])
-      .orderBy("o.created_at", "desc")
+      .select(sql<number>`count(*) over()::int`.as("match_count"))
+      .offset(offset)
+      .orderBy("o.created_at", "desc").orderBy("o.id", "desc")
       .limit(opts.limit);
 
     if (opts.branchIds !== "all") q = q.where("o.branch_id", "in", opts.branchIds);
     if (opts.status) q = q.where("o.status", "=", opts.status);
 
+    if (search) q = q.where(sql<boolean>`strpos(lower(concat_ws(' ',o.number,s.name)), lower(${search})) > 0`);
     const rows = await q.execute();
     return rows.map((r) => ({
-      id: r.id,
+      id: r.id, matchCount: r.match_count,
       number: r.number,
       status: r.status,
       supplierName: r.supplier_name,

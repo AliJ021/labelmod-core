@@ -71,3 +71,71 @@ test.describe("فهرست رسیدهای خرید (طرح ۱۰)", () => {
     await expect(row.nth(5)).toContainText("نامعلوم");
   });
 });
+
+test("۱۲۳ سند با تاریخ یکسان، جست‌وجو در کل فهرست و بازگشت به صفحه اول",async({page})=>{
+  const rows=Array.from({length:123},(_,i)=>({...ROWS[0],id:String(i),number:"RC-"+(1000+i)}));
+  await page.route("**/api/receipts?*",route=>{
+    const params=new URL(route.request().url()).searchParams;
+    const start=Number(params.get("offset"));
+    const found=rows.filter(r=>r.number.includes(params.get("search")??""));
+    return route.fulfill({json:found.slice(start,start+50).map(r=>({...r,matchCount:found.length}))});
+  });
+  await page.goto("/?page=purchasing&purchasing.tab=receipts");
+  const table=page.getByRole("table",{name:/رسیدهای خرید/});
+  await expect(table.locator("tbody tr")).toHaveCount(50);
+  const next=page.getByRole("button",{name:"صفحهٔ بعد",exact:true});
+  await next.click();
+  await expect(table.getByText("RC-1050",{exact:true})).toBeVisible();
+  await next.click();
+  await expect(table.locator("tbody tr")).toHaveCount(23);
+  await expect(next).toBeDisabled();
+  const search=page.getByRole("searchbox",{name:"جست‌وجوی اسناد انبار"});
+  await search.fill("۱۰۰۱");
+  await expect(table.locator("tbody tr")).toHaveCount(1);
+  await expect(table.getByText("RC-1001",{exact:true})).toBeVisible();
+  await search.clear();
+  await expect(table.getByText("RC-1000",{exact:true})).toBeVisible();
+});
+
+for (const [tab, endpoint] of [
+  ["receipts", "receipts"], ["orders", "purchase-orders"], ["returns", "purchase-returns"],
+  ["transfer", "transfers"], ["count", "stock-counts"],
+] as const) {
+  test(`warehouse boundaries and document identity · ${tab}`, async ({page, api}) => {
+    api.defaults["GET /return-reasons"] = { reasons: [{code:"quality", label:"ایراد کیفی"}] };
+    const timestamp = "2026-09-16T08:00:00Z";
+    const docs = Array.from({length:123}, (_, i) => ({
+      ...ROWS[0], id: String(i), number: "QA-" + (1000+i), status: tab==="orders" ? "closed" : "posted",
+      occurredAt: timestamp, startedAt: timestamp, createdAt: timestamp, diffCount:0, costAmount:"10000", chargeLoss:"0",
+      totalQty:"1", orderedQty:"1", fulfilledQty:"1", overQty:"0", remainingQty:"0", orderedAmount:"10000",
+      fromWarehouseName:"مبدأ", toWarehouseName:"مقصد",
+    }));
+    await page.route(`**/api/${endpoint}?*`, route => {
+      const params = new URL(route.request().url()).searchParams;
+      const start = Number(params.get("offset"));
+      const n = Number(params.get("search"));
+      expect(params.get("limit")).toBe("50");
+      const part = docs.slice(0,n).slice(start,start+50).map(row=>({...row,matchCount:n}));
+      const json = tab==="transfer" ? {transfers:part} : tab==="returns" ? {returns:part} : part;
+      return route.fulfill({json});
+    });
+    await page.goto(`/?page=purchasing&purchasing.tab=${tab}`);
+    const search = page.getByRole("searchbox", {name:"جست‌وجوی اسناد انبار"});
+    const next = page.getByRole("button", {name:"صفحهٔ بعد",exact:true});
+    for (const n of [0,1,49,50,51,123]) {
+      await search.fill(String(n));
+      const cells = page.getByText(/^QA-\d{4}$/);
+      const seen: string[] = [];
+      for (let start=0; start<n; start+=50) {
+        if (start>0) await next.click();
+        await expect(cells.first()).toHaveText(docs[start]!.number);
+        await expect(cells).toHaveCount(Math.min(n-start,50));
+        seen.push(...await cells.allTextContents());
+      }
+      if (!n) await expect(page.locator(".wh-pages [role=status]")).toContainText("پیدا نشد");
+      expect(seen).toEqual(docs.slice(0,n).map(doc=>doc.number));
+      if (n>50) await expect(next).toBeDisabled();
+      else await expect(next).toHaveCount(0);
+    }
+  });
+}

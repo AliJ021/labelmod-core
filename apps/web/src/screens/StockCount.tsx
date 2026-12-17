@@ -1,3 +1,4 @@
+import { useWarehousePages } from "./WarehousePages.tsx";
 import { Fragment } from "react";
 import { useInlineDetail } from "../components/ui/useInlineDetail.tsx";
 /**
@@ -57,7 +58,8 @@ export function StockCount() {
   const [branchId, setBranchId] = useState("");
   const [warehouseId, setWarehouseId] = useState("");
 
-  const [list, setList] = useState<StockCountSummary[]>([]);
+  const pages = useWarehousePages<StockCountSummary>("stock-counts");
+  const {list,refresh:refreshList} = pages;
   const [sheet, setSheet] = useState<Sheet | null>(null);
 
   const [barcode, setBarcode] = useState("");
@@ -82,7 +84,6 @@ export function StockCount() {
           setBranchId(first.id);
           setWarehouseId(first.warehouses[0]?.id ?? "");
         }
-        setList(await stockCounts.list());
       } catch (err) {
         setError(message(err));
       }
@@ -102,7 +103,6 @@ export function StockCount() {
     }
   }
 
-  const refreshList = async () => setList(await stockCounts.list());
 
   const start = () =>
     guarded(async () => {
@@ -112,7 +112,7 @@ export function StockCount() {
         stockCounts.create(body, { idempotencyKey: key }),
       );
       setSheet(fresh);
-      await refreshList();
+      refreshList();
     });
 
   const open = (id: string) =>
@@ -154,14 +154,14 @@ export function StockCount() {
           ? `برگه ${posted.number ?? ""} ثبت شد — هیچ تفاوتی نبود.`
           : `برگه ${posted.number ?? ""} ثبت شد — ${diffs} قلم تفاوت داشت.`,
       );
-      await refreshList();
+      refreshList();
     });
 
   const cancel = () =>
     guarded(async () => {
       if (!sheet) return;
       setSheet(await stockCounts.cancel(sheet.id));
-      await refreshList();
+      refreshList();
     });
 
   const netValue = (sheet?.lines ?? []).reduce(
@@ -374,7 +374,8 @@ export function StockCount() {
 
       <Solid as="section" className="list-card" aria-labelledby="count-recent">
         <SectionHeader id="count-recent" title="برگه‌های اخیر" />
-        {list.length === 0 ? (
+        {pages.controls(busy,()=>setSheet(null))}
+        {!pages.ready || (!pages.showEmpty && !list.length) ? null : list.length === 0 ? (
           <p className="empty">هنوز انبارگردانی‌ای ثبت نشده.</p>
         ) : (
           <div className="scroll-x"><table className="grid">

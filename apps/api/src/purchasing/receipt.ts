@@ -49,6 +49,7 @@ export class PurchasingError extends Error {
 
 export interface ReceiptLineJson {
   id: string;
+  orderLineId: string | null;
   variationId: string;
   sku: string;
   barcode: string | null;
@@ -147,8 +148,9 @@ export class ReceiptService {
   async list(opts: {
     branchIds: string[] | "all";
     status?: string | undefined;
-    limit: number;
+    limit: number; offset?: number; search?: string;
   }): Promise<ReceiptSummaryJson[]> {
+    const { offset = 0, search = "" } = opts;
     if (opts.branchIds !== "all" && opts.branchIds.length === 0) return [];
 
     let q = this.#db
@@ -175,6 +177,8 @@ export class ReceiptService {
         sql<Array<{ chargeType: string; allocation: string }>>`(SELECT coalesce(json_agg(json_build_object('chargeType', c.charge_type, 'allocation', c.allocation) ORDER BY c.id), '[]'::json)
                        FROM purchasing.receipt_charge c WHERE c.receipt_id = r.id)`.as("charges"),
       ])
+      .select(sql<number>`count(*) over()::int`.as("match_count"))
+      .offset(offset)
       .orderBy("r.occurred_at", "desc")
       .orderBy("r.id", "desc")
       .limit(opts.limit);
@@ -182,9 +186,10 @@ export class ReceiptService {
     if (opts.branchIds !== "all") q = q.where("r.branch_id", "in", opts.branchIds);
     if (opts.status) q = q.where("r.status", "=", opts.status);
 
+    if (search) q = q.where(sql<boolean>`strpos(lower(concat_ws(' ',r.number,r.supplier_invoice_no,s.name,w.name)), lower(${search})) > 0`);
     const rows = await q.execute();
     return rows.map((r) => ({
-      id: r.id,
+      id: r.id, matchCount: r.match_count,
       number: r.number,
       status: r.status,
       supplierName: r.supplier_name,
@@ -258,6 +263,7 @@ export class ReceiptService {
       .innerJoin("catalog.product as p", "p.id", "v.product_id")
       .select([
         "l.id",
+        "l.order_line_id",
         "l.variation_id",
         "l.qty",
         "l.unit_price",
@@ -329,6 +335,7 @@ export class ReceiptService {
       thirdPartyPayable: serializeMoney(thirdParty),
       lines: lines.map((l) => ({
         id: l.id,
+        orderLineId: l.order_line_id,
         variationId: l.variation_id,
         sku: l.sku,
         barcode: l.barcode,
@@ -721,6 +728,42 @@ export class ReceiptService {
    * می‌توانستند هر دو «پیش‌نویس است» ببینند و یکی‌شان روی رسیدِ در حال
    * ثبت بنویسد.
    */
+  private async lockOrder(trx:Transaction<Database>, orderId:string) {
+    const order = await trx.selectFrom("purchasing.purchase_order").select("status")
+      .where("id","=",orderId).forUpdate().executeTakeFirst();
+    if (order?.status !== "sent") throw new PurchasingError("order_not_sent","سفارش باز نیست.",409);
+  }
+
+  async checkRemaining(trx:Transaction<Database>, orderId:string, expected:{id:string;qty:string}[]) {
+    await this.lockOrder(trx,orderId);
+    const rows = await sql<{id:string; qty:string}>`
+      SELECT order_line_id AS id, remaining_qty::text AS qty FROM purchasing.order_progress
+       WHERE order_line_id IN (SELECT id FROM purchasing.purchase_order_line WHERE order_id=${orderId}::uuid)
+    `.execute(trx);
+    const amounts = new Map(expected.map(l=>[l.id,l.qty]));
+    if (rows.rows.length !== amounts.size || rows.rows.some(l=>amounts.get(l.id)!==l.qty))
+      throw new PurchasingError("order_changed","ماندهٔ سفارش تغییر کرده است. تعدادهای این رسید حفظ شدند. ماندهٔ تازه را بررسی کنید.",409);
+  }
+
+  async fillOrder(trx:Transaction<Database>, receiptId:string, orderId:string, actorId:string) {
+    await this.lockOrder(trx,orderId);
+    await this.assertDraft(trx,receiptId);
+    // Only top up the shortfall. A second click must never erase a real over-delivery.
+    const {rows}=await sql<{id:string; variation_id:string; qty:string; price:string}>`
+      SELECT l.id,l.variation_id,(p.remaining_qty-coalesce(sum(r.qty),0))::text AS qty,
+        CASE WHEN count(DISTINCT r.unit_price)>1 THEN NULL ELSE coalesce(min(r.unit_price),l.unit_price)::text END AS price
+      FROM purchasing.purchase_order_line l
+      JOIN purchasing.order_progress p ON p.order_line_id=l.id
+      LEFT JOIN purchasing.receipt_line r ON r.order_line_id=l.id AND r.receipt_id=${receiptId}::uuid
+      WHERE l.order_id=${orderId}::uuid
+      GROUP BY l.id,p.remaining_qty
+      HAVING p.remaining_qty>coalesce(sum(r.qty),0)
+      ORDER BY l.id`.execute(trx);
+    if(rows.some(l=>!l.price)) throw new PurchasingError("ambiguous_price","برای یک تنوع چند قیمت دارید. تعداد همان ردیف را دستی وارد کنید.",422);
+    for(const l of rows) await this.addLine(trx,{receiptId,orderLineId:l.id,variationId:l.variation_id,
+      qty:l.qty,unitPrice:BigInt(l.price),actorId});
+  }
+
   private async assertDraft(trx: Transaction<Database>, receiptId: string): Promise<void> {
     const r = await sql<{ status: string }>`
       SELECT status FROM purchasing.receipt WHERE id = ${receiptId}::uuid FOR UPDATE

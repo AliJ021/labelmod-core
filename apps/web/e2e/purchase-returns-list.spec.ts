@@ -59,7 +59,7 @@ test.describe("برگشت از خرید (طرح ۱۰)", () => {
     });
     const before = api.calls.filter(c => c.startsWith("GET /purchase-returns")).length;
     await page.getByRole("button", { name: /ثبت برگشت/ }).click();
-    await expect(page.getByRole("status")).toContainText("PR-1405-000010");
+    await expect(page.getByRole("status").filter({hasText:"PR-1405-000010"})).toContainText("ثبت");
     expect(posts).toBe(1);
     await expect.poll(() => api.calls.filter(c => c.startsWith("GET /purchase-returns")).length, "فهرست دوباره خوانده شد").toBe(before + 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -101,7 +101,9 @@ test.describe("برگشت از خرید (طرح ۱۰)", () => {
     await expect(page.getByText("هنوز برگشتی ثبت نشده.")).toBeVisible();
     api.handlers.set("GET /purchase-returns", async route => { await route.fulfill({ status: 500, json: { error: { code: "internal", message: "خطای سرور" } } }); });
     await page.reload();
-    await expect(page.getByRole("alert").filter({ hasText: "خطای سرور" })).toBeVisible();
+    const error = page.getByRole("alert").filter({ hasText: "خواندن فهرست ممکن نشد" });
+    await expect(error).toBeVisible();
+    await expect(error.getByRole("button", {name: "تلاش دوباره"})).toBeEnabled();
     await expect(page.getByText("هنوز برگشتی ثبت نشده.")).toHaveCount(0);
     api.errors.length = 0;
   });

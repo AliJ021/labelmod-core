@@ -385,3 +385,20 @@ test("pending exchange remains accessible after the original is returned",async(
   await expect(page.getByText(/تعویض فاکتور .* تسویه شد/)).toBeVisible();
   expect(closes).toBe(1);
 });
+
+test("invoice starts exchange with a single eligible line and no write",async({page,api},info)=>{
+  fixture(api);
+  const items=[...invoice.lines,{...invoice.lines[0]!,id:"l2",sku:"TEST-XL"}];
+  api.defaults["GET /invoices/i1/overview"]={invoice:{...invoice,lines:items},remaining:"0",received:"2000000",payments:[],
+    variants:[{id:"l1",size:"M",color:"مشکی"}],exchangeLines:[{id:"l1",owner:"i1",qty:"1"}]};
+  await page.goto("/?page=invoices&invoices.id=i1");
+  const action=page.locator(".exchange-line");
+  await expect(action).toHaveCount(1);
+  await expect(action).toHaveAccessibleName(/TEST-M/);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  await page.screenshot({path:info.outputPath("invoice.png")});
+  await action.click();
+  await expect(page.getByRole("button",{name:"کم کردن پیراهن آزمایشی",exact:true})).toBeEnabled();
+  await page.getByRole("button",{name:"بستن فرم",exact:true}).click();
+  expect(api.calls.some(c=>c.startsWith("POST /exchanges/")&&!c.startsWith("POST /exchanges/quote"))).toBe(false);
+});

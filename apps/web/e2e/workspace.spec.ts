@@ -445,3 +445,41 @@ test("a late zone-switch focus never steals a newer sub-tab focus", async ({page
   await expect(tabs.last()).toBeFocused();
   await expect(page.locator("main#workspace-content")).not.toBeFocused();
 });
+
+test("Persian action search understands synonyms and keyboard navigation",async({page})=>{
+  await page.goto("/");
+  const field=page.getByRole("searchbox",{name:"پیداکردن بخش یا ابزار"});
+  for(const [text,href] of [["توقف فروش سايز","/?page=catalog"],["غير فعال كردن سايز","/?page=catalog"],["دریافت مانده","/?page=invoices"],
+    ["مغایرت بانک","/?page=treasury&treasury.tab=deposits"],["پس دادن به تأمین‌کننده","/?page=purchasing&purchasing.tab=returns"]] as const){
+    await field.fill(text);
+    await expect(page.locator(".feature-results a").first()).toHaveAttribute("href",href);
+  }
+  await field.press("ArrowDown");
+  await expect(page.locator(".feature-results a").first()).toHaveAttribute("data-active","true");
+  await field.press("Enter");
+  await expect(page).toHaveURL(/purchasing.tab=returns/);
+});
+
+test("feature search separates an incomplete grant from no results and rechecks on retry", async ({page,api}) => {
+  await page.goto("/");
+  const field = page.getByRole("searchbox", {name:"پیداکردن بخش یا ابزار"});
+  const results = page.locator(".feature-results");
+  const profit = results.getByRole("link", {name:"سود کالا", exact:true});
+  let verdict="unknown";
+  api.handlers.set("GET /auth/can", async (route,url) => {
+    await route.fulfill({ json: {verdict: url.searchParams.get("operation")==="cost.view" ? verdict : "allow"} });
+  });
+  await field.fill("سود کالا");
+  await expect(results.getByRole("alert")).toBeVisible();
+  await expect(profit).toHaveCount(0);
+  verdict="allow";
+  await results.getByRole("button",{name:"تلاش دوباره"}).click();
+  await expect(profit).toBeVisible();
+  await field.fill("zzzhiddenzzz");
+  await expect(results).toContainText("بخشی با این نام پیدا نشد");
+  verdict="deny";
+  await field.fill("سود کالا");
+  await expect(results).toContainText("بخشی با این نام پیدا نشد");
+  await expect(profit).toHaveCount(0);
+  await expect(results.getByRole("alert")).toHaveCount(0);
+});

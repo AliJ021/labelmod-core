@@ -286,7 +286,7 @@ export interface DailyComparison {
 }
 
 /** خلاصه روز به تفکیک کانال فاکتور (مهاجرت ۱۰۸). جمع کانال‌ها همان خلاصه روز است؛ روز خالی آرایهٔ خالی. */
-export interface DailyChannel { exchangeCount?: number; channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number }
+export interface DailyChannel { breakdown?:{sales:string;returns:string;difference:string};exchangeCount?: number; channel: string; salesShare: string | null; salesAmount: string; receivedAmount: string; profitAmount: string | null; invoiceCount: number; returnCount: number }
 export interface DailyChannels { businessDate: string; profitVisible: boolean; channels: DailyChannel[] }
 
 /**

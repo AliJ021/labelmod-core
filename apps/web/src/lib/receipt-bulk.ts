@@ -17,22 +17,23 @@ export function parseQty(raw: string): string | null {
   return v;
 }
 
-export interface BulkLine { variationId: string; qty: string; unitPrice: string }
+export interface BulkLine { variationId: string; qty: string; unitPrice: string; orderLineId?:string }
 
 /**
  * انتخاب → بدنهٔ درخواست. قیمت ریالی از سطح بالا (یک فاکتور، یک نرخ برای همهٔ
  * تنوع‌های انتخاب‌شده). تعداد نامعتبر هیچ درخواستی نمی‌سازد و شناسه‌اش برمی‌گردد.
  */
-export function bulkLines(selection: ReadonlyMap<string, string>, unitPriceRial: bigint | null):
+export function bulkLines(selection: ReadonlyMap<string, string>, unitPriceRial: bigint | null, overrides:ReadonlyMap<string,bigint|null>=new Map()):
   { ok: true; lines: BulkLine[] } | { ok: false; reason: "empty" | "price" | "qty"; invalid: string[] } {
   if (selection.size === 0) return { ok: false, reason: "empty", invalid: [] };
-  if (unitPriceRial === null || unitPriceRial <= 0n) return { ok: false, reason: "price", invalid: [] };
   const invalid: string[] = [];
   const lines: BulkLine[] = [];
   for (const [variationId, raw] of selection) {
+    const price=overrides.has(variationId)?overrides.get(variationId):unitPriceRial;
+    if(!price||price<=0n)return {ok:false,reason:"price",invalid:overrides.has(variationId)?[variationId]:[]};
     const qty = parseQty(raw);
     if (qty === null) invalid.push(variationId);
-    else lines.push({ variationId, qty, unitPrice: unitPriceRial.toString() });
+    else lines.push({ variationId, qty, unitPrice: price.toString() });
   }
   return invalid.length ? { ok: false, reason: "qty", invalid } : { ok: true, lines };
 }
