@@ -139,12 +139,16 @@ export function registerOpenExchanges(app:FastifyInstance,{db,shifts,returns}:Re
           const wh=await trx.selectFrom("inventory.warehouse").select("id").where("id","=",c.warehouse)
             .where("branch_id","=",branch).where("is_active","=",true).where("kind","in",["store","stock","outlet"]).forShare().executeTakeFirst();
           if(!wh) conflict("انبار این تعویض دیگر برای تحویل فعال نیست.");
+          // Acquire the protected row through the inventory gate before checking availability.
+          // A missing variation must still yield the usual cashier-facing conflict.
+          await sql`SELECT inventory.lock_stock(v.id, ${c.warehouse}::uuid)
+            FROM catalog.variation v WHERE v.id=${body.variationId}::uuid`.execute(trx);
           const loan=await sql<{id:string}>`INSERT INTO sales.exchange_loan(case_id,variation_id,price,actor_id)
             SELECT ${id}::uuid,v.id,${currentPrice},${actor}::uuid FROM catalog.variation v
             JOIN catalog.product p ON p.id=v.product_id
             WHERE v.id=${body.variationId}::uuid AND v.status='active' AND p.status='active' AND ${currentPrice}>0
               AND EXISTS(SELECT FROM inventory.stock_balance b WHERE b.variation_id=v.id AND b.warehouse_id=${c.warehouse}::uuid
-                AND b.on_hand-b.reserved>=1 FOR UPDATE) RETURNING id`.execute(trx);
+                AND b.on_hand-b.reserved>=1) RETURNING id`.execute(trx);
           if(!loan.rows[0]) conflict("قیمت، وضعیت فروش یا موجودی آزاد این سایز را بررسی کنید.");
           await move(trx,loan.rows[0].id,actor,false);
         }else if(body.action==="takeBack"){

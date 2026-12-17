@@ -8554,7 +8554,7 @@ BEGIN
   dst:=CASE WHEN p_back THEN c.warehouse_id ELSE c.custody_id END;
   PERFORM inventory.lock_stock(item.variation_id,src);
   IF NOT EXISTS(SELECT FROM inventory.stock_balance WHERE variation_id=item.variation_id AND warehouse_id=src
-    AND on_hand-reserved>=1 FOR UPDATE) THEN RAISE EXCEPTION 'موجودی آزاد کافی نیست'; END IF;
+    AND on_hand-reserved>=1) THEN RAISE EXCEPTION 'موجودی آزاد کافی نیست'; END IF;
   moved:=inventory.apply_movement(item.variation_id,src,-1,'transfer_out','exchange_loan',p_id,p_actor);
   PERFORM inventory.apply_movement(item.variation_id,dst,1,'transfer_in','exchange_loan',p_id,p_actor,
     p_unit_cost=>moved.unit_cost,p_value_delta=>-moved.value_delta);

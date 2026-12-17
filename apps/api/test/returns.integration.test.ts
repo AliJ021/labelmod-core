@@ -532,11 +532,23 @@ describe("برگشت از فروش و دوره ثبت", { skip }, () => {
       sales.shift_expected_cash(${supervisorShift}::uuid)::text cash`.execute(handle.db)).rows[0];
     const before=await balance();
     // Only the disposable fixture moves the clock, before the return and journal are inserted.
-    await sql`CREATE OR REPLACE FUNCTION sales.fixture_yesterday() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN NEW.occurred_at:=now()-interval '1 day'; RETURN NEW; END $$`.execute(handle.db);
-    await sql`CREATE TRIGGER fixture_before BEFORE INSERT ON sales.sale_return FOR EACH ROW EXECUTE FUNCTION sales.fixture_yesterday()`.execute(handle.db);
-    const opened=await request({...exchangeBody(sale.invoiceId,sale.lineId,"2"),action:"open",reasonNote:"تعویض چندروزه"})
-      .finally(()=>sql`DROP TRIGGER fixture_before ON sales.sale_return`.execute(handle.db));
+    const fixture = createDb(disposable!.ownerUrl, 1);
+    const opened = await (async () => {
+      try {
+        await sql`CREATE FUNCTION sales.fixture_yesterday() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN NEW.occurred_at:=now()-interval '1 day'; RETURN NEW; END $$`.execute(fixture.db);
+        await sql`CREATE TRIGGER fixture_before BEFORE INSERT ON sales.sale_return
+          FOR EACH ROW EXECUTE FUNCTION sales.fixture_yesterday()`.execute(fixture.db);
+        return await request({...exchangeBody(sale.invoiceId,sale.lineId,"2"),action:"open",reasonNote:"تعویض چندروزه"});
+      } finally {
+        try {
+          await sql`DROP TRIGGER IF EXISTS fixture_before ON sales.sale_return`.execute(fixture.db);
+          await sql`DROP FUNCTION IF EXISTS sales.fixture_yesterday()`.execute(fixture.db);
+        } finally {
+          await fixture.close();
+        }
+      }
+    })();
     assert.equal(opened.statusCode,200,opened.body);
     const id=opened.json().id as string;
     assert.deepEqual(await balance(),before);
