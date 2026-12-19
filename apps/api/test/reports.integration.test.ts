@@ -220,6 +220,7 @@ describe("گزارش‌ها", { skip }, () => {
     const r = await get(supervisor, `/reports/sales?from=${today}&to=${today}`);
     assert.equal(r.statusCode, 200, r.body);
     const row = (JSON.parse(r.body) as { rows: SalesRow[] }).rows[0] as SalesRow;
+    assert.equal("pending" in r.json(), false, "pending costs are scoped too");
     assert.equal(row.netAmount, "2000000", "فروش را می‌بیند");
     assert.equal(row.cogsAmount, null, "بها برداشته شده، نه صفر شده");
     assert.equal(row.profitAmount, null, "سود هم همین‌طور");

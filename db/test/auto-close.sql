@@ -317,6 +317,26 @@ PERFORM pg_temp.assert_txt('دوره فاکتور یک بامداد، همان �
      JOIN sales.invoice i ON i.posting_batch_id = b.id WHERE i.id = v_inv),
   (v_today - 6)::text);
 
+-- Simulate an existing unlinked journal on an open batch without editing a
+-- committed journal. The subtransaction removes only this synthetic fixture.
+BEGIN
+  INSERT INTO ledger.journal_entry(fiscal_year,branch_id,entry_date,kind,description,ref_type,ref_id)
+    SELECT f.id,BR,b.business_date,'sale_shift','existing journal','posting_batch',b.id
+      FROM sales.invoice i JOIN ledger.posting_batch b ON i.posting_batch_id=b.id
+      JOIN ledger.fiscal_year f ON b.business_date BETWEEN f.starts_on AND f.ends_on
+      WHERE i.id=v_inv;
+  PERFORM pg_temp.assert_eq('existing sale blocks both journal entries',
+    (SELECT count(*) FROM sales.close_due_channel_days(v_user) WHERE skipped LIKE '%LM401%'),1);
+  PERFORM pg_temp.assert_eq('existing journal not duplicated',
+    (SELECT count(*) FROM ledger.journal_entry e JOIN sales.invoice i ON i.posting_batch_id=e.ref_id
+      WHERE i.id=v_inv AND e.ref_type='posting_batch'),1);
+  PERFORM pg_temp.assert_eq('conflict remains visible',
+    (SELECT count(*) FROM ledger.posting_batch b JOIN sales.invoice i ON i.posting_batch_id=b.id
+      WHERE i.id=v_inv AND b.close_error_code='LM401' AND b.status='open'),1);
+  RAISE EXCEPTION USING ERRCODE='LT001', MESSAGE='discard test fixture';
+EXCEPTION WHEN SQLSTATE 'LT001' THEN NULL;
+END;
+
 -- و بسته می‌شود، تا ادعای پایدار پایین سالم بماند
 PERFORM pg_temp.assert_eq('دوره همین فاکتور هم بسته شد',
   (SELECT count(*) FROM sales.close_due_channel_days(v_user) WHERE skipped IS NULL), 1);

@@ -164,6 +164,18 @@
 .task:last-child { border-block-end: 0; }
 .task > .pending-details { flex: 1 0 100%; min-inline-size: 0; max-inline-size: 100%; }
 .task > .pending-details > summary { cursor: pointer; padding-block: var(--s-2); }
+.posting-warning, .posting-preview {
+  margin-block: var(--s-3); padding: var(--s-3); border: var(--border-w) solid var(--rule);
+  border-inline-start: 3px solid var(--accent); border-radius: var(--r-md);
+  font-size: var(--text-sm); overflow-wrap: anywhere;
+}
+.posting-warning p, .posting-preview p { margin: var(--s-2) 0; color: var(--ink-2); }
+.posting-day { border-block-start: var(--border-w) solid var(--rule); }
+.posting-day > summary { cursor: pointer; padding-block: var(--s-3); }
+.posting-day > summary > * { display: inline-block; margin-inline-end: var(--s-3); }
+.posting-day dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--s-3); }
+.posting-day dt { color: var(--ink-2); font-size: var(--text-xs); }
+.posting-day dd { margin: 0; font-weight: 700; }
 .pending-invoices { overflow: auto; max-block-size: min(45vh, 24rem); }
 .pending-invoices table { inline-size: 100%; }
 .pending-invoices td, .pending-invoices th { text-align: start; white-space: nowrap; padding: var(--s-2); }

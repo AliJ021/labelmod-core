@@ -331,7 +331,14 @@ export interface DashboardPeriod {
 }
 
 /** درآمدی که هنوز به دفتر نرفته — زنگ خطر داشبورد. */
+export interface PostingDay {
+  day: string; count: number; gross: string; discount: string; shipping: string; tax: string;
+  payable: string; cogs: string; exchanged: string; receipts: string; allocated: string; receivable: string;
+  returns: number; uncertain: boolean; existing: boolean; closed: boolean; costMismatch: boolean;
+}
+
 export interface UnpostedRow {
+  waiting?: boolean;
   firstDay?: string;
   lastDay?: string;
   review?: string | null;
@@ -368,7 +375,7 @@ export function canClosePeriod(
   today: string,
   mayClose: boolean,
 ): boolean {
-  return row.batchKind === "channel_day" && row.businessDate !== today && mayClose;
+  return row.batchKind === "channel_day" && row.businessDate < today && !row.waiting && mayClose;
 }
 
 /**
@@ -383,6 +390,8 @@ export function periodNote(
 ): string | undefined {
   if (row.batchKind !== "channel_day") return "با بستن شیفت صندوق بسته می‌شود";
   if (row.businessDate === today) return "دوره امروز هنوز باز است";
+  if (row.businessDate > today) return "تاریخ این دوره در آینده است";
+  if (row.waiting) return "مهلت ثبت خودکار تمام نشده است";
   if (!mayClose) return "بستن دوره دسترسی حسابدار می‌خواهد";
   return undefined;
 }
@@ -645,7 +654,7 @@ export const pos = {
    * آن را یک «خطا» نداند، بلکه فقط کارت را نشان ندهد.
    */
   pendingInvoices: (batch: string, page: number, opts?: RequestOptions) =>
-    api.get<{ invoices: { number: string | null; day: string; amount: string }[]; more: boolean }>(
+    api.get<{ days?: PostingDay[]; invoices: { number: string | null; day: string; amount: string }[]; more: boolean }>(
       `/posting-batches/unposted?batch=${encodeURIComponent(batch)}&page=${page}`, opts),
   unpostedRevenue: (opts?: RequestOptions) => api.get<{ rows: UnpostedRow[] }>("/posting-batches/unposted", opts),
 

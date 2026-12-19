@@ -220,7 +220,7 @@ export class ReportService {
     this.#db = db;
   }
 
-  async sales(p: Period): Promise<SalesRow[]> {
+  async sales(p: Period, source: Db = this.#db): Promise<SalesRow[]> {
     const r = await sql<{
       business_date: string;
       channel: string;
@@ -237,7 +237,7 @@ export class ReportService {
               return_amount::text, cogs_amount::text, profit_amount::text
          FROM sales.report_summary(${p.from}::date, ${p.to}::date,
                                    ${p.branchId ?? null}::uuid)`
-      .execute(this.#db);
+      .execute(source);
     return r.rows.map((x) => ({
       businessDate: x.business_date,
       channel: x.channel,

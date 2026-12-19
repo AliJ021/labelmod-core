@@ -67,6 +67,10 @@ export function attentionItems(rows: readonly UnpostedRow[], today: string, mayC
         action: link, note: link ? null : note,
       };
     }
+    if (!isToday && r.waiting && !r.review) {
+      return { key:r.batchId, tone:"info", row:r, title,
+        cause:"مهلت ثبت خودکار این روز هنوز تمام نشده است.", action:null, note:null };
+    }
     if (isToday) {
       return {
         key: r.batchId, tone: "info", row: r, title,
@@ -77,9 +81,9 @@ export function attentionItems(rows: readonly UnpostedRow[], today: string, mayC
     const closable = canClosePeriod(r, today, mayClose);
     return {
       key: r.batchId, tone: "attention", row: r, title,
-      cause: closable
+      cause: r.review ?? (closable
         ? "تا این دوره بسته نشود، فروش و بهای تمام‌شدهٔ آن روز در دفتر حسابداری نیست و سود و ترازنامه ناقص‌اند."
-        : "تا این دوره بسته نشود، سود و ترازنامه ناقص‌اند؛ به حسابدار یا مدیر خبر دهید.",
+        : "تا این دوره بسته نشود، سود و ترازنامه ناقص‌اند؛ به حسابدار یا مدیر خبر دهید."),
       action: closable ? { kind: "close" } : null,
       note: closable ? null : note,
     };

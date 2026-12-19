@@ -528,17 +528,42 @@ export function registerReportRoutes(app: FastifyInstance, deps: ReportRouteDeps
     return { rows: rows.rows, basis: q.basis };
   });
 
+  // Match the exact report window and authorized branch. Original sale amounts
+  // exclude independently posted returns. This is a warning, not a balance adjustment.
+  async function withPendingSales<T>(p: Period, read: (source: Db) => Promise<T[]>) {
+    // Closing a day between the report and the warning must not hide a missing entry.
+    return db.transaction().setIsolationLevel("repeatable read").execute(async tx => {
+      await sql`SET TRANSACTION READ ONLY`.execute(tx);
+      return { rows: await read(tx), pending: await pendingSales(tx, p) };
+    });
+  }
+
+  async function pendingSales(source: Db, p: Period) {
+    const { rows } = await sql<{ count:number; net:string; cost:string }>`
+      SELECT count(*)::int AS count, coalesce(sum(i.gross_amount-i.discount_amount),0)::text AS net,
+             coalesce(sum(i.cogs_amount),0)::text AS cost
+      FROM sales.invoice i LEFT JOIN ledger.posting_batch b ON i.posting_batch_id=b.id
+      WHERE i.status IN ('finalized','paid','partially_returned','returned') AND b.status IS DISTINCT FROM 'posted'
+        AND (${p.branchId??null}::uuid IS NULL OR i.branch_id=${p.branchId??null}::uuid)
+        AND i.occurred_at>=platform.business_day_start(${p.from}::date)
+        AND i.occurred_at<platform.business_day_start(${p.to}::date+1)`.execute(source);
+    return rows[0]!;
+  }
+
   app.get("/reports/sales", async (req, reply) => {
     const s = session(req);
     await requireForSession(db, s, "report.view");
     const q = periodQuery.parse(req.query);
     const { format } = formatQuery.parse(req.query);
-    const raw = await reports.sales(await period(s.userId, q));
+    const p = await period(s.userId, q);
+    const seeCost = await seesCost(s);
+    if (format === "json" && seeCost) return withPendingSales(p, source => reports.sales(p, source));
+    const raw = await reports.sales(p);
 
     // بها و سود برداشته می‌شوند، نه صفر می‌شوند — و **پیش از** تصمیم
     // قالب، تا فایل CSV همان چیزی باشد که صفحه نشان می‌دهد.
     const rows: readonly Masked<SalesRow, "cogsAmount" | "profitAmount">[] =
-      (await seesCost(s))
+      seeCost
         ? raw
         : raw.map((r) => ({ ...r, cogsAmount: null, profitAmount: null }));
 
@@ -667,7 +692,9 @@ export function registerReportRoutes(app: FastifyInstance, deps: ReportRouteDeps
     await requireForSession(db,s,"report.view");await requireForSession(db,s,"cost.view");
     const p=await period(s.userId,periodQuery.parse(req.query));
     const {format}=formatQuery.parse(req.query);
-    const result=await sql<{section:string;label:string;amount:string}>`SELECT section,label,amount::text FROM ledger.financial_statements(${p.from}::date,${p.to}::date,${p.branchId??null}::uuid)`.execute(db);
+    const statement=sql<{section:string;label:string;amount:string}>`SELECT section,label,amount::text FROM ledger.financial_statements(${p.from}::date,${p.to}::date,${p.branchId??null}::uuid)`;
+    if (format === "json") return withPendingSales(p, async source => (await statement.execute(source)).rows);
+    const result = await statement.execute(db);
     return respond(reply,format,{fa:"صورت‌های مالی",ascii:"statements"},[["section","صورت"],["label","ردیف"],["amount","ریال"]],result.rows);
   });
   app.get("/reports/trial-balance", async (req, reply) => {

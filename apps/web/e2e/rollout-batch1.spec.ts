@@ -126,6 +126,20 @@ test.describe("گزارش‌ها", () => {
     await expect(page.getByLabel("تا تاریخ", { exact: true })).toHaveValue("۱۴۰۵/۰۶/۲۵");
   });
 
+  test("sales and statement warnings remain visible even on an empty ledger", async ({page,api}) => {
+    const pending = {count:3,net:"24000000",cost:"12000000"};
+    for (const tab of ["sales","statements"]) {
+      api.defaults["GET /reports/"+tab] = {rows:[],pending};
+      await page.goto("/?page=reports&reports.tab="+tab);
+      const warning = page.locator(".posting-warning");
+      await expect(warning).toContainText("۳ فاکتور این بازه");
+      await expect(warning).toContainText("بهای تمام‌شده");
+      expect(await warning.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await page.getByRole("link",{name:"پیگیری ثبت حسابداری فروش در داشبورد"}).click();
+    await expect(page.locator("#sales-posting")).toHaveAttribute("open","");
+  });
+
   test("sales table: financial alignment, totals, CSV with the same filters, and no page overflow", async ({ page }) => {
     await page.goto("/?page=reports&reports.tab=sales");
     const table = page.getByRole("table", { name: "فروش به تفکیک روز و کانال" });
