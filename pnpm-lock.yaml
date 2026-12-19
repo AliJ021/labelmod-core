@@ -44,8 +44,8 @@ importers:
         specifier: 11.3.0
         version: 11.3.0
       '@simplewebauthn/server':
-        specifier: 14.2.0
-        version: 14.2.0
+        specifier: 14.2.1
+        version: 14.2.1
       argon2:
         specifier: 0.45.2
         version: 0.45.2
@@ -486,8 +486,8 @@ packages:
   '@rolldown/pluginutils@1.1.2':
     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
 
-  '@simplewebauthn/server@14.2.0':
-    resolution: {integrity: sha512-PxdSgEtVECr8UVuPMuH5h8dfbywrd8uw+daU/q8mx/Aoxr2dLmd/PIIuXmf9t4gKBKlDn6hX4DfsBTsVF03AjQ==}
+  '@simplewebauthn/server@14.2.1':
+    resolution: {integrity: sha512-SXV9oOVsVoS22waxI5QvOVjUSZ+n7BTIbbMkl2MoAJ2D+EoCLaTUOVm454wVScLDmu//H3SpNfvDWrwZfsM2eA==}
     engines: {node: '>=22.0.0'}
 
   '@types/emscripten@1.41.5':
@@ -1942,7 +1942,7 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@simplewebauthn/server@14.2.0':
+  '@simplewebauthn/server@14.2.1':
     dependencies:
       '@hexagon/base64': 1.1.28
       '@levischuck/tiny-cbor': 0.2.13
