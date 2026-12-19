@@ -258,9 +258,11 @@ export interface CustomerBasketRow {
   lastPurchase: string;
 }
 
+export interface PendingSales { count: number; net: string; cost: string }
+
 export const reports = {
-  statements:(p:Period,opts?:RequestOptions)=>api.get<{rows:Array<{section:string;label:string;amount:string}>}>(`/reports/statements?${qs(p)}`,opts),
-  sales: (p: Period, opts?: RequestOptions) => api.get<{ rows: SalesRow[] }>(`/reports/sales?${qs(p)}`, opts),
+  statements:(p:Period,opts?:RequestOptions)=>api.get<{pending?:PendingSales; rows:Array<{section:string;label:string;amount:string}>}>(`/reports/statements?${qs(p)}`,opts),
+  sales: (p: Period, opts?: RequestOptions) => api.get<{ pending?:PendingSales; rows: SalesRow[] }>(`/reports/sales?${qs(p)}`, opts),
 
   hourly: (p: Period, opts?: RequestOptions) => api.get<{ rows: HourlyRow[] }>(`/reports/hourly?${qs(p)}`, opts),
 

@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict FpPxF5paEQGejOQZpyoegC4Cse4jSPNqwiJ3oLMcbaSDxD4XF4gZB9fQtyGbAtD
+\restrict dCAngL2ZumppJyYEWbXAXVHBp2N1ZyTsc7NZ6Yi6CSOnHBeYv17hCc6H8ihFGvC
 
 -- Dumped from database version 19.0
 -- Dumped by pg_dump version 19.0
@@ -6695,77 +6695,43 @@ CREATE FUNCTION sales.close_due_channel_days(p_actor uuid, p_now timestamp with 
     LANGUAGE plpgsql
     AS $$
 DECLARE
-  b       record;
-  v_grace int;
-  v_today date;
-  v_tz    text;
-  v_sale  uuid;
-  v_cogs  uuid;
-  v_open  int;
-  v_rows  int;
+  b record;
+  grace interval := make_interval(hours => platform.setting_int('sales.auto_close_after_hours',2));
+  today date := platform.business_date(p_now);
 BEGIN
-  IF p_actor IS NULL THEN
-    RAISE EXCEPTION 'بستن دوره ثبت بدون کاربر عامل مجاز نیست.';
-  END IF;
-
-  IF NOT platform.setting_bool('sales.auto_close_channel_day', true) THEN
-    RETURN;                          -- خاموش است؛ هیچ دوره‌ای بسته نمی‌شود
-  END IF;
-
-  v_grace := platform.setting_int('sales.auto_close_after_hours', 2);
-  v_today := platform.business_date(p_now);
-  v_tz    := platform.setting_text('platform.timezone', 'Asia/Tehran');
-
+  IF p_actor IS NULL THEN RAISE EXCEPTION 'بستن دوره ثبت بدون کاربر عامل مجاز نیست.'; END IF;
+  IF NOT platform.setting_bool('sales.auto_close_channel_day',true) THEN RETURN; END IF;
   FOR b IN
-    SELECT pb.id, pb.branch_id, pb.channel, pb.business_date
-      FROM ledger.posting_batch pb
-     WHERE pb.kind = 'channel_day'
-       AND pb.status = 'open'
-       AND (p_branches IS NULL OR pb.branch_id = ANY(p_branches))
-       AND pb.business_date < v_today
-       -- مرز مهلت هم در منطقه زمانی کسب‌وکار: نیمه‌شبِ **تهران**،
-       -- نه نیمه‌شبِ سرور.
-       AND p_now >= ((pb.business_date + 1)::timestamp AT TIME ZONE v_tz)
-                    + make_interval(hours => v_grace)
-     ORDER BY pb.business_date, pb.branch_id, pb.channel
+    SELECT pb.id,pb.branch_id,pb.channel,pb.business_date
+    FROM ledger.posting_batch pb
+    WHERE pb.kind='channel_day' AND pb.status='open'
+      AND (p_branches IS NULL OR pb.branch_id=ANY(p_branches))
+      AND pb.business_date<today AND p_now>=platform.business_day_start(pb.business_date+1)+grace
+    ORDER BY pb.business_date,pb.branch_id,pb.channel
+    FOR UPDATE OF pb SKIP LOCKED
   LOOP
-    -- فاکتور نیمه‌کاره: دوره را رد کن، ولی بگو چرا.
-    SELECT count(*) INTO v_open FROM sales.invoice
-     WHERE posting_batch_id = b.id
-       AND status IN ('draft','confirmed','partially_paid');
-
-    IF v_open > 0 THEN
-      batch_id := b.id; branch_id := b.branch_id; channel := b.channel;
-      business_date := b.business_date; sale_entry := NULL; cogs_entry := NULL;
-      skipped := format('%s فاکتور نهایی‌نشده دارد', v_open);
-      RETURN NEXT;
-      CONTINUE;
-    END IF;
-
-    -- دوره‌ای که هیچ فاکتور نهایی‌شده‌ای ندارد، سندی هم ندارد. بستنش
-    -- یعنی «سند بدون سطر» — پس رد می‌شود، نه اینکه خطا بدهد.
-    SELECT count(*) INTO v_rows FROM sales.invoice
-     WHERE posting_batch_id = b.id
-       AND status IN ('finalized','paid','partially_returned','returned');
-
-    IF v_rows = 0 THEN
-      batch_id := b.id; branch_id := b.branch_id; channel := b.channel;
-      business_date := b.business_date; sale_entry := NULL; cogs_entry := NULL;
-      skipped := 'فاکتور نهایی‌شده‌ای ندارد';
-      RETURN NEXT;
-      CONTINUE;
-    END IF;
-
-    SELECT s.sale_entry, s.cogs_entry INTO v_sale, v_cogs
-      FROM sales.post_batch(b.id, p_actor) s;
-
-    batch_id := b.id; branch_id := b.branch_id; channel := b.channel;
-    business_date := b.business_date;
-    sale_entry := v_sale; cogs_entry := v_cogs; skipped := NULL;
+    batch_id:=b.id; branch_id:=b.branch_id; channel:=b.channel; business_date:=b.business_date;
+    sale_entry:=NULL; cogs_entry:=NULL; skipped:=NULL;
+    BEGIN
+      IF EXISTS (SELECT FROM sales.invoice WHERE posting_batch_id=b.id AND status IN ('draft','confirmed','partially_paid')) THEN
+        skipped:='فاکتور نهایی‌نشده دارد';
+      ELSIF NOT EXISTS (SELECT FROM sales.invoice WHERE posting_batch_id=b.id
+                         AND status IN ('finalized','paid','partially_returned','returned')) THEN
+        skipped:='فاکتور نهایی‌شده‌ای ندارد';
+      ELSE
+        SELECT s.sale_entry,s.cogs_entry INTO sale_entry,cogs_entry FROM sales.post_batch(b.id,p_actor) s;
+      END IF;
+    EXCEPTION
+      WHEN transaction_rollback THEN RAISE;
+      WHEN OTHERS THEN
+        -- A subtransaction rolls back both entries, numbering and the audit together.
+        sale_entry:=NULL; cogs_entry:=NULL;
+        skipped:=format('ثبت این دوره انجام نشد (%s)',SQLSTATE);
+        UPDATE ledger.posting_batch SET close_error_code=SQLSTATE,close_attempted_at=clock_timestamp()
+          WHERE id=b.id AND status='open';
+    END;
     RETURN NEXT;
   END LOOP;
-
-  RETURN;
 END $$;
 
 
@@ -10618,6 +10584,35 @@ COMMENT ON FUNCTION sales.unposted_receivable() IS 'پیش‌نمایش سطر �
 
 
 --
+-- Name: verify_channel_posting(); Type: FUNCTION; Schema: sales; Owner: -
+--
+
+CREATE FUNCTION sales.verify_channel_posting() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF OLD.sale_entry_id IS NOT NULL OR OLD.cogs_entry_id IS NOT NULL OR EXISTS (
+    SELECT FROM ledger.journal_entry e
+    WHERE e.ref_type='posting_batch' AND e.ref_id=NEW.id AND e.kind IN ('sale_shift','shift_cogs')
+      AND (e.id IS DISTINCT FROM CASE e.kind WHEN 'sale_shift' THEN NEW.sale_entry_id ELSE NEW.cogs_entry_id END
+        OR e.entry_date<>NEW.business_date OR e.branch_id<>NEW.branch_id OR e.status NOT IN ('confirmed','final'))
+  ) OR EXISTS (
+    SELECT FROM sales.invoice i WHERE i.posting_batch_id=NEW.id
+      AND i.status IN ('finalized','paid','partially_returned','returned') AND (
+        i.branch_id<>NEW.branch_id OR i.channel<>NEW.channel OR platform.business_date(i.occurred_at)<>NEW.business_date
+        OR (i.gross_amount>0 AND NEW.sale_entry_id IS NULL) OR (i.cogs_amount>0 AND NEW.cogs_entry_id IS NULL)
+        OR EXISTS (SELECT FROM ledger.journal_entry e WHERE e.ref_id=i.id AND e.kind IN ('sale_shift','shift_cogs'))
+      )
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE='LM401', MESSAGE='تاریخ یا سند قبلی فروش نیاز به تطبیق دارد.';
+  END IF;
+  NEW.close_error_code := NULL;
+  NEW.close_attempted_at := NULL;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: allocate_receipt(uuid, uuid, uuid, numeric, jsonb, uuid); Type: FUNCTION; Schema: treasury; Owner: -
 --
 
@@ -13303,6 +13298,8 @@ CREATE TABLE ledger.posting_batch (
     cogs_entry_id uuid,
     posted_at timestamp with time zone,
     posted_by uuid,
+    close_error_code text,
+    close_attempted_at timestamp with time zone,
     CONSTRAINT batch_scope_shape CHECK ((((kind = 'shift'::text) AND (shift_id IS NOT NULL) AND (channel IS NULL)) OR ((kind = 'channel_day'::text) AND (shift_id IS NULL) AND (channel IS NOT NULL)))),
     CONSTRAINT posting_batch_kind_check CHECK ((kind = ANY (ARRAY['shift'::text, 'channel_day'::text]))),
     CONSTRAINT posting_batch_status_check CHECK ((status = ANY (ARRAY['open'::text, 'posted'::text])))
@@ -18412,6 +18409,13 @@ CREATE CONSTRAINT TRIGGER single_open_opening_t AFTER INSERT ON ledger.journal_e
 
 
 --
+-- Name: posting_batch verify_channel_posting; Type: TRIGGER; Schema: ledger; Owner: -
+--
+
+CREATE TRIGGER verify_channel_posting BEFORE UPDATE OF status ON ledger.posting_batch FOR EACH ROW WHEN (((old.status = 'open'::text) AND (new.status = 'posted'::text) AND (new.kind = 'channel_day'::text))) EXECUTE FUNCTION sales.verify_channel_posting();
+
+
+--
 -- Name: audit_log audit_chain_t; Type: TRIGGER; Schema: platform; Owner: -
 --
 
@@ -21421,4 +21425,4 @@ REVOKE ALL ON FUNCTION sales.sync_checkout_hold() FROM PUBLIC;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict FpPxF5paEQGejOQZpyoegC4Cse4jSPNqwiJ3oLMcbaSDxD4XF4gZB9fQtyGbAtD
+\unrestrict dCAngL2ZumppJyYEWbXAXVHBp2N1ZyTsc7NZ6Yi6CSOnHBeYv17hCc6H8ihFGvC

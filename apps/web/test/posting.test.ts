@@ -38,6 +38,11 @@ describe("بستن دوره از داشبورد", () => {
     assert.equal(periodNote(row(), TODAY, true), undefined, "توضیحی لازم نیست");
   });
 
+  test("a grace period or a future date cannot be closed from the dashboard", () => {
+    assert.equal(canClosePeriod(row({ waiting:true }), TODAY, true), false);
+    assert.equal(canClosePeriod(row({ businessDate:"1405-06-15" }), TODAY, true), false);
+  });
+
   test("دوره شیفت از این مسیر بسته نمی‌شود", () => {
     const r = row({ batchKind: "shift" });
     assert.equal(canClosePeriod(r, TODAY, true), false);

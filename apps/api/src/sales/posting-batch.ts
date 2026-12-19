@@ -11,6 +11,7 @@
  * COGS هرگز زده نمی‌شد. `sales.unposted_revenue` پر می‌ماند و کسی
  * نمی‌دید. این ماژول همان شکاف است.
  */
+import { postingPreview } from "./posting-preview.ts";
 import { sql } from "kysely";
 import type { Transaction } from "kysely";
 import type { Db } from "../db/client.ts";
@@ -46,6 +47,7 @@ export interface UnpostedRow {
   firstDay: string;
   lastDay: string;
   review: string | null;
+  waiting: boolean;
   batchId: string | null;
   batchKind: string | null;
   branchId: string;
@@ -76,6 +78,9 @@ export class PostingBatchService {
       .select([
         "batch_id",
         "batch_kind",
+        sql<boolean>`coalesce(batch_kind='channel_day' AND business_date<platform.business_date()
+          AND platform.setting_bool('sales.auto_close_channel_day',true) AND now()<platform.business_day_start(business_date+1)
+          + make_interval(hours=>platform.setting_int('sales.auto_close_after_hours',2)), false)`.as("waiting"),
         "branch_id",
         "channel",
         // `business_date` را **در SQL** به متن می‌بریم، نه با Date
@@ -84,8 +89,18 @@ export class PostingBatchService {
         sql<string>`business_date::text`.as("business_date"),
         sql<string>`min(platform.business_date(occurred_at))::text`.as("first_day"),
         sql<string>`max(platform.business_date(occurred_at))::text`.as("last_day"),
-        sql<string | null>`(SELECT s.close_review FROM ledger.posting_batch b
-          JOIN sales.cash_shift s ON s.id=b.shift_id WHERE b.id=batch_id)`.as("review"),
+        sql<string | null>`(SELECT CASE
+          WHEN b.kind='shift' THEN s.close_review
+          WHEN NOT EXISTS(SELECT FROM ledger.fiscal_year f
+            WHERE b.business_date BETWEEN f.starts_on AND f.ends_on AND f.status='open')
+            THEN 'سال مالی این روز باز نیست. حسابدار باید دوره را بررسی کند.'
+          WHEN b.close_error_code='LM401' THEN 'تاریخ فروش یا سند قبلی نیاز به تطبیق دارد.'
+          WHEN EXISTS(SELECT FROM sales.invoice i WHERE i.posting_batch_id=b.id
+            AND i.status IN ('draft','confirmed','partially_paid')) THEN 'این دوره فاکتور نهایی‌نشده دارد.'
+          WHEN b.close_error_code IS NOT NULL THEN 'تلاش خودکار ناموفق بود. دورهٔ مالی و قواعد ثبت را بررسی کنید. کد ' || b.close_error_code
+          WHEN NOT platform.setting_bool('sales.auto_close_channel_day',true) THEN 'ثبت خودکار فروش آنلاین خاموش است.'
+          END FROM ledger.posting_batch b
+          LEFT JOIN sales.cash_shift s ON s.id=b.shift_id WHERE b.id=batch_id)`.as("review"),
         (eb) => eb.fn.countAll<string>().as("invoice_count"),
         (eb) => eb.fn.sum<string>("payable_amount").as("payable_amount"),
         (eb) => eb.fn.sum<string>("cogs_amount").as("cogs_amount"),
@@ -103,6 +118,7 @@ export class PostingBatchService {
       firstDay: r.first_day,
       lastDay: r.last_day,
       review: r.review,
+      waiting: r.waiting,
       batchId: r.batch_id,
       batchKind: r.batch_kind,
       branchId: r.branch_id,
@@ -116,17 +132,7 @@ export class PostingBatchService {
 
   // Keep the dashboard summary small. Fetch only the requested scoped page.
   async pendingInvoices(branchIds: string[] | "all", batch: string, page: number) {
-    let q = this.#db.selectFrom("sales.unposted_revenue")
-      .select(["number", sql<string>`platform.business_date(occurred_at)::text`.as("day"),
-        sql<string>`payable_amount::text`.as("amount")])
-      .where("batch_id", "=", batch)
-      .orderBy("occurred_at").orderBy("invoice_id").limit(51).offset(page * 50);
-    if (branchIds !== "all") {
-      if (!branchIds.length) return { invoices: [], more: false };
-      q = q.where("branch_id", "in", branchIds);
-    }
-    const rows = await q.execute();
-    return { invoices: rows.slice(0, 50), more: rows.length > 50 };
+    return postingPreview(this.#db, branchIds, batch, page);
   }
 
   /**
@@ -158,10 +164,7 @@ export class PostingBatchService {
    * **موجودی را دست نمی‌زند.** کالا در همان لحظه فروش از انبار خارج
    * شده؛ آنچه اینجا بسته می‌شود فقط سند حسابداری است.
    *
-   * کل اجرا در **یک تراکنش** است: یا همه دوره‌های واجد شرایط بسته
-   * می‌شوند یا هیچ‌کدام. دوره مشکل‌دار (فاکتور نیمه‌کاره، یا بدون
-   * فاکتور نهایی‌شده) رد می‌شود و دلیلش برمی‌گردد — نه اینکه کل
-   * اجرا را بشکند.
+   * خطای ثبت یک دوره در همان زیرتراکنش برمی‌گردد و نتیجهٔ دوره‌های دیگر حفظ می‌شود.
    */
   async closeDue(actorId: string, scope: string[] | "all"): Promise<ClosedBatch[]> {
     return this.#db.transaction().execute(async (trx) => {
@@ -228,6 +231,7 @@ export function unpostedToJson(rows: UnpostedRow[]) {
     firstDay: r.firstDay,
     lastDay: r.lastDay,
     review: r.review,
+    waiting: r.waiting,
     batchId: r.batchId,
     batchKind: r.batchKind,
     branchId: r.branchId,

@@ -44,6 +44,7 @@ import {
   type DailyHourly,
   type DailyReport,
   type DailyTrend,
+  type PostingDay,
   type UnpostedRow,
 } from "../lib/pos.ts";
 import {
@@ -151,6 +152,15 @@ export function Dashboard({ access }: { access: NavAccess }) {
   const [scope, setScope] = useState<{ branches: Branch[]; allBranches: boolean }>({ branches: [], allBranches: false });
   const [report, setReport] = useState<DailyReport | null>(null);
   const [error, setError] = useState<{ message: string; reference: string | null } | null>(null);
+  const revealPosting = useCallback((element: HTMLDetailsElement | null) => {
+    if (!element || window.location.hash !== "#sales-posting") return;
+    element.open = true;
+    requestAnimationFrame(() => {
+      if (!element.isConnected) return;
+      element.querySelector("summary")?.focus({ preventScroll: true });
+      element.scrollIntoView({ block: "center" });
+    });
+  }, []);
   const [unposted, setUnposted] = useState<Unposted>({ state: "loading" });
   /**
    * آیا این کاربر اجازه بستن دوره را دارد؟
@@ -553,7 +563,10 @@ export function Dashboard({ access }: { access: NavAccess }) {
         خطا هرگز سبز نیست. دکمه‌ها همان SafeAction و همان دروازهٔ سرور‌اند.
       */}
       <Solid as="section" className="pad attention" aria-labelledby="dash-attention">
-        <details className="attention-disclosure">
+        {attention > 0 && <p className="posting-warning" role="status">
+          {formatCount(items.reduce((n,i) => n + (i.tone === "attention" ? i.row.invoiceCount : 0), 0))} فاکتور نیاز به بررسی ثبت دارد. سود دفتر ممکن است با گزارش فروش فرق کند.
+        </p>}
+        <details className="attention-disclosure" id="sales-posting" ref={revealPosting}>
           <summary>
             <span className="attention-title" id="dash-attention">پیگیری ثبت حسابداری فروش</span>
             <AttentionSummary unposted={unposted} attention={attention} info={items.length - attention} />
@@ -752,11 +765,55 @@ function AttentionSummary({ unposted, attention, info }: { unposted: Unposted; a
   if (unposted.state === "error") return <StatusBadge state="failed" label="وضعیت خوانده نشد" />;
   if (unposted.state === "denied") return <StatusBadge state="unknown" label="برای این نقش نمایش داده نمی‌شود" />;
   if (attention > 0) return <StatusBadge state="attention" label={`${formatCount(attention)} مورد نیازمند بررسی`} />;
+  if (info > 0 && unposted.rows.some(r => r.waiting && r.firstDay === r.businessDate)) {
+    return <StatusBadge state="pending" label="فروش در مهلت ثبت خودکار است" />;
+  }
   if (info > 0) return <StatusBadge state="pending" label="دورهٔ امروز هنوز باز است؛ کاری لازم نیست" />;
   return <StatusBadge state="completed" label="همه ثبت شده‌اند" />;
 }
 
 /** یک دورهٔ ثبت‌نشده: چه شده، چرا مهم است، و دکمه/پیوند مجاز یا اینکه کار چه کسی است. */
+function PostingDays({ days }: { days: PostingDay[] }) {
+  return <section className="posting-preview" aria-label="پیش‌نمایش روزانهٔ سند فروش">
+    <strong>پیش‌نمایش روزانهٔ سند فروش</strong>
+    <p className="small">همهٔ فاکتورهای این دوره به تاریخ فروش، به تومان. مشاهدهٔ این بخش سند یا دریافت جدیدی ثبت نمی‌کند.</p>
+    {days.map(d => {
+      const debit = BigInt(d.discount) + BigInt(d.receipts) + BigInt(d.exchanged) + BigInt(d.receivable);
+      const credit = BigInt(d.gross) + BigInt(d.tax) + BigInt(d.shipping);
+      const review = d.closed || d.existing || d.uncertain || d.costMismatch || debit !== credit;
+      const amounts = [
+        ["فروش پیش از تخفیف", d.gross], ["تخفیف", d.discount], ["مالیات", d.tax],
+        ["ارسال", d.shipping], ["مبلغ فاکتورها", d.payable], ["بهای تمام‌شده", d.cogs],
+        ["پرداخت ثبت‌شده روی فروش", d.receipts], ["انتقال از تعویض", d.exchanged],
+        ["دریافتنی در زمان فروش", d.receivable], ["وصول جداگانهٔ نسیه", d.allocated],
+      ] as const;
+      return <details key={d.day} className="posting-day">
+        <summary>
+          <strong>{formatJalali(d.day)} · {formatCount(d.count)} فاکتور</strong>
+          <span>فروش پس از تخفیف <Money rial={BigInt(d.gross)-BigInt(d.discount)} size="sm" /></span>
+          <span>بهای فروش <Money rial={d.cogs} size="sm" /></span>
+          {review && <StatusBadge state="attention" label="نیاز به بررسی" />}
+        </summary>
+        <dl>{amounts.map(([name,value]) => <div key={name}>
+          <dt>{name}</dt><dd><Money rial={value} size="sm" /></dd>
+        </div>)}</dl>
+        {debit !== credit && <p>جمع بدهکار و بستانکار فروش برابر نیست. پیش از ثبت، اقلام و تخفیف را بررسی کنید.</p>}
+        {!review && <>
+          <p>سند فروش · بدهکار بابت پرداخت‌ها، دریافتنی، انتقال تعویض و تخفیف <Money rial={debit} size="sm" /></p>
+          <p>بستانکار بابت فروش، ارسال و مالیات <Money rial={credit} size="sm" /></p>
+          {BigInt(d.cogs) > 0n && <p>سند بها · بدهکار بهای فروش و بستانکار موجودی کالا، هر طرف <Money rial={d.cogs} size="sm" /></p>}
+        </>}
+        {d.closed && <p>سال مالی این روز بسته است یا سال باز تعریف نشده است.</p>}
+        {d.existing && <p>سند مرتبط از قبل وجود دارد. ثبت دوباره انجام نشود.</p>}
+        {d.uncertain && <p>وضعیت یا تاریخ پرداخت نیاز به تطبیق دارد. مبلغ دریافتنی قطعی نیست.</p>}
+        {d.costMismatch && <p>بهای تمام‌شده با خروج کالا تطبیق ندارد.</p>}
+        {d.returns > 0 && <p>{formatCount(d.returns)} فاکتور دارای مرجوعی است. سند برگشت جداست و دوباره از اصل فروش کم نشده است.</p>}
+        {d.allocated !== "0" && <p>وصول نسیه قبلاً ثبت شده و در پرداخت روز فروش منظور نشده است.</p>}
+      </details>;
+    })}
+  </section>;
+}
+
 function PendingInvoices({ batch }: { batch: string }) {
   const [page, setPage] = useState(0);
   const [result, setResult] = useState<Awaited<ReturnType<typeof pos.pendingInvoices>> | "failed" | null>(null);
@@ -777,6 +834,7 @@ function PendingInvoices({ batch }: { batch: string }) {
   if (result === "failed") return <p role="alert">فاکتورها خوانده نشدند. <button className="btn" type="button"
     onClick={() => { setResult(null); setRetry(n => n + 1); }}>تلاش دوباره</button></p>;
   return <>
+    {!!result.days?.length && <PostingDays days={result.days} />}
     {result.invoices.length ? <div className="pending-invoices" tabIndex={0} role="region" aria-label="فاکتورهای منتظر ثبت">
       <table><thead><tr><th>فاکتور</th><th>تاریخ فروش</th><th>مبلغ (تومان)</th></tr></thead>
         <tbody>{result.invoices.map((invoice, index) => <tr key={index}>

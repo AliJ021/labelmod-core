@@ -53,7 +53,7 @@ import { Skeleton } from "../components/ui/Skeleton.tsx";
 import { Ltr } from "../components/ui/Bidi.tsx";
 import { JalaliDateHint, useJalaliDraft } from "../components/ui/JalaliDate.tsx";
 import { routeUrl } from "../lib/navigation.ts";
-import { useUrlState, useUrlTab } from "../lib/use-url-state.ts";
+import { navigate, useUrlState, useUrlTab } from "../lib/use-url-state.ts";
 import { useLatestQuery } from "../lib/use-latest-query.ts";
 import { ApiError } from "../lib/api.ts";
 import { parseRial } from "../lib/money.ts";
@@ -278,14 +278,16 @@ export function Reports() {
  * سه حالتی که اگر یکی‌شان جا بیفتد، جدول خالی «داده نیست» و «خطا خورد»
  * را یکی نشان می‌دهد — و کاربر گزارش غلط را باور می‌کند.
  */
-function useReport<T>(key: readonly unknown[], load: (signal: AbortSignal) => Promise<T[]>, enabled = true, delay = 0) {
+type PeriodRows<T> = { rows:T[]; pending?:import("../lib/reports.ts").PendingSales };
+function useReport<T>(key: readonly unknown[], load: (signal: AbortSignal) => Promise<T[] | PeriodRows<T>>, enabled = true, delay = 0) {
   const [version, setVersion] = useState(0);
   const id = JSON.stringify(key);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- هویت پرس‌وجو همان `key` صریح است
   const run = useCallback(load, [id]);
   const q = useLatestQuery({ key: id, version, load: run, enabled, delay });
   return {
-    rows: q.data,
+    rows: Array.isArray(q.data) ? q.data : q.data?.rows ?? null,
+    pending: Array.isArray(q.data) ? undefined : q.data?.pending,
     error: q.error === null ? null : loadError(q.error),
     loading: q.loading,
     retry: () => setVersion(v => v + 1),
@@ -314,6 +316,18 @@ function ReportSection<T>({ title, description, query, csv, empty, children, lev
   return <Solid as="section" className="report-section" aria-labelledby={id}>
     <SectionHeader id={id} title={title} level={level} {...(description ? { description } : {})}
       {...(csv && ready ? { actions: <CsvLink href={csv} title={title} /> } : {})} />
+    {!query.error && !query.loading && query.pending && query.pending.count > 0 && (
+      <div className="posting-warning" role="status">
+        <strong>{formatCount(query.pending.count)} فاکتور این بازه هنوز در دفتر ثبت نشده است.</strong>
+        <p>فروش پس از تخفیف <Money rial={query.pending.net} /> · بهای تمام‌شده <Money rial={query.pending.cost} /></p>
+        <p>این ارقام مربوط به اصل فروش‌اند. مرجوعی‌ها جداگانه ثبت می‌شوند. </p>
+        <a className="btn btn--quiet" href={routeUrl("dashboard","overview")+"#sales-posting"} onClick={e => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          navigate(e.currentTarget.href);
+        }}>پیگیری ثبت حسابداری فروش در داشبورد</a>
+      </div>
+    )}
     {query.error ? <ReportError error={query.error} onRetry={query.retry} />
       : query.loading || rows === null ? <Skeleton variant="row" lines={4} label={`در حال بارگذاری ${title}…`} />
       : rows.length === 0 ? <ResultState title={empty} />
@@ -514,7 +528,7 @@ function CustomerBasketReport({ period }: { period: Period }) {
 
 function SalesReport({ period }: { period: Period }) {
   const query = useReport<SalesRow>([period.from, period.to, period.branchId],
-    async signal => (await reports.sales(period, { signal })).rows);
+    signal => reports.sales(period, { signal }));
   const columns: Column<SalesRow>[] = [
     { key: "date", header: "تاریخ", cell: r => <JalaliDate iso={r.businessDate} /> },
     { key: "channel", header: "کانال", cell: r => channelLabel(r.channel) },
@@ -880,7 +894,7 @@ function LedgerReport({ period, filters }: { period: Period; filters: PeriodFilt
 
 function Statements({period}:{period:Period}){
   type Row={section:string;label:string;amount:string};
-  const query=useReport<Row>([period.from,period.to,period.branchId],async signal=>(await reports.statements(period,{signal})).rows);
+  const query=useReport<Row>([period.from,period.to,period.branchId],signal=>reports.statements(period,{signal}));
   return <ReportSection title="صورت‌های مالی بازه" description="سود و زیان از گردش دوره و ترازنامه از ماندهٔ پایان دوره محاسبه می‌شود. سهم کانال‌ها از هزینه، در تنظیمات گزارش قابل تغییر است." query={query} csv={periodCsvUrl("/reports/statements",period)} empty="سندی ثبت نشده است.">
     {rows=><DataTable caption="صورت‌های مالی" stack rows={rows} rowKey={r=>r.section+r.label} columns={[
       {key:"section",header:"گزارش",cell:r=>r.section},{key:"label",header:"شرح",cell:r=>r.label},{key:"amount",header:"مبلغ (تومان)",numeric:true,cell:r=><Cell rial={r.amount}/>}

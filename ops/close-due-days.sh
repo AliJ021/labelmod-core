@@ -32,32 +32,28 @@ export PGCLIENTENCODING="${PGCLIENTENCODING:-UTF8}"
 
 echo "── $(date '+%Y-%m-%d %H:%M:%S') — بستن دوره‌های سررسیدشده"
 
-# کل اجرا در یک تراکنش: یا همه دوره‌های واجد شرایط بسته می‌شوند یا
-# هیچ‌کدام. `set_actor` با is_local=true ست می‌شود، پس باید در همان
-# تراکنش باشد.
-psql -v ON_ERROR_STOP=1 -q -d "$DATABASE_URL" <<SQL
+# An isolated failure must not block other days. Keep the nightly marker unset
+# while a previous channel day still needs work, including a late grace window.
+# An unrelated, historical cash shift is not closed by this task.
+psql -X -v ON_ERROR_STOP=1 -v actor="$LABELMOD_ACTOR" -q -d "$DATABASE_URL" <<'SQL'
 BEGIN;
-SELECT platform.set_actor('${LABELMOD_ACTOR}'::uuid);
-\\pset format aligned
-SELECT business_date AS "تاریخ",
-       channel       AS "کانال",
+SELECT platform.set_actor(:'actor'::uuid);
+SELECT business_date AS "تاریخ", channel AS "کانال",
        coalesce(skipped, 'بسته شد') AS "نتیجه"
-  FROM sales.close_due_channel_days('${LABELMOD_ACTOR}'::uuid)
+  FROM sales.close_due_channel_days(:'actor'::uuid)
  ORDER BY business_date, channel;
 COMMIT;
+
+SELECT platform.setting_bool('sales.auto_close_channel_day',true) AND EXISTS (
+  SELECT FROM ledger.posting_batch b WHERE b.kind='channel_day' AND b.status='open'
+    AND b.business_date<platform.business_date()
+    AND EXISTS (SELECT FROM sales.invoice i WHERE i.posting_batch_id=b.id
+      AND i.status IN ('finalized','paid','partially_returned','returned'))
+) AS retry_needed \gset
+\if :retry_needed
+  \echo 'فروش آنلاین روزهای گذشته هنوز منتظر ثبت است. نوبت بعد دوباره بررسی می‌شود.'
+  DO $$ BEGIN RAISE EXCEPTION 'channel posting incomplete'; END $$;
+\endif
 SQL
 
-# زنگ خطر: اگر درآمدی از روزهای گذشته هنوز ثبت نشده، یعنی چیزی رد شده
-# و کسی باید نگاهش کند.
-LEFT=$(psql -tA -d "$DATABASE_URL" -c \
-  "SELECT count(*) FROM sales.unposted_revenue WHERE business_date < now()::date")
-if [ "${LEFT:-0}" -gt 0 ]; then
-  echo "⚠️  $LEFT فاکتور از روزهای گذشته هنوز به دفتر نرفته — بررسی کنید:"
-  psql -d "$DATABASE_URL" -c \
-    "SELECT number, channel, business_date, payable_amount
-       FROM sales.unposted_revenue WHERE business_date < now()::date
-      ORDER BY business_date LIMIT 20"
-  exit 1
-fi
-
-echo "✓ درآمد ثبت‌نشده‌ای از روزهای گذشته نمانده"
+echo "✓ بررسی ثبت روزهای گذشتهٔ کانال‌های آنلاین انجام شد"

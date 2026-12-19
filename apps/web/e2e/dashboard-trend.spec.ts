@@ -364,6 +364,32 @@ test.describe("پیگیری ثبت حسابداری فروش", () => {
     await expect(d).toHaveAttribute("open", "");
   }
 
+  test("daily journal preview separates dates and a closed fiscal year without posting", async ({page,api}) => {
+    const days = ["2026-09-11","2026-09-12"].map((day,i) => ({
+      day,count:1,gross:"8000000",discount:"1000000",shipping:"0",tax:"0",payable:"7000000",
+      cogs:"3000000",receipts:"6000000",allocated:"0",exchanged:"1000000",receivable:"0",
+      existing:false,uncertain:false,closed:i===0,costMismatch:false,returns:i,
+    }));
+    api.handlers.set("GET /posting-batches/unposted", route => route.fulfill({ json:
+      new URL(route.request().url()).searchParams.has("batch")
+        ? {days,more:false,invoices:days.map((d,i)=>({day:d.day,number:String(10+i),amount:d.payable}))}
+        : {rows:[{...row,batchId:"legacy",batchKind:"shift",invoiceCount:2,channel:"pos",
+          firstDay:days[0]!.day,lastDay:days[1]!.day,businessDate:days[0]!.day}]} }));
+    await page.goto("/");
+    await expect(section(page)).toContainText("۲ فاکتور نیاز به بررسی ثبت دارد");
+    await expand(page);
+    await section(page).getByText("مشاهدهٔ فاکتورهای این دوره").click();
+    const preview=section(page).getByRole("region",{name:"پیش‌نمایش روزانهٔ سند فروش"});
+    await expect(preview.locator("summary")).toHaveCount(2);
+    await preview.locator("summary").first().click();
+    await expect(preview.getByText(/سال مالی این روز بسته است/)).toBeVisible();
+    await preview.locator("summary").last().click();
+    await expect(preview.getByText(/سند برگشت جداست/)).toBeVisible();
+    await expect(section(page).getByRole("button",{name:"بستن دوره"})).toHaveCount(0);
+    expect(await preview.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+    expect(api.calls.filter(c=>c.startsWith("POST /posting-batches"))).toEqual([]);
+  });
+
   test("collapsed below the KPI band and the chart; the summary carries the real count; each item states cause and an allowed action", async ({ page, api }) => {
     api.defaults["GET /posting-batches/unposted"] = { rows: [
       { ...row, batchId: "t", batchKind: "channel_day", channel: "web", businessDate: "2026-09-16" },
