@@ -52,11 +52,56 @@ class LMC_Diagnostics
         add_action('init', [__CLASS__, 'schedule']);
         add_action(self::DAILY, [__CLASS__, 'check']);
         add_action('rest_api_init', function () {
+            register_rest_route(LMC_Push_Receiver::NS, '/delivery-audit', [
+                'methods' => 'POST', 'callback' => [__CLASS__, 'audit'],
+                'permission_callback' => [LMC_Push_Receiver::class, 'verify_request'],
+            ]);
             register_rest_route(LMC_Push_Receiver::NS, '/diagnostics', [
                 'methods' => 'POST', 'callback' => [__CLASS__, 'handle'],
                 'permission_callback' => [LMC_Push_Receiver::class, 'verify_request'],
             ]);
         });
+    }
+
+    /** Only IDs and topics arrive here. No historical quantities, prices or customer data. */
+    public static function audit($request)
+    {
+        $input = $request->get_json_params();
+        $invalid = new WP_Error('lmc_bad_audit', 'درخواست بررسی پیام معتبر نیست.', ['status' => 400]);
+        if (!is_array($input) || count($input) !== 3 || !isset($input['items']) || !is_array($input['items'])
+            || !$input['items'] || count($input['items']) > 25) { return $invalid; }
+        foreach (['warehouseId' => 'warehouse_id', 'branchId' => 'branch_id'] as $field => $setting) {
+            if (empty($input[$field]) || $input[$field] !== lmc_setting($setting)) { return $invalid; }
+        }
+        $rows = [];
+        foreach ($input['items'] as $item) {
+            if (!is_array($item) || count($item) !== 2 || !is_string($item['id'] ?? null)
+                || !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D', $item['id'])
+                || !in_array($item['kind'] ?? '', ['stock', 'price', 'instore'], true)) { return $invalid; }
+            $rows[] = $item + ['value' => self::current_value($item['kind'], $item['id'])];
+        }
+        return new WP_REST_Response([
+            'siteUrl' => untrailingslashit(home_url()), 'branchId' => $input['branchId'],
+            'warehouseId' => $input['warehouseId'], 'items' => $rows,
+        ], 200);
+    }
+
+    private static function current_value(string $kind, string $id): ?string
+    {
+        if ($kind === 'instore') {
+            return LMC_Instore::already_imported($id) ? '1' : '0';
+        }
+        $pid = LMC_Stock_Sync::find_by_meta($id, true);
+        $product = $pid ? wc_get_product($pid) : null;
+        if (!$product) { return null; }
+        if ($kind === 'stock') {
+            $qty = $product->get_stock_quantity('edit');
+            return $qty === null || !$product->get_manage_stock('edit') ? null : (string) $qty;
+        }
+        $price = (string) $product->get_regular_price('edit');
+        if (!preg_match('/^([0-9]+)(?:\.0+)?$/D', $price, $parts)) { return null; }
+        $rial = $parts[1] . (lmc_setting('currency_unit') === 'rial' ? '' : '0');
+        return ltrim($rial, '0') ?: '0';
     }
 
     public static function handle($request)
@@ -89,6 +134,7 @@ class LMC_Diagnostics
             'pricePolling' => lmc_setting('sync_price') === 'yes',
             'cronDisabled' => defined('DISABLE_WP_CRON') && DISABLE_WP_CRON,
             'stockScheduled' => (bool) wp_next_scheduled(LMC_STOCK_EVENT),
+            'stockHealth' => class_exists('LMC_Stock_Review') ? LMC_Stock_Review::telemetry() : null,
             'queue' => LMC_Queue::health(),
             'mapping' => ['linkedProducts' => $linked === null ? null : (int) $linked, 'orderIdentity' => 'sku', 'stockIdentity' => 'variationId'],
             'order' => $order_id === null ? null : self::order_status($order_id),

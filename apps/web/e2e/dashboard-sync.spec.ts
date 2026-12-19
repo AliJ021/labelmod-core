@@ -148,3 +148,29 @@ test.describe("همگام‌سازی سایت در داشبورد", () => {
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
 });
+
+test("stopped deliveries are inspected on demand with GET only and no replay action", async ({ page, api }) => {
+  api.defaults["GET /dashboard/stock-sync"] = { ...busy, canInspect: true };
+  const calls: string[] = [];
+  await page.route("**/dashboard/delivery-audit*", async route => {
+    const req = route.request();
+    const next = new URL(req.url()).searchParams.get("before");
+    calls.push(req.method() + ":" + String(next));
+    await route.fulfill({ json: { issue: null, next: next ? null : "8001", items: [{
+      id: next ? "8000" : "8001", topic: "web.stock_push", cause: "redirect", ref: "TEST-XL-000001",
+      created: "2026-09-16T08:00:00Z", outdated: !next, comparison: next ? "unknown" : "different",
+    }] } });
+  });
+  await page.goto("/?page=dashboard&dashboard.tab=sync");
+  const button = page.getByRole("button", { name: /مقایسهٔ پیام‌های متوقف/ });
+  await expect(button).toBeVisible();
+  expect(calls).toEqual([]);
+  await button.click();
+  await expect(section(page)).toContainText("مقدار پیام قدیمی است");
+  await expect(section(page).getByRole("button", {name: /دوباره بفرست/})).toHaveCount(0);
+  await section(page).getByRole("button", { name: "صفحهٔ بعد" }).click();
+  await expect(section(page)).toContainText("8000");
+  expect(calls).toEqual(["GET:null", "GET:8001"]);
+  await expect(section(page).getByRole("button", { name: "صفحهٔ بعد" })).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

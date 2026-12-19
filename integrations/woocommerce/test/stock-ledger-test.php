@@ -1713,6 +1713,13 @@ LMC_Stock_Review::retry_waiting();
 LMC_Stock_Review::retry_waiting();
 check('Cron retries approved release without double credit', [LMC_Stock_Review::counts()['waiting'],stock(),rev()], [0,0,13]);
 LMC_Stock_Review::feed_result(['error'=>'']);
+check('Manual scans do not certify the periodic feed', LMC_Stock_Review::telemetry()['lastOk'], null);
+LMC_Stock_Review::feed_result(['error'=>''], true);
+check('Periodic telemetry is scoped and contains no customer details',
+    LMC_Stock_Review::telemetry(), ['reviewProducts'=>0,'lastSuccess'=>get_option(LMC_Stock_Review::FEED)['periodic']['success'],'lastOk'=>true]);
+LMC_Stock_Review::feed_result(['error'=>'failed'], true);
+LMC_Stock_Review::feed_result(['error'=>'']);
+check('A successful manual scan cannot hide a periodic failure', LMC_Stock_Review::telemetry()['lastOk'], false);
 LMC_Stock_Review::feed_result(['error'=>'non-public response']);
 check('Last good feed survives error, raw response not displayed', [get_option(LMC_Stock_Review::FEED)['success']>0,
     str_contains(review_panel('review'), 'non-public response')], [true,false]);

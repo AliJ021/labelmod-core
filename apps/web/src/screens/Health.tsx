@@ -13,19 +13,20 @@ import { useLatestQuery } from "../lib/use-latest-query.ts";
 const message = (e: unknown) => e instanceof ApiError ? e.message : "ارتباط با سرور برقرار نشد";
 
 export function Health() {
+  const [page, setPage] = useState(1);
   const [version, refresh] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
   const load = useCallback(async (signal: AbortSignal) => {
-    const [a, d] = await Promise.all([admin.healthAlerts(signal), admin.deadLetters(signal)]);
-    return {alerts: a.alerts, dead: d.messages};
-  }, []);
-  const query = useLatestQuery({key: "health", version, load});
+    const [a, d] = await Promise.all([admin.healthAlerts(signal), admin.deadLetters(signal, page)]);
+    return {alerts: a.alerts, dead: d.messages, total: d.total ?? d.messages.length, page};
+  }, [page]);
+  const query = useLatestQuery({key: "health-" + page, version, load});
   const [previous, setPrevious] = useState<Awaited<ReturnType<typeof load>> | null>(null);
   useEffect(() => { if (query.data) setPrevious(query.data); }, [query.data]);
-  const data = query.data ?? previous;
+  const data = query.data ?? (previous?.page === page ? previous : null);
   const blocked = busy || query.loading || !!query.error;
   async function requeue(m: DeadLetter, reason: string) {
     if (working.current || blocked) return;
@@ -61,9 +62,14 @@ export function Health() {
       </Solid>
       <Solid as="section" className="pad operations-section">
         <SectionHeader title="پیام‌های نرفته" titleAccessory={<HelpHint label="پیام‌های نرفته">اگر ارتباط سایت قطع بوده، اول اتصال را بررسی کنید. سپس دلیل را بنویسید و همان پیام را دوباره به صف بفرستید.</HelpHint>}
-          actions={<StatusBadge state={data.dead.length ? "warning" : "completed"} label={data.dead.length.toLocaleString("fa-IR") + " پیام متوقف"} />} />
+          actions={<StatusBadge state={data.total ? "warning" : "completed"} label={data.total.toLocaleString("fa-IR") + " پیام متوقف"} />} />
+        {(data.total > 100 || page > 1) && <nav className="sync-pages" aria-label="صفحات پیام‌های نرفته">
+          <Button disabled={blocked || page === 1} onClick={() => setPage(p => p - 1)}>صفحهٔ قبل</Button>
+          <span>صفحهٔ {page.toLocaleString("fa-IR")} از {Math.max(page, Math.ceil(data.total/100)).toLocaleString("fa-IR")}</span>
+          <Button disabled={blocked || page * 100 >= data.total} onClick={() => setPage(p => p + 1)}>صفحهٔ بعد</Button>
+        </nav>}
         {data.dead.length ? <ul className="operations-list">{data.dead.map(m => <DeadRow key={m.id} msg={m} busy={blocked} onRequeue={requeue} />)}</ul>
-          : <ResultState title="پیام متوقف‌شده‌ای وجود ندارد." />}
+          : <ResultState title={page > 1 ? "این صفحه خالی است." : "پیام متوقف‌شده‌ای وجود ندارد."} />}
       </Solid>
     </>}
   </div>;

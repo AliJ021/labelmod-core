@@ -283,7 +283,7 @@ export const admin = {
 
   healthAlerts: (signal?: AbortSignal) => api.get<{ alerts: HealthAlert[] }>("/health/alerts", signal ? {signal} : {}),
 
-  deadLetters: (signal?: AbortSignal) => api.get<{ messages: DeadLetter[] }>("/health/dead-letters", signal ? {signal} : {}),
+  deadLetters: (signal?: AbortSignal, page = 1) => api.get<{ messages: DeadLetter[]; total?: number }>(page === 1 ? "/health/dead-letters" : "/health/dead-letters?page=" + page, signal ? {signal} : {}),
 
   /**
    * زنده‌کردن یک پیامِ مرده.

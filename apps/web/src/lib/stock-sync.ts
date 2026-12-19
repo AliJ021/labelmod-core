@@ -11,6 +11,7 @@ import { formatCount } from "./format.ts";
 export type CoreSampleState = "retrying" | "leaseExpired" | "deadExhausted" | "deadRejected";
 
 export interface CoreToWoo {
+  redirects?: number;
   enabled: boolean; misconfigured: boolean; reconcileMinutes: number;
   counts: { due: number; scheduled: number; retrying: number; running: number; leaseExpired: number; deadExhausted: number; deadRejected: number };
   oldestOpenSeconds: number | null;
@@ -23,13 +24,21 @@ export interface WooCounts {
   busy: number | null; stoppedTasks: number | null; failedRows: number | null;
 }
 
-export type WooToCore =
+export type StockFeed = { enabled: boolean; scheduled: boolean; lastOk: boolean | null; lastSuccess: number | null; reviewProducts: number | null };
+export type WooToCore = (
   | { state: "known"; backend: "action-scheduler" | "wp-cron"; counts: WooCounts; fetchedAt: string }
-  | { state: "unknown"; code: string; message: string; fetchedAt: string };
+  | { state: "unknown"; code: string; message: string; fetchedAt: string }) & { feed?: StockFeed };
 
-export interface StockSync { checkedAt: string; coreToWoo: CoreToWoo; wooToCore: WooToCore }
+export interface StockSync { canInspect?: boolean; checkedAt: string; coreToWoo: CoreToWoo; wooToCore: WooToCore }
 
+export interface AuditItem {
+  id: string; topic: string; ref: string | null; created: string; outdated: boolean | null;
+  cause: "redirect" | "auth" | "busy" | "other"; comparison: "match" | "different" | "unknown";
+}
 export const stockSync = {
+  inspect: (before: string | undefined, signal: AbortSignal) =>
+    api.get<{ items: AuditItem[]; next: string | null; issue: string | null }>(
+      "/dashboard/delivery-audit" + (before ? "?before=" + encodeURIComponent(before) : ""), { signal }),
   read: (opts?: RequestOptions) => api.get<StockSync>("/dashboard/stock-sync", opts),
 };
 
@@ -56,7 +65,7 @@ export function coreVerdict(c: CoreToWoo): { state: StatusState; label: string }
   if (c.enabled && c.misconfigured) return { state: "attention", label: "ارسال روشن است ولی انبار سایت تعیین نشده؛ هیچ پیامی ساخته نمی‌شود" };
   if (n.leaseExpired > 0) return { state: "warning", label: "Worker پیش از پایان کار ایستاده است" };
   if (n.retrying > 0) return { state: "warning", label: "ارسال‌هایی منتظر تلاش دوباره‌اند" };
-  if (!c.enabled) return { state: "pending", label: "ارسال لحظه‌ای خاموش است؛ سایت فقط از خوراک دوره‌ای به‌روز می‌شود" };
+  if (!c.enabled) return { state: "pending", label: "ارسال لحظه‌ای خاموش است. وضعیت دریافت دوره‌ای را بررسی کنید." };
   if (n.due + n.scheduled + n.running > 0) return { state: "active", label: "در جریان" };
   return { state: "completed", label: "صف خالی است" };
 }
@@ -108,3 +117,28 @@ export function topicLabel(topic: string): string {
 export const SAMPLE_STATE_LABEL: Record<CoreSampleState, string> = {
   retrying: "تلاش دوباره", leaseExpired: "اجارهٔ منقضی", deadExhausted: "متوقف: تلاش‌ها تمام شد", deadRejected: "متوقف: رد قطعی",
 };
+
+export function feedStatus(feed: StockFeed | undefined, checkedAt: string, minutes: number): string {
+  if (!feed) return "نامعلوم";
+  if (!feed.enabled) return "خاموش";
+  if (!feed.scheduled) return "زمان‌بندی نشده";
+  if (feed.lastOk === false) return "آخرین دریافت ناموفق";
+  if (!feed.lastSuccess || !feed.lastOk) return "موفقیت تأیید نشده";
+  const elapsed = Date.parse(checkedAt) / 1000 - feed.lastSuccess;
+  if (!Number.isFinite(elapsed) || elapsed < -60 || minutes <= 0) return "زمان نامعتبر";
+  return elapsed > 120 * minutes ? "دریافت عقب افتاده" : "دریافت موفق";
+}
+
+export function syncWarning(data: StockSync): string | null {
+  const c = data.coreToWoo;
+  const n = c.counts;
+  if (!c.enabled) return "ارسال لحظه‌ای خاموش است.";
+  if (c.misconfigured) return "انبار سایت را در تنظیمات اتصال انتخاب کنید.";
+  if (n.leaseExpired || (c.oldestOpenSeconds ?? 0) >= 300 && n.due + n.retrying + n.running > 0)
+    return "ارسال تغییرات عقب افتاده است. پیش از فروش آخرین عدد، موجودی سایت را کنترل کنید.";
+  if (n.deadExhausted + n.deadRejected) return "پیام متوقف دارید. وضعیت فعلی را پیش از هر ارسال مجدد مقایسه کنید.";
+  if (data.wooToCore.state === "unknown") return "وضعیت صف سایت تأیید نشد.";
+  if (feedStatus(data.wooToCore.feed, data.checkedAt, c.reconcileMinutes) !== "دریافت موفق")
+    return "دریافت دوره‌ای موجودی را در افزونه بررسی کنید.";
+  return null;
+}

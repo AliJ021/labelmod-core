@@ -92,6 +92,27 @@ final class LMC_Stock_Review
                 OR h.ack_epoch IS NULL OR h.ack_epoch<>{$epoch})";
     }
 
+    /** Distinct products with unresolved deductions. Unknown on a missing table or a failed read. */
+    public static function telemetry(): array
+    {
+        $feed = get_option(self::FEED, [])['periodic'] ?? [];
+        $current = false;
+        $review = null;
+        try {
+            $current = is_array($feed) && ($feed['scope'] ?? null) === self::scope();
+            $source = self::source();
+            $rows = self::read("SELECT COUNT(DISTINCT product_id) AS n FROM ({$source}) b WHERE bucket='review'");
+            if (isset($rows[0]['n'])) { $review = (int) $rows[0]['n']; }
+        } catch (RuntimeException $error) {
+            // Diagnostics must stay usable when the review table is unavailable.
+        }
+        return [
+            'reviewProducts' => $review,
+            'lastSuccess' => $current && !empty($feed['success']) ? (int) $feed['success'] : null,
+            'lastOk' => $current && isset($feed['ok']) ? (bool) $feed['ok'] : null,
+        ];
+    }
+
     public static function counts(): array
     {
         $totals = ['review' => 0, 'waiting' => 0, 'hidden' => 0];
@@ -165,7 +186,7 @@ final class LMC_Stock_Review
         return $last;
     }
 
-    public static function feed_result(array $result): void
+    public static function feed_result(array $result, bool $periodic = false): void
     {
         $last = get_option(self::FEED, []);
         $scope = self::scope();
@@ -177,7 +198,11 @@ final class LMC_Stock_Review
         elseif (!empty($result['invalid'])) { $cause = 'بخشی از اطلاعات موجودی معتبر نبود.'; }
         elseif (!empty($result['busy'])) { $cause = 'بعضی کالاها در حال تغییر بودند. همگام‌سازی دوباره لازم است.'; }
         elseif (!empty($result['network_error'])) { $cause = 'ارتباط با حسابداری برقرار نشد. اتصال شبکه را بررسی کنید.'; }
-        update_option(self::FEED, ['scope' => $scope, 'at' => time(), 'ok' => $good, 'cause' => $good ? '' : $cause,
+        $poll = ($last['scope'] ?? '') === $scope ? ($last['periodic'] ?? []) : [];
+        if ($periodic) {
+            $poll = ['scope' => $scope, 'ok' => $good, 'success' => $good ? time() : ($poll['success'] ?? 0)];
+        }
+        update_option(self::FEED, ['periodic' => $poll, 'scope' => $scope, 'at' => time(), 'ok' => $good, 'cause' => $good ? '' : $cause,
             'success' => $good ? time() : (($last['scope'] ?? '') === $scope ? ($last['success'] ?? 0) : 0)], false);
     }
 

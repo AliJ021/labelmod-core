@@ -147,4 +147,39 @@ $response = new WP_Error('offline', 'offline');
 $timings = [];
 LMC_Client::post('/web/discounted-orders', [], null, $timings);
 check(isset($timings[0]['http']) && !isset($timings[0]['core']), 'زمان تلاش ناموفق جدا از زمان نامعلوم سرور است');
+check($routes['lmc/v1/delivery-audit']['permission_callback'] === [LMC_Push_Receiver::class, 'verify_request'], 'signed audit route');
+require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-stock-sync.php';
+require_once __DIR__ . '/../labelmod-connector/includes/class-lmc-instore.php';
+function get_posts($args) {
+    if ($args['meta_key'] === '_lmc_invoice_id') { return [9]; }
+    check($args['numberposts'] === 2, 'reject ambiguous product mapping');
+    return [42];
+}
+function wc_get_product($id) {
+    return new class {
+        public function get_stock_quantity($context) { return 0; }
+        public function get_manage_stock($context) { return true; }
+        public function get_regular_price($context) { return '12500.00'; }
+    };
+}
+$settings['currency_unit'] = 'toman';
+$id = '00000000-0000-7000-8000-000000000022';
+$req = new class {
+    public $data;
+    public function get_json_params() { return $this->data; }
+};
+$req->data = ['branchId' => $settings['branch_id'], 'warehouseId' => $settings['warehouse_id'],
+    'items' => array_map(fn($kind) => ['kind' => $kind, 'id' => $id], ['stock','price','instore'])];
+$before = json_encode([$options, $calls, $order], JSON_THROW_ON_ERROR);
+$result = LMC_Diagnostics::audit($req);
+check($result instanceof WP_REST_Response && array_column($result->data['items'],'value') === ['0','125000','1'], 'stock, exact regular price and receipt');
+check(json_encode([$options, $calls, $order], JSON_THROW_ON_ERROR) === $before, 'no saves or calls to accounting');
+$req->data['items'][0]['onHand'] = 1;
+check(is_wp_error(LMC_Diagnostics::audit($req)), 'old payload must not be accepted');
+$req->data['items'] = array_fill(0, 26, ['kind' => 'stock', 'id' => $id]);
+check(is_wp_error(LMC_Diagnostics::audit($req)), 'bounded batch');
+$req->data['items'] = [['kind' => 'stock', 'id' => $id]];
+$req->data['warehouseId'] = 'wrong';
+check(is_wp_error(LMC_Diagnostics::audit($req)), 'wrong warehouse');
+
 echo "OK: {$checks} diagnostics assertions\n";

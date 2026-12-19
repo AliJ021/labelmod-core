@@ -272,6 +272,24 @@ describe("ارسال لحظه‌ای به سایت — از حرکت انبار 
     assert.equal(site.get(v)?.onHand, 30, "عدد کهنه نباید بنشیند");
   });
 
+  test("a failed in-flight push cannot replace a newer pending last-unit sale", async () => {
+    const v = await makeVariation("PUSH-RACE");
+    await move(v, 1);
+    let interrupted = false;
+    await tick(opts({ resolveTarget: to(port), post: async (_target, init) => {
+      assert.equal(JSON.parse(init.body).variationId, v);
+      await move(v, -1);
+      interrupted = true;
+      return { status: 503 };
+    } }));
+    assert.ok(interrupted);
+    await pushAll();
+    assert.equal(site.get(v)?.onHand, 0);
+    const rows = await sql<{status:string}>`SELECT status FROM platform.outbox_message
+      WHERE topic='web.stock_push' AND payload->>'variationId'=${v} ORDER BY id`.execute(handle.db);
+    assert.deepEqual(rows.rows.map(r => r.status), ["failed", "sent"]);
+  });
+
   test("۵۰ فروش پشت سر هم → یک درخواست، نه ۵۰ تا", async () => {
     const v = await makeVariation("PUSH-5");
     await move(v, 100);

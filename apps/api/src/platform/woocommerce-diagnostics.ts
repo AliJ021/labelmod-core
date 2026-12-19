@@ -1,3 +1,4 @@
+import { wooOrigin } from "./woo-origin.ts";
 import { randomBytes } from "node:crypto";
 import { request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
@@ -24,6 +25,7 @@ export const wooReport = z.object({
   // تله‌متری صف بحرانی افزونه (سفارش/مرجوعی/رزرو → Core). جدا سنجیده می‌شود (`wooQueueView`): نبود یا
   // نامعتبر بودنش فقط همان بخش را «نامعلوم» می‌کند، نه کل تست اتصال را.
   queue: z.unknown().optional(),
+  stockHealth: z.unknown().optional(),
 });
 
 const count = z.number().int().nonnegative().nullable();
@@ -113,7 +115,7 @@ const wooFailure = (code: string, message: string): WooFailure => ({ ok: false, 
  * سنجش نشانی، اتصال پین‌شده، HMAC با Nonce تازه، بی دنبال‌کردن تغییر مسیر، و خطای امضا یکسان.
  * پاسخ ۲۰۰ یا ۴۰۴ به فراخوان برمی‌گردد تا معنای ۴۰۴ (مسیر نیست یا موضوع نیست) را خودش تعیین کند.
  */
-type ReadRoute = "orders" | "diagnostics";
+type ReadRoute = "orders" | "diagnostics" | "delivery-audit";
 type WooResponse = (WooFailure & { status?: number; upstreamCode?: string; responseType?: string; retrySeconds?: number }) | { ok: true; status: number; body: unknown; responseType?: string };
 
 // Only this store has explicitly identified both hosts as the same installation.
@@ -138,15 +140,16 @@ export async function signedWooPost(config: { siteUrl: string; secret: string | 
       ...(result.status !== undefined && { status: result.status }), ...(!result.ok && result.upstreamCode && { upstreamCode: result.upstreamCode }) });
     return result;
   }
-  const first = await attempt(config.siteUrl, 1);
-  const alternate = shouldTryAlternate(first) ? alternateStoreUrl(config.siteUrl) : null;
+  const primary = wooOrigin(config.siteUrl);
+  const first = await attempt(primary, 1);
+  const alternate = shouldTryAlternate(first) ? alternateStoreUrl(primary) : null;
   if (route === "orders" && !first.ok) {
     if (first.retrySeconds !== undefined && first.retrySeconds > 1) return first;
     const transient = first.code === "network" || [408, 421, 425, 500, 502, 503, 504].includes(first.status ?? 0)
       || (first.status === 409 && first.upstreamCode === "lmc_replay") || first.status === 429;
     if (transient) {
       await delay(first.retrySeconds === undefined ? (first.status === 429 ? 1000 : 200) : first.retrySeconds * 1000);
-      return attempt(alternate?.href ?? config.siteUrl, 2);
+      return attempt(alternate?.href ?? primary, 2);
     }
     if (first.code !== "redirect") return first;
   }

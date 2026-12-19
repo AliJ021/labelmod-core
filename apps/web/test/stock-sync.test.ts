@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  coreRows, coreVerdict, formatAge, topicLabel, wooRows, wooVerdict, type CoreToWoo, type WooCounts,
+  feedStatus, syncWarning, coreRows, coreVerdict, formatAge, topicLabel, wooRows, wooVerdict, type CoreToWoo, type WooCounts,
 } from "../src/lib/stock-sync.ts";
 
 const zero = { due: 0, scheduled: 0, retrying: 0, running: 0, leaseExpired: 0, deadExhausted: 0, deadRejected: 0 };
@@ -70,4 +70,18 @@ test("سن و موضوع: رقم فارسی، و کد خام موضوع به ک�
   assert.equal(formatAge(3 * 86400), "۳ روز");
   assert.equal(topicLabel("web.stock_push"), "موجودی");
   assert.equal(topicLabel("web.something_new"), "موضوع دیگر");
+});
+
+test("the fallback cannot show success without a recent successful run", () => {
+  const checkedAt = "2026-09-16T08:00:00Z";
+  const feed = {enabled:true, scheduled:true,lastSuccess:Date.parse(checkedAt)/1000,lastOk:true,reviewProducts:0};
+  assert.equal(feedStatus(undefined,checkedAt,15),"نامعلوم");
+  assert.equal(feedStatus({...feed,lastOk:null},checkedAt,15),"موفقیت تأیید نشده");
+  assert.equal(feedStatus({...feed,scheduled:false},checkedAt,15),"زمان‌بندی نشده");
+  assert.equal(feedStatus({...feed,enabled:false},checkedAt,15),"خاموش");
+  assert.equal(feedStatus({...feed,lastSuccess:feed.lastSuccess-1801},checkedAt,15),"دریافت عقب افتاده");
+  assert.equal(feedStatus({...feed,lastOk:false},checkedAt,15),"آخرین دریافت ناموفق");
+  const data = { checkedAt, coreToWoo:core({}), wooToCore:{...known({}),feed} };
+  assert.equal(syncWarning(data),null);
+  assert.match(syncWarning({...data,coreToWoo:core({due:1},{oldestOpenSeconds:300})})!,/آخرین عدد/);
 });
