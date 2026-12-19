@@ -1,3 +1,5 @@
+import { inspectPage } from "../src/platform/delivery-audit.ts";
+import { resolveSafeTarget } from "../src/worker/web-push.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { wooQueueView } from "../src/platform/woocommerce-diagnostics.ts";
@@ -61,4 +63,35 @@ test("سایت → Core: شکست اتصال و ناهمخوانی دامنه «
   const old = (async () => remote(undefined)) as unknown as typeof testWooConnection;
   const d = await readWooToCore(local, { test: old, now: () => t });
   assert.ok(d.state === "unknown" && d.code === "no_queue_telemetry");
+});
+
+test("audit reads only IDs from the configured store, never retries a historical action", async () => {
+  const id = "00000000-0000-7000-8000-000000000123";
+  const rows = ["stock", "price", "instore"].map((kind,i) => ({
+    topic:"web."+kind+"_push", id:String(i+1), ref:"private-reference", entity:id,
+    current:["0","121000","1"][i]!, outdated:false, created:new Date(), cause:"redirect",
+  }));
+  for (const mode of ["success","wrong-scope","missing","reordered","unexpected-origin"]) {
+    let calls = 0;
+    const result = await inspectPage(rows, local, {
+      resolve: url => resolveSafeTarget(url,async()=>["203.0.113.4"]),
+      read: async (target,body,headers) => {
+        calls++;
+        assert.equal(target.url.pathname,"/wp-json/lmc/v1/delivery-audit");
+        assert.ok(headers["x-lmc-signature"]);
+        const expected = ["stock","price","instore"].map(kind => ({kind,id}));
+        assert.deepEqual(JSON.parse(body),{items:expected,branchId:local.branchId,warehouseId:local.warehouseId});
+        const items = expected.map((k,i)=>({...k,value:["0","122000","1"][i]}));
+        if (mode==="reordered") items.reverse();
+        if (mode==="missing") items.pop();
+        return { status:200,body:{items,branchId:local.branchId,
+          siteUrl:mode==="unexpected-origin"?"https://wrong.example.test":local.siteUrl,
+          warehouseId:mode==="wrong-scope"?local.branchId:local.warehouseId} };
+      },
+    });
+    assert.equal(calls,1);
+    assert.deepEqual(result.items.map(x=>x.comparison),mode==="success"?["match","different","match"]:["unknown","unknown","unknown"]);
+    assert.equal(result.issue===null, mode==="success");
+    assert.ok(!JSON.stringify(result).includes(id));
+  }
 });

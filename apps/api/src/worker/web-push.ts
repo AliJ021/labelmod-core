@@ -18,6 +18,7 @@ import { lookup } from "node:dns/promises";
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
+import { wooOrigin } from "../platform/woo-origin.ts";
 import { SmsError } from "./sms.ts";
 import { retryAfterFor } from "./retry-after.ts";
 
@@ -283,6 +284,9 @@ export function makePinnedPost(
           // بدنه خوانده و دور انداخته می‌شود؛ بی این، Socket باز می‌ماند.
           res.resume();
           const header = res.headers?.["retry-after"];
+          const interrupted = () => finish(() => reject(new SmsError("پاسخ سایت کامل دریافت نشد")));
+          res.on("aborted", interrupted);
+          res.on("error", interrupted);
           res.on("end", () => finish(() => resolve({
             status: res.statusCode ?? 0,
             retryAfter: typeof header === "string" ? header : null,
@@ -375,7 +379,7 @@ export function makeWebPushSender(
         );
       }
 
-      const base = parsePushUrl(config.baseUrl);
+      const base = parsePushUrl(wooOrigin(config.baseUrl));
       base.pathname = base.pathname.replace(/\/+$/, "") + PATHS[msg.topic];
       /*
        * ⚠️ **هر بار دوباره Resolve می‌شود، و این عمدی است.** نتیجه
@@ -412,7 +416,7 @@ export function makeWebPushSender(
 
       if (res.status >= 300 && res.status < 400) {
         throw new SmsError(
-          `سایت Redirect داد (${res.status}) و دنبال نمی‌شود`,
+          `سایت Redirect داد (${res.status}) و دنبال نمی‌شود. نشانی نهایی اتصال ووکامرس را بررسی کنید.`,
           true,
         );
       }
@@ -420,7 +424,7 @@ export function makeWebPushSender(
         // «رد شد» از «نرسید» جدا است — همان قاعدهٔ پیامک و Webhook.
         // ۴xx یعنی امضا یا بدنه ایراد دارد و تلاش صدم هم درستش نمی‌کند.
         const permanent = res.status >= 400 && res.status < 500
-          && res.status !== 408 && res.status !== 429;
+          && ![408, 421, 425, 429].includes(res.status);
         throw new SmsError(`سایت پاسخ ${res.status} داد`, permanent,
           retryAfterFor(res.status, res.retryAfter, now()));
       }

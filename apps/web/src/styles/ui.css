@@ -544,6 +544,14 @@
 /* ── همگام‌سازی سایت در داشبورد (دستهٔ C) ───────────────────────────── */
 /* دو جهت کنار هم فقط در عرض دسکتاپ؛ زیر آن زیر هم. رنگ تنها نشانه نیست: حکم آیکون و متن دارد. */
 .sync { display: flex; flex-direction: column; gap: var(--s-4); min-inline-size: 0; }
+.sync-overview { display: grid; min-inline-size: 0; gap: var(--s-3); margin-block-end: var(--s-4); }
+.sync-overview > p { margin: 0; overflow-wrap: anywhere; }
+.sync-kpis { display: grid; gap: var(--s-2); grid-template-columns: repeat(auto-fit,minmax(min(100%,11rem),1fr)); margin: 0; }
+.sync-kpis > div { background: var(--neutral-soft); border: var(--border-w) solid var(--rule-2); border-radius: var(--s-3); padding: var(--s-3); }
+.sync-kpis dt, .sync-kpis small { color: var(--ink-2); font-size: var(--text-sm); }
+.sync-kpis dd { margin: var(--s-1) 0 0; font-weight: 700; overflow-wrap: anywhere; }
+.sync-audit { min-inline-size: 0; }
+.sync-pages { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); margin-block: var(--s-3); }
 .sync-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); min-inline-size: 0; }
 @media (min-width: 1100px) { .sync-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .sync-side { display: flex; flex-direction: column; gap: var(--s-2); min-inline-size: 0; }

@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { sql } from "kysely";
 import { z } from "zod";
 import type { Db } from "../db/client.ts";
@@ -8,6 +8,7 @@ import { assertBranch, assertWarehouseInBranch, branchesOf } from "../sales/scop
 import { testWooConnection } from "../platform/woocommerce-diagnostics.ts";
 import { wooSigningKey } from "../lib/private-key-file.ts";
 import { readWooSite } from "../platform/woocommerce-site.ts";
+import { deliveryAudit } from "../platform/delivery-audit.ts";
 import { readCoreToWoo, readWooToCore, type WooToCore } from "../platform/stock-sync.ts";
 
 export function registerWooDiagnosticsRoutes(app: FastifyInstance, db: Db, secret: string | undefined,
@@ -38,6 +39,21 @@ export function registerWooDiagnosticsRoutes(app: FastifyInstance, db: Db, secre
     const { branchId: _branch, ...site } = await readWooSite(db, await wooSigningKey(secret));
     return site;
   }
+  async function canInspect(session: NonNullable<FastifyRequest["session"]>) {
+    return !session.pinUnlocked && !session.enrollmentOnly && !("apiClientId" in session)
+      && await branchesOf(db, session.userId) === "all";
+  }
+  app.get("/dashboard/delivery-audit", { config: { rateLimit: { max: 12, timeWindow: "1 minute" } } }, async (req, reply) => {
+    if (!req.session) throw new AuthError("no_session", "وارد نشده‌اید");
+    await requireForSession(db, req.session, "settings.view");
+    if (!await canInspect(req.session)) return reply.code(403).send({ message: "دسترسی سراسری لازم است." });
+    const q = z.object({ before: z.string().regex(/^[1-9][0-9]{0,18}$/)
+      .refine(v => v.length < 19 || v <= "9223372036854775807").optional() }).strict().parse(req.query);
+    const key = await wooSigningKey(secret);
+    const site = await readWooSite(db, key);
+    reply.header("cache-control", "no-store");
+    return deliveryAudit(db, { ...site, secret: key }, q.before);
+  });
   app.get("/settings/woocommerce", async (req, reply) => {
     if (!req.session) throw new AuthError("no_session", "وارد نشده‌اید");
     await requireForSession(db, req.session, "settings.view");
@@ -76,7 +92,7 @@ export function registerWooDiagnosticsRoutes(app: FastifyInstance, db: Db, secre
     }
     reply.header("cache-control", "no-store");
     return {
-      checkedAt,
+      checkedAt, canInspect: await canInspect(req.session),
       coreToWoo: { enabled: h.enabled, misconfigured: h.misconfigured, reconcileMinutes: Number(h.minutes), ...coreToWoo },
       wooToCore,
     };

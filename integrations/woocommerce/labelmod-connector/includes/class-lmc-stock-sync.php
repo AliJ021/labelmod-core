@@ -115,7 +115,7 @@ class LMC_Stock_Sync
         }
         try {
             $result = self::read_page($out, $manual, $scan_action);
-            LMC_Stock_Review::feed_result($result);
+            LMC_Stock_Review::feed_result($result, !$manual && function_exists('doing_action') && doing_action(LMC_STOCK_EVENT));
             return $result;
         } finally {
             LMC_Push_Guard::release($lock);

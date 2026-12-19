@@ -12,10 +12,12 @@
  * «سلامت سیستم» است. به‌روزرسانی داشبورد همین بخش را هم در زنجیرهٔ خودش می‌خواند (`register`).
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Button } from "../components/ui/Controls.tsx";
+import { useLatestQuery } from "../lib/use-latest-query.ts";
 import { ApiError } from "../lib/api.ts";
 import { formatCount, formatJalaliMoment } from "../lib/format.ts";
 import {
-  coreRows, coreVerdict, formatAge, SAMPLE_STATE_LABEL, stockSync, topicLabel, wooRows, wooVerdict,
+  type AuditItem, feedStatus, syncWarning, coreRows, coreVerdict, formatAge, SAMPLE_STATE_LABEL, stockSync, topicLabel, wooRows, wooVerdict,
   type CoreToWoo, type StockSync, type SyncRow, type WooToCore,
 } from "../lib/stock-sync.ts";
 import { Solid } from "../components/Glass.tsx";
@@ -29,7 +31,7 @@ import type { PeriodReload } from "./DashboardPeriod.tsx";
 
 type Load =
   | { state: "loading" }
-  | { state: "ready"; data: StockSync }
+  | { state: "ready"; data: StockSync; stale?: boolean }
   | { state: "denied" }
   | { state: "error"; message: string; reference: string | null };
 
@@ -58,7 +60,7 @@ export function DashboardSync({ register }: { register?: (reload: PeriodReload |
         setLoad({ state: "denied" });
         return;
       }
-      setLoad(prev => keep && prev.state === "ready" ? prev : err instanceof ApiError
+      setLoad(prev => keep && prev.state === "ready" ? { ...prev, stale: true } : err instanceof ApiError
         ? { state: "error", message: err.message, reference: err.correlationId }
         : { state: "error", message: "ارتباط با سرور برقرار نشد.", reference: null });
       if (keep) throw err;
@@ -92,10 +94,13 @@ export function DashboardSync({ register }: { register?: (reload: PeriodReload |
       : load.state === "error"
         ? <ResultState kind="error" title="وضعیت همگام‌سازی خوانده نشد" reference={load.reference}
             description={`${load.message} این به معنای «صف خالی» نیست.`} />
-        : <div className="sync-grid">
+        : <>
+          {load.stale && <p role="alert">به‌روزرسانی انجام نشد. اعداد مربوط به آخرین بررسی موفق‌اند.</p>}
+          <DeliveryOverview data={load.data} />
+          <div className="sync-grid">
             <CoreSide data={load.data.coreToWoo} />
             <WooSide data={load.data.wooToCore} />
-          </div>}
+          </div></>}
   </Solid>;
 }
 
@@ -133,13 +138,13 @@ function CoreSide({ data }: { data: CoreToWoo }) {
       {data.oldestOpenSeconds === null ? "پیام بازی در صف نیست" : <>قدیمی‌ترین پیام باز: {formatAge(data.oldestOpenSeconds)}</>}
       {" · "}
       {data.lastSentAt === null ? "ارسال موفقی ثبت نشده" : <>آخرین ارسال موفق: <span className="nowrap">{formatJalaliMoment(data.lastSentAt)}</span></>}
-      {" · "}خوراک دوره‌ای هر {formatCount(data.reconcileMinutes)} دقیقه
+      {" · "}برنامهٔ خوراک دوره‌ای هر {formatCount(data.reconcileMinutes)} دقیقه
     </p>
     {data.sample.total > 0
       ? <>
           <h4 className="sync-sample-title">نمونهٔ {formatCount(data.sample.items.length)} از {formatCount(data.sample.total)} پیام مشکل‌دار</h4>
           <DataTable caption="نمونهٔ پیام‌های مشکل‌دار ارسال به سایت" columns={sampleColumns} rows={data.sample.items} rowKey={r => r.id} density="compact" stack />
-          <p className="muted small">پیام متوقف خودکار دوباره فرستاده نمی‌شود؛ بررسی و ارسال دوباره فقط از «سلامت سیستم».</p>
+          <p className="muted small">پیام‌های متوقف خودکار تکرار نمی‌شوند.</p>
         </>
       : null}
   </section>;
@@ -159,4 +164,68 @@ function WooSide({ data }: { data: WooToCore }) {
         </>}
     <p className="sync-meta muted small">گزارش افزونه از <span className="nowrap">{formatJalaliMoment(data.fetchedAt)}</span> (حداکثر ۳۰ ثانیه کهنه)</p>
   </section>;
+}
+
+function DeliveryOverview({ data }: { data: StockSync }) {
+  const { coreToWoo: core, wooToCore: woo } = data;
+  const n = core.counts;
+  const dead = n.deadExhausted + n.deadRejected;
+  const warning = syncWarning(data);
+  const review = woo.feed?.reviewProducts;
+  return <section className="sync-overview" aria-label="خلاصهٔ ارتباط فروشگاه">
+    <dl className="sync-kpis">
+      <div><dt>آخرین ارسال موفق</dt><dd>{core.lastSentAt ? formatJalaliMoment(core.lastSentAt) : "ثبت نشده"}</dd></div>
+      <div><dt>پیام‌های باز</dt><dd>{formatCount(n.due+n.running+n.scheduled+n.retrying+n.leaseExpired)}</dd></div>
+      <div><dt>پیام‌های متوقف</dt><dd>{formatCount(dead)}</dd></div>
+      <div><dt>دریافت دوره‌ای موجودی</dt><dd>{feedStatus(woo.feed, data.checkedAt, core.reconcileMinutes)}</dd>
+        {woo.feed?.lastSuccess ? <small>آخرین موفقیت {formatJalaliMoment(new Date(woo.feed.lastSuccess*1000).toISOString())}</small> : null}
+      </div>
+      <div><dt>کالاهای دارای کسر نیازمند بررسی</dt><dd>{review == null ? "نامعلوم" : formatCount(review)}</dd></div>
+    </dl>
+    {warning && <p className="sync-verdict" role="status"><StatusIcon state="attention" />{warning}</p>}
+    {!!core.redirects && <p>{formatCount(core.redirects)} پیام به دلیل تغییر مسیر متوقف شده‌اند. نشانی نهایی سایت را در تنظیمات ووکامرس بررسی کنید.</p>}
+    {dead > 0 && data.canInspect && <AuditBrowser />}
+  </section>;
+}
+
+const cause = { redirect: "تغییر مسیر", auth: "رد دسترسی", busy: "درخواست زیاد یا قطعی", other: "نیازمند بررسی" };
+const comparison = { match: "مطابق", different: "نیازمند تطبیق", unknown: "نامعلوم" };
+const auditColumns: Column<AuditItem>[] = [
+  { key: "id", header: "پیام", cell: r => <Ltr>{r.id}</Ltr> },
+  { key: "created", header: "زمان ایجاد", cell: r => formatJalaliMoment(r.created) },
+  { key: "topic", header: "موضوع", cell: r => topicLabel(r.topic) },
+  { key: "ref", header: "کالا یا فاکتور", cell: r => r.ref ? <Ltr>{r.ref}</Ltr> : "—" },
+  { key: "cause", header: "علت توقف", cell: r => cause[r.cause] },
+  { key: "comparison", header: "وضعیت فعلی سایت", cell: r => <>{comparison[r.comparison]}
+    {r.outdated && <div className="small">مقدار پیام قدیمی است</div>}</> },
+];
+
+function AuditBrowser() {
+  const [open, setOpen] = useState(false);
+  const [history, setHistory] = useState<string[]>([]);
+  const [version, refresh] = useState(0);
+  const cursor = history.at(-1);
+  const load = useCallback((signal: AbortSignal) => stockSync.inspect(cursor, signal), [cursor]);
+  const query = useLatestQuery({key: cursor ?? "first", load, version, enabled: open});
+  const id = useId();
+  const next = query.data?.next;
+  return <div className="sync-audit">
+    <Button aria-expanded={open} aria-controls={id} onClick={() => {setOpen(!open); setHistory([]); refresh(v => v+1);}}>
+      {open ? "بستن بررسی" : "مقایسهٔ پیام‌های متوقف با سایت"}</Button>
+    <div id={id} hidden={!open}>
+      <p className="muted small">هر صفحه وضعیت فعلی را می‌خواند. پیامی دوباره ارسال نمی‌شود. تفاوت موجودی ممکن است به علت رزرو سایت باشد. برای خرید حضوری، وجود رسید بررسی می‌شود.</p>
+      <nav className="sync-pages" aria-label="صفحات مقایسه">
+        <Button disabled={!history.length || query.loading} onClick={() => setHistory(h => h.slice(0,-1))}>صفحهٔ قبل</Button>
+        <span role="status">صفحهٔ {formatCount(history.length+1)}</span>
+        <Button disabled={!next || query.loading} onClick={() => { if (next) setHistory(h => [...h,next]); }}>صفحهٔ بعد</Button>
+        <Button disabled={query.loading} onClick={() => refresh(v => v+1)}>بررسی دوبارهٔ صفحه</Button>
+      </nav>
+      {query.loading && <Skeleton variant="text" lines={3} label="در حال تطبیق…" />}
+      {!!query.error && <p role="alert">مقایسه انجام نشد. کمی بعد همین صفحه را دوباره بررسی کنید.</p>}
+      {query.data?.issue && <p role="alert">{query.data.issue}</p>}
+      {query.data && (query.data.items.length ?
+        <DataTable caption="بررسی فقط‌خواندنی پیام‌های متوقف" columns={auditColumns} rows={query.data.items} rowKey={r=>r.id} density="compact" stack />
+        : <p>پیام دیگری در این صفحه نیست.</p>)}
+    </div>
+  </div>;
 }

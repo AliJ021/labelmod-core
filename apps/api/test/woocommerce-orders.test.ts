@@ -278,7 +278,7 @@ test("شکست امضا، تغییر مسیر و نبود کلید همان پی
   assert.equal(unsafe.state === "unavailable" && unsafe.code, "unsafe_target");
 });
 
-test("live store aliases: read once on success, try the other host once on outage, in either direction", async () => {
+test("live store aliases: both configurations use the canonical host first and only read from its approved alias on outage", async () => {
   for (const hosts of [["labelmod.com", "www.labelmod.com"], ["www.labelmod.com", "labelmod.com"]]) {
     for (const outage of [false, true]) {
       const seen: string[] = [];
@@ -294,7 +294,7 @@ test("live store aliases: read once on success, try the other host once on outag
       } });
       const result = await orders.page({ ...site, siteUrl: "https://" + hosts[0] + "/store/" }, q());
       assert.equal(result.state, "ready");
-      assert.deepEqual(seen, outage ? hosts : hosts.slice(0, 1));
+      assert.deepEqual(seen, outage ? ["labelmod.com", "www.labelmod.com"] : ["labelmod.com"]);
       if (result.state === "ready") assert.deepEqual(result.orders.map(o => o.id), [41]);
     }
   }

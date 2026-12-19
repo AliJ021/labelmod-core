@@ -15,12 +15,15 @@
  *   leaseExpired sending با اجارهٔ گذشته — Worker پیش از پایان ایستاده (خرابی، نه تصمیم)؛ دوباره برداشته می‌شود
  *   deadExhausted / deadRejected   متوقف: تلاش‌ها تمام شد / رد قطعی (موضوع ناشناخته)
  */
+import { createHash } from "node:crypto";
+import { z } from "zod";
 import { sql } from "kysely";
 import type { Db } from "../db/client.ts";
 import { testWooConnection, wooQueueView, type WooQueueView } from "./woocommerce-diagnostics.ts";
 
 export interface CoreToWoo {
   counts: { due: number; scheduled: number; retrying: number; running: number; leaseExpired: number; deadExhausted: number; deadRejected: number };
+  redirects: number;
   oldestOpenSeconds: number | null;
   lastSentAt: string | null;
   sample: { total: number; items: { id: string; topic: string; state: "retrying" | "leaseExpired" | "deadExhausted" | "deadRejected"; attempts: number; ageSeconds: number; hasError: boolean }[] };
@@ -33,6 +36,7 @@ export async function readCoreToWoo(db: Db): Promise<CoreToWoo> {
   const c = await sql<Record<string, string | null> & { last_sent?: Date | string | null }>`
     WITH s AS (SELECT platform.setting_int('notify.max_attempts', 8) AS max_attempts)
     SELECT
+      count(*) FILTER (WHERE m.status = 'dead' AND m.last_error LIKE '%Redirect%')::text AS redirects,
       count(*) FILTER (WHERE m.status = 'pending' AND m.attempts = 0 AND m.next_attempt_at <= now())::text AS due,
       count(*) FILTER (WHERE m.status = 'pending' AND m.attempts = 0 AND m.next_attempt_at > now())::text  AS scheduled,
       count(*) FILTER (WHERE m.status = 'pending' AND m.attempts > 0)::text                               AS retrying,
@@ -66,7 +70,7 @@ export async function readCoreToWoo(db: Db): Promise<CoreToWoo> {
     leaseExpired: n("lease_expired"), deadExhausted: n("dead_exhausted"), deadRejected: n("dead_rejected"),
   };
   return {
-    counts,
+    counts, redirects: n("redirects"),
     oldestOpenSeconds: r.oldest_open === null || r.oldest_open === undefined ? null : Number(r.oldest_open),
     lastSentAt: r.last_sent === null || r.last_sent === undefined ? null : new Date(r.last_sent).toISOString(),
     sample: {
@@ -77,7 +81,12 @@ export async function readCoreToWoo(db: Db): Promise<CoreToWoo> {
   };
 }
 
-export type WooToCore = (WooQueueView & { fetchedAt: string })
+const health = z.object({
+  lastOk: z.boolean().nullable(), lastSuccess: z.number().int().positive().max(9999999999).nullable(),
+  reviewProducts: z.number().int().nonnegative().nullable(),
+});
+type Feed = { enabled: boolean; scheduled: boolean; lastOk: boolean | null; lastSuccess: number | null; reviewProducts: number | null };
+export type WooToCore = (WooQueueView & { fetchedAt: string; feed: Feed })
   | { state: "unknown"; code: string; message: string; fetchedAt: string };
 
 /**
@@ -92,7 +101,7 @@ export async function readWooToCore(
   deps: { test?: typeof testWooConnection; now?: () => number } = {},
 ): Promise<WooToCore> {
   const now = (deps.now ?? Date.now)();
-  const key = `${local.siteUrl}|${local.warehouseId}`;
+  const key = `${local.siteUrl}|${local.warehouseId}|${local.branchId}|${createHash("sha256").update(local.secret ?? "").digest("hex")}`;
   const hit = cache.get(key);
   if (hit && now - hit.at < TELEMETRY_TTL_MS) return hit.value;
   const fetchedAt = new Date(now).toISOString();
@@ -103,7 +112,12 @@ export async function readWooToCore(
   } else if (result.remote.warehouseId !== local.warehouseId || result.remote.branchId !== local.branchId) {
     value = { state: "unknown", code: "scope_mismatch", message: "شعبه یا انبار افزونه با انبار سایت در مرکز یکسان نیست.", fetchedAt };
   } else {
-    value = { ...wooQueueView(result.remote.queue), fetchedAt };
+    const remote = result.remote;
+    const parsed = health.safeParse(remote.stockHealth);
+    value = { ...wooQueueView(remote.queue), fetchedAt, feed: {
+      enabled: remote.stockPolling, scheduled: remote.stockScheduled,
+      ...(parsed.success ? parsed.data : { lastOk: null, lastSuccess: null, reviewProducts: null }),
+    } };
   }
   cache.set(key, { at: now, value });
   return value;

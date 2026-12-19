@@ -94,15 +94,19 @@ export function registerHealthRoutes(app: FastifyInstance, deps: HealthRouteDeps
   });
 
   /** پیام‌هایی که پس از سقف تلاش نرفتند. */
-  app.get("/health/dead-letters", async (req) => {
+  app.get("/health/dead-letters", async (req,reply) => {
     const s = session(req);
     await requireForSession(db, s, "settings.view");
 
-    const r = await sql<DeadRow>`
-      SELECT id, topic, attempts, last_error, created_at, age::text AS age
-        FROM platform.outbox_dead LIMIT 100`.execute(db);
+    reply.header("cache-control", "no-store");
+    const q = z.object({ page: z.coerce.number().int().min(1).max(1000000).default(1) }).strict().parse(req.query);
+    const r = await sql<DeadRow & { total: string }>`
+      SELECT id, topic, attempts, last_error, created_at, age::text AS age, count(*) OVER() AS total
+        FROM platform.outbox_dead ORDER BY id DESC LIMIT 100 OFFSET ${(q.page - 1)*100}`.execute(db);
 
     return {
+      total: Number(r.rows[0]?.total ?? (q.page === 1 ? 0
+        : (await sql<{ n: string }>`SELECT count(*) AS n FROM platform.outbox_dead`.execute(db)).rows[0]!.n)),
       messages: r.rows.map((m) => ({
         // ⚠️ `bigint` است و **رشته** می‌ماند: شناسهٔ صف می‌تواند از حد
         //    امن `number` جاوااسکریپت بگذرد و کلاینت هم کاری جز

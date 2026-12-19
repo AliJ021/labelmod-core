@@ -315,6 +315,11 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
       continue;
     }
 
+    const snapshot = msg.topic === "web.stock_push" || msg.topic === "web.price_push";
+    if (snapshot && await retireSuperseded(opts.db, lease)) {
+      out.skipped++;
+      continue;
+    }
     const handler = HANDLERS[msg.topic];
     if (!handler) {
       // موضوع ناشناخته با تلاش دوباره شناخته نمی‌شود. مستقیم نامه
@@ -364,14 +369,20 @@ export async function tick(opts: LoopOptions): Promise<TickResult> {
       const permanent = err instanceof SmsError && (err.permanent || err.uncertain);
       const retryAfter = err instanceof SmsError ? err.retryAfterSeconds : null;
       const message = err instanceof Error ? err.message : String(err);
-      const status = await failMessage(
-        opts,
-        lease,
-        message,
-        settings.maxAttempts,
-        permanent,
-        retryAfter,
-      );
+      if (snapshot && await retireSuperseded(opts.db, lease)) {
+        out.skipped++;
+        continue;
+      }
+      const status = await failMessage(opts, lease, message, settings.maxAttempts, permanent, retryAfter)
+        .catch(async (failure: unknown) => {
+          // A newer change may have committed between dispatch and retry.
+          if (snapshot && isPendingCollision(failure) && await retireSuperseded(opts.db, lease)) return "superseded";
+          throw failure;
+        });
+      if (status === "superseded") {
+        out.skipped++;
+        continue;
+      }
       if (status === "lost") {
         out.lost++;
         opts.log(`↷ ${msg.topic} #${msg.id} — شکست خورد ولی اجاره دیگر مال این Worker نبود؛ ثبت نشد`);
@@ -434,6 +445,31 @@ async function complete(opts: LoopOptions, lease: Lease): Promise<boolean> {
     SELECT platform.complete_outbox(${lease.id}::bigint, ${lease.token}::uuid) AS ok
   `.execute(opts.db);
   return r.rows[0]?.ok === true;
+}
+
+function isPendingCollision(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "23505"
+    && "constraint" in error && error.constraint === "outbox_pending_entity_idx";
+}
+
+// Preserve the old row without counting it as a successful delivery. Both the lease
+// and a newer committed snapshot must still exist. Never touch dead letters.
+async function retireSuperseded(db: Db, lease: Lease): Promise<boolean> {
+  const result = await sql`
+    UPDATE platform.outbox_message m
+       SET status='failed', claim_token=NULL, last_error='نسخهٔ جدیدتر جایگزین شد'
+     WHERE m.id=${lease.id}::bigint AND m.status='sending' AND m.claim_token=${lease.token}::uuid
+       AND m.topic IN ('web.stock_push','web.price_push')
+       AND EXISTS (
+         SELECT 1 FROM platform.outbox_message newer
+         WHERE newer.id > m.id AND newer.topic=m.topic AND newer.status <> 'failed'
+           AND newer.payload->>'variationId'=m.payload->>'variationId'
+           AND (newer.payload->>'warehouseId') IS NOT DISTINCT FROM (m.payload->>'warehouseId')
+           AND jsonb_typeof(newer.payload->'version')='number'
+           AND jsonb_typeof(m.payload->'version')='number'
+           AND newer.payload->'version' > m.payload->'version'
+       ) RETURNING id`.execute(db);
+  return result.rows.length === 1;
 }
 
 async function failMessage(

@@ -404,3 +404,26 @@ test("محدودیت نرخ و timeout مقصد قابل تلاش مجدد هس�
       (e: unknown) => { assert.ok(e instanceof SmsError); assert.equal(e.permanent, false); return true; });
   }
 });
+
+test("signed pushes use the approved canonical store origin before DNS, never a Location header", async () => {
+  for (const [source, expected] of [
+    ["www.labelmod.com", "labelmod.com"], ["www.labelmod.com:8443", "www.labelmod.com:8443"],
+    ["www.labelmod.com.example.test", "www.labelmod.com.example.test"],
+  ] as const) {
+    const calls: string[] = [];
+    const sender = makeWebPushSender({ ...base, baseUrl: "https://" + source + "/shop/" }, {
+      resolveTarget: safeTarget, post: async target => { calls.push(target.url.host + target.url.pathname); return { status: 301 }; },
+    });
+    await assert.rejects(sender.send({ topic: "web.stock_push", payload: {} }), (e: unknown) => e instanceof SmsError && e.permanent);
+    assert.deepEqual(calls, [expected + "/shop/wp-json/lmc/v1/stock"]);
+  }
+});
+
+test("temporary 421/425 responses are retried by the queue, not synchronously", async () => {
+  for (const status of [421, 425]) {
+    let calls = 0;
+    const sender = makeWebPushSender(base, { resolveTarget: safeTarget, post: async () => { calls++; return { status }; } });
+    await assert.rejects(sender.send({ topic: "web.price_push", payload: {} }), (e: unknown) => e instanceof SmsError && !e.permanent);
+    assert.equal(calls, 1);
+  }
+});

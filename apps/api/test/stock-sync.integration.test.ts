@@ -26,7 +26,7 @@ describe("کارت همگام‌سازی سایت", { skip }, () => {
   let adminId = "";
   const suffix = `s${Date.now()}${Math.floor(Math.random() * 1000)}`;
   const PASSWORD = "رمز-همگام‌سازی-و-به‌قدر-کافی-بلند";
-  const users = { admin: `sadm_${suffix}`, supervisor: `ssup_${suffix}`, cashier: `scash_${suffix}` };
+  const users = { owner: `sowner_${suffix}`, admin: `sadm_${suffix}`, supervisor: `ssup_${suffix}`, cashier: `scash_${suffix}` };
   const sessions = new Map<string, { cookies: Record<string, string>; headers: Record<string, string> }>();
   async function loginAs(username: string) {
     const cached = sessions.get(username);
@@ -47,10 +47,10 @@ describe("کارت همگام‌سازی سایت", { skip }, () => {
     handle = createDb(disposable.url, 5);
     owner = createDb(disposable.ownerUrl, 2);
     const hash = await hashSecret(PASSWORD);
-    for (const [username, role] of [[users.admin, "admin"], [users.supervisor, "supervisor"], [users.cashier, "cashier"]] as const) {
+    for (const [username, role] of [[users.owner, "admin"], [users.admin, "admin"], [users.supervisor, "supervisor"], [users.cashier, "cashier"]] as const) {
       const u = await handle.db.insertInto("identity.app_user").values({ username, full_name: username, password_hash: hash,
         is_active: true, mobile: null, pin_hash: null, totp_secret: null }).returning("id").executeTakeFirstOrThrow();
-      await handle.db.insertInto("identity.user_role").values({ user_id: u.id, role_code: role, branch_id: BRANCH }).execute();
+      await handle.db.insertInto("identity.user_role").values({ user_id: u.id, role_code: role, branch_id: username === users.owner ? null : BRANCH }).execute();
       if (role === "admin") adminId = u.id;
     }
     // هر حالت صف یک یا چند پیام سایت؛ پیام غیرسایتی و پیام فرستاده‌شده شمرده نمی‌شوند.
@@ -113,6 +113,43 @@ describe("کارت همگام‌سازی سایت", { skip }, () => {
     assert.equal((await app.inject({ method: "GET", url: "/dashboard/stock-sync" })).statusCode, 401);
     const afterRows = (await sql<{ s: string }>`SELECT string_agg(id || ':' || status || ':' || attempts, ',' ORDER BY id) AS s FROM platform.outbox_message`.execute(owner.db)).rows[0]!.s;
     assert.equal(afterRows, before);
+  });
+
+  test("all stopped web deliveries can be inspected without replay, even across many pages", async () => {
+    const read = async (username: string, suffix = "") =>
+      app.inject({ method: "GET", url: "/dashboard/delivery-audit" + suffix, ...(await loginAs(username)) });
+    assert.equal((await read(users.cashier)).statusCode, 403);
+    assert.equal((await read(users.supervisor)).statusCode, 403);
+    assert.equal((await read(users.admin)).statusCode, 403);
+    assert.equal((await read(users.owner, "?before=invalid")).statusCode, 400);
+    await sql`INSERT INTO platform.outbox_message(topic,payload,status,last_error)
+      SELECT 'web.stock_push', jsonb_build_object('private','do-not-expose'), 'dead', 'Redirect (301)'
+        FROM generate_series(1,1050)`.execute(owner.db);
+    const snapshot = async () => (await sql<{state:string}>`
+      SELECT md5(string_agg(to_jsonb(m)::text, ',' ORDER BY id)) AS state FROM platform.outbox_message m`.execute(owner.db)).rows[0]!.state;
+    const original = await snapshot();
+    const seen = new Set<string>();
+    const first = await read(users.owner);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(first.headers["cache-control"], "no-store");
+    assert.ok(!first.body.includes("do-not-expose"));
+    assert.equal(first.json().items[0].cause, "redirect");
+    const { deliveryAudit } = await import("../src/platform/delivery-audit.ts");
+    let before: string | null = null;
+    do {
+      const page = await deliveryAudit(handle.db, {siteUrl:"",branchId:"",warehouseId:"",secret:undefined},before ?? undefined);
+      for (const row of page.items) {
+        assert.equal(row.comparison, "unknown");
+        assert.ok(!seen.has(row.id));
+        seen.add(row.id);
+      }
+      before = page.next;
+    } while (before);
+    assert.equal(seen.size, 1052);
+    const health = await app.inject({ method:"GET", url:"/health/dead-letters?page=11", ...(await loginAs(users.admin)) });
+    assert.equal(health.json().total, 1053);
+    assert.equal(health.json().messages.length, 53);
+    assert.equal(await snapshot(), original);
   });
 
   test("انبار سایت بیرون از دامنهٔ کاربر: ۴۰۳ پیش از هر درخواست بیرونی", async () => {
